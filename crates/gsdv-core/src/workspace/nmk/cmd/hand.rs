@@ -124,8 +124,8 @@ pub(super) fn activate(
     }
     if !done.no_case.is_empty() {
         text.push_str(&format!(
-            "；{}还没有验收 case，先不开工，写上就自动开始",
-            done.no_case.concat()
+            "；{}，先不开工，写上就自动开始",
+            done.no_case.join("；")
         ));
     }
     if !done.halted.is_empty() {

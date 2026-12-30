@@ -1,5 +1,5 @@
 //! Parsing of the main dialogue's own commands: `ns|n|m new|rename`, `ns remove`, bind, unbind, answer, assign,
-//! `activate|deactivate`, `unlist|relist`, `m stop|start` (an N shares all but the first and last).
+//! `activate|deactivate`, `joint`, `unlist|relist`, `m stop|start` (an N shares all but the first and last).
 use super::{AnswerBody, AssignTo, Command, NewWhat};
 use anyhow::{Result, anyhow};
 
@@ -63,6 +63,14 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
         ("activate" | "deactivate", _) => {
             Err(anyhow!("expected `{verb} NODE`, e.g. {verb} shop#p1/t1"))
         }
+        ("joint", [step, "--off"]) => Ok(Command::Joint {
+            step: text(step),
+            parts: Vec::new(),
+        }),
+        ("joint", [step, "--wait", parts @ ..]) if !step.starts_with('-') => joint(step, parts),
+        ("joint", _) => Err(anyhow!(
+            "expected `joint STEP --wait STEP…` or `joint STEP --off`, e.g. joint web#a1b2c3 --wait api#d4e5f6"
+        )),
         ("unlist" | "relist", items @ [_, ..]) if !items.iter().any(|one| one.starts_with('-')) => {
             Ok(Command::Listing {
                 items: items.iter().map(|one| text(one)).collect(),
@@ -84,6 +92,22 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
             "expected `assign NODE M` or `assign NODE --new NAME`, e.g. assign shop#p1/t1 m2"
         )),
         _ => return None,
+    })
+}
+
+/// `joint STEP --wait STEP…`, `--wait` before the first and, if one likes, before each. Example:
+/// ("web#a1b2c3", ["api#d4e5f6", "--wait", "dev#g7h8i9"]) -> two parts; [] -> Err.
+fn joint(step: &str, rest: &[&str]) -> Result<Command> {
+    let words = rest.iter().filter(|word| **word != "--wait");
+    let parts: Vec<String> = words.map(|part| (*part).to_owned()).collect();
+    if parts.is_empty() || parts.iter().any(|part| part.starts_with("--")) {
+        return Err(anyhow!(
+            "`joint STEP --wait STEP…` takes the steps it waits for; `joint STEP --off` takes it away"
+        ));
+    }
+    Ok(Command::Joint {
+        step: step.to_owned(),
+        parts,
     })
 }
 

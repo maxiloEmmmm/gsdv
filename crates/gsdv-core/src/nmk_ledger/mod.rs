@@ -15,6 +15,7 @@ mod dispatch;
 mod doc_seen;
 mod error;
 mod file;
+mod joint;
 mod mail;
 mod name;
 mod ns;
@@ -44,6 +45,7 @@ use doc_seen::document_of;
 pub use doc_seen::{DocDiff, DocRead, DocSeen, DocsRead, at_or_below, doc_parent};
 pub use error::LedgerError;
 pub use file::{LedgerFile, LedgerWrite};
+pub use joint::{JointWait, short_step};
 pub use mail::{MInbox, Mail, MailKind, Wake};
 pub use ns::{FIRST_NS, NewNs, Ns, main_agent_id};
 pub use question::{Answerer, Asker, QKind, QState, Question, QuestionDraft};
@@ -87,6 +89,10 @@ pub struct Ledger {
     /// about it go back to that agent. Written by `dispatch.rs`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub dispatched: BTreeMap<String, Dispatched>,
+    /// Which step tries a feature's parts together, and the steps it waits for, e.g. "web#p1/t1/a1" ->
+    /// ["api#p1/t1/b2"]. Written by `joint.rs`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub joint: BTreeMap<String, Vec<String>>,
     /// What the user took off the lists of an NS, by NS: documents, with everything under them, and N
     /// without one, e.g. {"main": ["n4", "shop#p1/t1"]}. Written by `unlisted.rs`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -164,6 +170,7 @@ impl Default for Ledger {
             doc_active: BTreeMap::new(),
             dispatched: BTreeMap::new(),
             unlisted: BTreeMap::new(),
+            joint: BTreeMap::new(),
             changes: BTreeMap::new(),
             declarations: BTreeMap::new(),
             worktrees: BTreeMap::new(),

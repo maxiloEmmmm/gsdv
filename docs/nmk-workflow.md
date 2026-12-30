@@ -22,6 +22,10 @@
 - **名字**（`nmk_ledger/name.rs`，唯一的写入者）：`ns rename 本NS 名字`、`m rename M 名字`、`n rename N 名字` 和界面右键的「重命名」走同一个 `nmk_rename`（`workspace/nmk/ns.rs`）。去掉首尾空白，非空，最多 40 个字，NS 之间不重名（不分大小写）。只改显示：ID、分支、会话、文件、进程都不动。主对话的名字就是它 NS 的（`Ledger::label_of`），不另存；一份文档的 N 跟着文档的标题，不能单独改。`--ns` 和 `ns …` 接受 ID 或名字，ID 优先。
 - **移除 NS**（`nmk_ledger/removed_ns.rs`）：界面右键（问一次）和 `ns remove NS`（别的 NS 的主对话）。挡住的原因由 `Ledger::keeps_ns` 一处算：最后一个；没停手的在途变更；正在验证、合入或待勾选；别的 NS 的变更在等它的；没答的待确认；它的文档里开始了没做完的 step。移除把这个 NS、它的 agent、停手的变更和它们的 worktree 移进 `removed_ns` 一条记录，所以各处的列表、计数、提醒、查找不用知道有「移除」这回事；`doc_owner`、已结的变更和待确认、信、绑定留在原处，指着不在的 M 的归属不算数。只因为它最早而在它那里的待确认（租约、没人认领的「指定 M」）转给下一个最早的。`ns new` 同名或同 ID 时整条放回。事件 `ns`。
 - **一份文档属于哪个 NS**（`Ledger::ns_of`，`nmk_ledger/routing.rs`，唯一的规则：N 标签、文档标签、概览、`docs --ns`、`todo`、「指定 M」那一项都用它）：归它的 M 所在的 NS（归属向下继承，见「文档变更交给归属的 M」）；还没有 M 的，归最后写它的主对话或 N 的 NS，没有就看上一级文档的；都没有就是没人认领：只有一个 NS 时算它的（移除了的 NS 留下的除外），有几个时 `ns_of` 是 None，N 标签只在框勾上时列出，`docs` 要 `--all`，不进 `todo` 和计数。认领只有一处（`Ledger::claim`）：agent 写它、`activate` 它，用户在某个 NS 打开它的 N 或把它放回列表。只有没有 M 的文档才记它（`DocSeen::ns`），一有 M 就删掉，同一件事不存两份。step 是它 task 文档的一部分，不单独记。
+- **谁做联合验收**（`Ledger::joint`，step → 要等的 step，只由 `nmk_ledger/joint.rs` 写）：`joint STEP --wait STEP… | --off`，主对话和任何 N 都能写，不分 NS；M、K 只看（`change`、`docs`、`todo`）。拒绝：不是 step、已经合入、等自己或连前置一起成一圈。step 从文档里删了，gsdv 把它从登记里去掉并告诉还在等的那个的 M。
+  - 还差谁（`Ledger::joint_left`）每次对着文档和台账现算：没勾选、还有在途变更、还欠勾选的都算没完，所以返工会重新挡住。没完时 `result` 和不带 ID 的 `depend` 记下 K 在等（`Change::joint_wait`，只由 `workspace/nmk/joint.rs` 写），变更显示「等 …」；都完了发一封 [等待结束]。已经交付的变更在合入前也看一次，没完就按前置挡住合入。
+  - 联合验收的 case 是标题以「联合验收」开头的：登记了而一条都没有，和没有验收 case 一样不能开工（`Idle::NoJointCase`）；`--note` 被拒。
+  - 同一个 agent 一次激活、或两分钟内陆续激活几个 step，都没登记时，回复提醒一句。
 - **一份文档激活没有**（`Ledger::active`，`nmk_ledger/active.rs`，唯一的规则）：`doc_active` 只存用户说过的（节点 → 开始 / 先不做），一个节点取自己或最近上级的那句，都没有就是未激活；对一级说了，下面原来说过的作废。只由主对话、N 的 `activate` / `deactivate NODE` 和界面右键的「开始做」「先不做」写（`workspace/nmk/activate.rs`），普通 agent 的 `spec submit` 也算开始。未激活的：文档变更不发信，`start`、`declare`、`ask`、`result` 被拒，不进 `todo` 的待办、不标「没有 M」，不合入；`docs` 照样列出并标「未激活」。已有的变更由 `follow_active` 在每次台账变化后核对：文档未激活就停手（状态「未激活」，它没答的待确认收回，M 在跑时给一封 [停手] 信），激活了就接着做；旧台账没有这个字段，升级后走的是同一条路。**能不能开工**另有一条规则（`Ledger::idle`，激活、`start`、发 step 的信、文档变更的信、「指定 M」、`todo`、界面都问它）：激活了，而且 step 有验收 case（`NmkRequirement::lacks_case`，加载时用读 case 的那个解析器算；写坏的验证段不算缺，照旧在读 case 的地方报错）。`activate`、`spec submit` 的范围里没做完的 step 全都缺 case 时被拒（`Ledger::without_case`）；一部分缺时回复里列出来，它们不发信、标「缺验收 case」，写上第一条 case 的那次文档变更照常交给 M。已有在途变更的 step 不受影响，勾选了的不算。
 - **从列表移除**（`Ledger::unlist`，`nmk_ledger/unlisted.rs`，唯一的写入者）：`unlisted` 是 NS → 被移除的节点（或没有文档的 N 的 ID），连同下面的都不列。只算移除它的那个 NS：它后来归了别的 NS，就在那边照常列出。界面的菜单和 `unlist` / `relist NODE|N…`（主对话对自己的 NS，N 对自己的文档和它下面）走同一个 `nmk_set_listed`（`workspace/nmk/listing.rs`），顺便停掉它的 N（正在回话的调用者除外）。被拒的情况：没停手的在途变更、没答的待确认、激活了没勾选的 step。激活、指派、agent 写它的文档、开变更时 `Ledger::list_again` 让它回来。各处按 `Row::in_ns` 过滤；M 自己的 `todo` 不受影响。事件 `listed`。
 - **N、M 与绑定**：主对话 `m new 名字`、`n new 名字`、`m rename M 名字`、`bind N M`、`unbind N M`，用户在对话里同意后执行，立即生效，不进待确认。N 只能绑自己，也能 `assign NODE --new 名字` 给自己的文档新建 M。
@@ -55,7 +59,7 @@
 
 - 位置：`<store 目录>/nmk/<工作区路径的 xxh3>/ledger.json`。store 目录是 `GSDV_STORE_PATH` 的父目录，默认 `~/.gsdv`。新台账只有 NS `main` 和 `c-main`，v1 的 store 键既不读也不迁移。
 - 字段（`nmk_ledger/mod.rs`，每个字段只由注释里写明的模块写）：
-  - 组织：`ns`、`removed_ns`（移除了的 NS，连同它的 agent、停手的变更和 worktree）、`agents`（主对话、N、M，含会话、收到过的待确认和 `stopped_by_main`）、`bindings`（N–M）、`doc_owner`（节点 → M）、`dispatched`（节点 → 最近派它的 agent）、`unlisted`（NS → 从它的列表移除的）。
+  - 组织：`ns`、`removed_ns`（移除了的 NS，连同它的 agent、停手的变更和 worktree）、`agents`（主对话、N、M，含会话、收到过的待确认和 `stopped_by_main`）、`bindings`（N–M）、`doc_owner`（节点 → M）、`dispatched`（节点 → 最近派它的 agent）、`joint`（负责联合验收的 step → 要等的 step）、`unlisted`（NS → 从它的列表移除的）。
   - 工作：`changes`、`declarations`（M → K → 变更）、`worktrees`、`questions`、`mail`。
   - 合入：`lanes`、`land_queue`、`branches`（目标分支）。
   - 文档：`doc_changes`（文档变更流）、`doc_seen`（每个节点上次读到的内容哈希）、`doc_repos`（见过的仓库和它的规格分支）。
@@ -164,7 +168,7 @@
 - **文档快照**（`workspace/nmk/plan_spec.rs`）：M `declare` 一个变更时，gsdv 记下这个 step 的规格分支头（每条 case 都有 ID 的那个提交），作为当前 plan 的快照（别的仓库里引用它的上层协同项记已加载的提交）。`change C` 在它下面按同一个提交列出 step 上面的文档：仓库根文件、project 的 root.md，K 从上到下读；路径从已加载的文档得出，不另存。快照用 `refs/nmk/snap/<change>/<plan>/<repo-key>` 让它一直可达，直到变更合入（`nmk_snapshot_ref.rs`）。K 按快照做（`change C` 里的「快照 plan N：文档 @ 提交」）；之后文档再改，照样作为 [文档变更] 挂在变更上，由 M 决定 K 要不要跟；要跟就按原样再 `declare` 一次，快照换成当时的分支头。
 - **case ID**（`workspace/nmk/case_ids.rs`、`nmk_spec::number_cases`）：`result`、`amend`、证据都用它指 case，由 gsdv 写进文档。`start`、`declare`、`amend`、随答复换快照的 `answer` 在开变更、记快照之前，`result` 在读 case 时，给这个 step 没有 ID 的 case 补上，以用户身份提交到规格分支（`spec(<step>): case ID`）；已有的 ID、正文、勾选一个字节不动，不算文档变更，不进文档变更流，不发信。验证段写坏了（ID 重复、两个验证段、标记残缺、标题不以 ` case` 结尾）就拒绝，写明文档、行号和该怎么写；没提交的改动挡住写入时写明是哪个检出的哪个文件。这个仓库这次不是从规格分支读的（没有快照）时 `start`、`declare` 不补，由 `result` 补。
 - **等待**（`nmk_block.rs`、`workspace/nmk/hold.rs`）：
-  - K 的 `depend ID…` 或 M 的 `block C 原因 --wait ID…` 挡住 K 的 `result`。`depend` 不带 ID 时，等 step 前置里还没完成的部分的在途变更。
+  - K 的 `depend ID…` 或 M 的 `block C 原因 --wait ID…` 挡住 K 的 `result`。`depend` 不带 ID 时，等联合验收列出的 step，没有就等 step 前置里还没完成的部分的在途变更。
   - `block C --hold land --wait ID…` 只挡合入。
   - 会等成一圈的（经别的变更的等待，或 step 的前置）被拒，回复写出这一圈（`nmk_ledger/wait.rs`）。已验收的变更不再接受 `depend` 和挡工作的 `block`。
   - 等的变更合入或取消、等的问题结掉之后，gsdv 自动放行，在变更上发一封 [等待结束]。
@@ -332,7 +336,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 |---|---|
 | 所有角色（只读；K 带 `--as`） | `rules`、`whoami`、`status [--ns NS \| --all]`、`todo [--ns NS \| --all]`、`changes [--ns NS] [--m M] [--n N] [--state open\|landed\|all]`、`change C`、`docs [NODE] [--ns NS] [--all]`、`questions [--ns NS] [--mine] [--all]`、`question D`、`log [C \| --agent ID] [-n N]`、`overview`、`history [--before N]` |
 | 主对话 | 用户同意后：`assign NODE M \| --new 名字`、`m new 名字`、`n new 名字`、`ns new 名字`、`ns rename 本NS 名字`、`m rename M 名字`、`n rename N 名字`、`ns remove NS`（别的 NS）、`bind N M`、`unbind N M`、`m stop M [--force]`、`m start M`；`withdraw D 原因`；以及下面 N 的命令 |
-| N（主对话同样能用） | `spec edit NODE --old-file F --new-file F --why T`、`spec add-step 仓库#pppp/tttt --title T --file F --why T`、`spec add-step 仓库 --coord NODE --title T --file F --why T`、`spec add-task 仓库#pppp --name N --file F --why T`、`spec add-project 仓库 --name N --file F --why T`、`spec init 仓库 --file F --why T`、`spec drop NODE --why T`、`spec docs NODE --why T`、`fact TEXT --scope NODE`、`branch [仓库\|仓库#step [分支 [--from 基线] \| --unset]]`、`amend C --invalidates CASE… TEXT`、`cancel C 原因`；用户同意后 `assign NODE M \| --new 名字`（只给本 NS 里还没有 M 的节点）、`bind` / `unbind`（只绑自己） |
+| N（主对话同样能用） | `spec edit NODE --old-file F --new-file F --why T`、`spec add-step 仓库#pppp/tttt --title T --file F --why T`、`spec add-step 仓库 --coord NODE --title T --file F --why T`、`spec add-task 仓库#pppp --name N --file F --why T`、`spec add-project 仓库 --name N --file F --why T`、`spec init 仓库 --file F --why T`、`spec drop NODE --why T`、`spec docs NODE --why T`、`fact TEXT --scope NODE`、`branch [仓库\|仓库#step [分支 [--from 基线] \| --unset]]`、`amend C --invalidates CASE… TEXT`、`cancel C 原因`；用户同意后 `assign NODE M \| --new 名字`（只给本 NS 里还没有 M 的节点）、`bind` / `unbind`（只绑自己）、`joint STEP --wait STEP… \| --off`（不分 NS） |
 | M | `inbox`、`start STEP`、`declare kNN C… \| declare kNN --none`、`declarations`、`ask …`、`withdraw D 原因`、`accept C ROUND` / `return C ROUND 原因`、`block C 原因 --wait ID…`、`block C --hold land --wait ID…`、`continue C`、`halt 原因` |
 | K（都带 `--as kNN`） | `inbox`、`worktree [C \| --change C]`、`result TEXT (--case ID (--cmd CMD \| --on MACHINE --evidence FILE… \| --note TEXT))… [--change C]`、`depend [ID…] [--change C]`、`ask …`、`withdraw D 原因`、`halt 原因` |
 
@@ -366,6 +370,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 | spec 写入、`spec docs`、`fact`、`amend`、`spec drop`、直接提交删 step、锁残留 | `nmk_spec.sh`、`nmk_spec_sections.sh` |
 | `cancel` 与随变更移动的信、合入途中删 step | `nmk_cancel.sh` |
 | `block` / `continue`、合入被用户检出挡住、台账里没有交付的合入被拒 | `nmk_block_wait.sh` |
+| 联合验收：谁负责、缺 case 不能开工、交付被挡、返工重新挡住、只有验收没有代码的 step | `nmk_joint.sh` |
 | 每个变更一个 worktree | `nmk_worktree.sh` |
 | `--cmd` 门槛、自动验收、合入队列、落地前重跑、`depend`、手动暂停挡住合入和 `--cmd`、M 被停时照样合入、证据过期清理 | `nmk_verify.sh` |
 | `--cmd` / `--on` / `--note` 证明、NMK 自己的文件不进分支 | `nmk_reported_cases.sh` |

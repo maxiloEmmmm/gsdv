@@ -164,6 +164,11 @@ async fn read_claims(check: &CaseCheck) -> Result<Vec<(String, NmkCaseClaim)>, S
         let Some(case) = cases.iter().find(|case| case.id == *id) else {
             continue;
         };
+        if crate::nmk_spec::is_joint_case(&case.title) {
+            return Err(format!(
+                "case {id} 是联合验收，不能用 --note：要真的装到一起跑过，用 --on 机器 --evidence 文件，或 --cmd"
+            ));
+        }
         let text = format!("{}\n{}", case.title, case.body);
         let before = check.on_before.get(&case.id).map(String::as_str);
         if let Some(refusal) = crate::nmk_note_guard::refusal(&case.id, &text, &machines, before) {
@@ -212,6 +217,9 @@ impl WorkspaceRuntime {
         claims: Vec<(String, NmkCaseClaim)>,
         later: &mut Option<Later>,
     ) -> Result<Out, Out> {
+        if let Some(waits) = self.nmk_hold_joint(index, change_id) {
+            return Err(refuse(waits));
+        }
         let begin = self
             .nmk_result_begin(index, k, change_id, text, claims)
             .map_err(refuse)?;
@@ -429,6 +437,10 @@ impl WorkspaceRuntime {
             Checked::Ready(head, files) => (head, files),
         };
         let cases = proofs?;
+        // A part may have been taken up again meanwhile.
+        if let Some(waits) = self.nmk_hold_joint(index, change_id) {
+            return Err(waits);
+        }
         let ledger = self.nmk_ledger(index)?;
         refuse_result(ledger, change_id)?;
         let change = &ledger.changes[change_id];

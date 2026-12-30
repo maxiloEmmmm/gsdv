@@ -408,7 +408,7 @@ impl WorkspaceRuntime {
     }
 
     /// Why a development change may not land yet: prerequisites (`前置`) of its step, or of a
-    /// node above it, that are not done; None when it may land.
+    /// node above it, or steps its joint acceptance waits for, that are not done; None when it may land.
     /// Example: c91 waits for shop-build#c77e01 -> "前置未完成：shop-build#…（… [1]）".
     fn nmk_prereq_reason(&self, index: usize, change_id: &str) -> Option<String> {
         let change = self.nmk_ledger(index).ok()?.changes.get(change_id)?;
@@ -419,6 +419,8 @@ impl WorkspaceRuntime {
         let facts = self.nmk_facts(index);
         let graph = &facts.graph;
         let at = graph.find(&node.spec_id)?;
+        // A part taken up again after this change was delivered.
+        let joint = self.nmk_joint_left(index, change_id).into_iter();
         let pending: Vec<String> = graph
             .waits(at)
             .iter()
@@ -429,6 +431,7 @@ impl WorkspaceRuntime {
                     graph.nodes[wait.from].id, graph.nodes[wait.doc].id, wait.no
                 )
             })
+            .chain(joint.map(|step| format!("{step}（联合验收）")))
             .collect();
         (!pending.is_empty()).then(|| format!("{PREREQ_PREFIX}{}", pending.join("，")))
     }

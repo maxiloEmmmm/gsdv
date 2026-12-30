@@ -20,7 +20,8 @@ pub(super) enum HoldWait {
 }
 
 impl WorkspaceRuntime {
-    /// The unfinished prerequisites (`前置`) of a change's step or a node above it, each with the
+    /// The unfinished prerequisites (`前置`) of a change's step or a node above it, and the steps its
+    /// joint acceptance waits for, each with the
     /// open changes that develop it: the change lands only after them. Example: c12 on a step
     /// after part pkg#a1b2, c6 developing a step of it -> [("pkg#a1b2", ["c6"])]; none -> [].
     pub(super) fn nmk_prerequisites(
@@ -33,19 +34,17 @@ impl WorkspaceRuntime {
         };
         let facts = self.nmk_facts(index);
         let graph = &facts.graph;
-        let Some(at) = ledger
-            .changes
-            .get(change)
-            .and_then(|record| graph.find(&record.node))
-        else {
+        let Some(record) = ledger.changes.get(change) else {
             return Vec::new();
         };
-        graph
-            .waits(at)
+        let at = graph.find(&record.node);
+        let waits = at.map(|at| graph.waits(at)).unwrap_or_default();
+        waits
             .iter()
             .filter(|wait| !graph.done(wait.from))
-            .map(|wait| {
-                let part = graph.nodes[wait.from].id.clone();
+            .map(|wait| graph.nodes[wait.from].id.clone())
+            .chain(self.nmk_joint_left(index, change))
+            .map(|part| {
                 let open = ledger
                     .changes
                     .iter()
@@ -165,6 +164,7 @@ impl WorkspaceRuntime {
     /// tried again. Example: k13 waited for c7 and d3; d3 answered, then c7 landed -> one mail
     /// "c7 已合入；d3 已答复：…" on c8.
     pub(super) fn nmk_release_waits(&mut self, index: usize) {
+        self.nmk_release_joint(index);
         let Ok(ledger) = self.nmk_ledger(index) else {
             return;
         };

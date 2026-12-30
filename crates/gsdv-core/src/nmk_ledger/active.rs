@@ -5,6 +5,7 @@
 //! when it is done, so it waits ([`Ledger::idle`]) until one is written.
 use super::{Ledger, MailKind, QState, at_or_below, doc_parent};
 use crate::nmk_model::NmkRequirement;
+use crate::nmk_spec::JOINT_CASE;
 
 /// Why nobody may begin work on a document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +14,9 @@ pub enum Idle {
     NotBegun,
     /// The user has, but the step has no acceptance case yet.
     NoCase,
+    /// The step does the joint acceptance ([`Ledger::joint`]), but no case of it says what to try
+    /// with the other parts.
+    NoJointCase,
 }
 
 /// An open change that stopped with its document, e.g. {change: "c1", withdrawn: ["d5"]}.
@@ -33,7 +37,19 @@ impl Ledger {
         if !self.active(&doc.spec_id) {
             return Some(Idle::NotBegun);
         }
-        (doc.lacks_case && !self.working_on(&doc.spec_id)).then_some(Idle::NoCase)
+        self.lacks(doc)
+    }
+
+    /// The case step `doc` has to have before work on it begins, None when it has it or a change is
+    /// open already. Example: a1 without a case -> Some(NoCase); a1 that waits for b2, with cases but
+    /// none of the joint acceptance -> Some(NoJointCase).
+    fn lacks(&self, doc: &NmkRequirement) -> Option<Idle> {
+        let lacks = match () {
+            () if doc.lacks_case => Idle::NoCase,
+            () if !doc.joint_case && self.joint.contains_key(&doc.spec_id) => Idle::NoJointCase,
+            () => return None,
+        };
+        (!self.working_on(&doc.spec_id)).then_some(lacks)
     }
 
     /// Whether a change on `node` is open, e.g. c3 on a1 in development -> true.
@@ -54,13 +70,19 @@ impl Ledger {
                 doc.spec_id,
                 doc.title()
             )),
+            Some(Idle::NoJointCase) => Err(format!(
+                "{}「{}」负责联合验收，还没有「{JOINT_CASE}」开头的 case，gsdv 不开工：由文档的 N 和用户补上，补好后有信来，不用 ask 催",
+                doc.spec_id,
+                doc.title()
+            )),
         }
     }
 
-    /// The unticked steps at or under `node` that cannot be begun for want of a case, by title. Err
-    /// when that is all of them: then there is nothing to begin. Example: a task with 「导出」 (a case)
-    /// and 「重试」 (none) -> Ok(["重试"]); with 「重试」 alone -> Err("「重试」还没有验收 case，不能
-    /// 激活；先写上再激活"); a task without steps -> Ok([]).
+    /// The unticked steps at or under `node` that cannot be begun for want of a case, each in words
+    /// ([`Idle::NoCase`], [`Idle::NoJointCase`]). Err when that is all of them: then there is nothing
+    /// to begin. Example: a task with 「导出」 (a case) and 「重试」 (none) -> Ok(["「重试」还没有验收
+    /// case"]); with 「重试」 alone -> Err("「重试」还没有验收 case，不能激活；先写上再激活"); a task
+    /// without steps -> Ok([]).
     pub fn without_case(&self, node: &str, docs: &[NmkRequirement]) -> Result<Vec<String>, String> {
         let steps: Vec<&NmkRequirement> = docs
             .iter()
@@ -70,18 +92,29 @@ impl Ledger {
                     && at_or_below(&doc.spec_id, node)
             })
             .collect();
-        let without: Vec<String> = steps
-            .iter()
-            .filter(|step| step.lacks_case && !self.working_on(&step.spec_id))
-            .map(|step| format!("「{}」", step.title()))
+        let titles = |want: Idle| -> String {
+            let of = steps.iter().filter(|step| self.lacks(step) == Some(want));
+            of.map(|step| format!("「{}」", step.title())).collect()
+        };
+        let count = steps.iter().filter(|step| self.lacks(step).is_some());
+        let all = !steps.is_empty() && count.count() == steps.len();
+        let words = [
+            (Idle::NoCase, "还没有验收 case".to_owned()),
+            (
+                Idle::NoJointCase,
+                format!("负责联合验收，还没有「{JOINT_CASE}」开头的 case"),
+            ),
+        ];
+        let without: Vec<String> = words
+            .into_iter()
+            .map(|(want, lacks)| (titles(want), lacks))
+            .filter(|(titles, _)| !titles.is_empty())
+            .map(|(titles, lacks)| format!("{titles}{lacks}"))
             .collect();
-        if !without.is_empty() && without.len() == steps.len() {
-            return Err(format!(
-                "{}还没有验收 case，不能激活；先写上再激活",
-                without.concat()
-            ));
+        match all {
+            true => Err(format!("{}，不能激活；先写上再激活", without.join("；"))),
+            false => Ok(without),
         }
-        Ok(without)
     }
 
     /// Whether the user has begun `node`: what was last said for it or the nearest

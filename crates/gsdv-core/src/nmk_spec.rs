@@ -198,6 +198,20 @@ pub fn lacks_case(body: &str) -> bool {
     read_cases(body, 0).is_ok_and(|cases| cases.is_empty())
 }
 
+/// How the title of a case starts that is tried with every part of the feature in place.
+pub const JOINT_CASE: &str = "联合验收";
+
+/// Whether a case with this title is one of the joint acceptance. Example: "联合验收：一起解压 case"
+/// -> true; "导出 case" -> false.
+pub fn is_joint_case(title: &str) -> bool {
+    title.trim_start().starts_with(JOINT_CASE)
+}
+
+/// Whether a step's `body` has a case of the joint acceptance ([`is_joint_case`]).
+pub fn has_joint_case(body: &str) -> bool {
+    read_cases(body, 0).is_ok_and(|cases| cases.iter().any(|case| is_joint_case(case.title)))
+}
+
 /// Where a step's body is in its document, and how many lines come before it. Example:
 /// ("引言\n## [ ]a1b2c3 x\n正文\n", "a1b2c3") -> (the range of "正文\n", 2).
 fn step_place(doc: &str, step: &str) -> Result<(std::ops::Range<usize>, usize)> {

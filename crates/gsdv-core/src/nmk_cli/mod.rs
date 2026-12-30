@@ -168,6 +168,13 @@ pub enum Command {
         /// Put them back; false takes them off.
         on: bool,
     },
+    /// `joint web#a1b2c3 --wait api#d4e5f6 --wait dev#g7h8i9` / `joint web#a1b2c3 --off`.
+    Joint {
+        /// The step that tries the parts of the feature together.
+        step: String,
+        /// The steps it waits for; none for `--off`.
+        parts: Vec<String>,
+    },
     /// `activate shop#p1/t1` / `deactivate shop#p1/t1/a1b2c3`.
     Activate {
         /// The node.
@@ -478,6 +485,7 @@ impl Command {
             Self::Assign { .. } => "assign",
             Self::Listing { on: false, .. } => "unlist",
             Self::Listing { on: true, .. } => "relist",
+            Self::Joint { .. } => "joint",
             Self::Activate { on: true, .. } => "activate",
             Self::Activate { on: false, .. } => "deactivate",
             Self::MStop { .. } => "m stop",
@@ -565,6 +573,8 @@ Read commands: 20 per minute per caller, each K name its own count.
 Main dialogue (c), each once the user said yes in your conversation:
   assign NODE M | assign NODE --new NAME   hand a document node to an M, or to a new one
   activate NODE | deactivate NODE          begin it and what is under it, or leave it alone
+  joint STEP --wait STEP… | joint STEP --off
+                                           STEP tries the feature's parts together once those steps landed
   unlist NODE|N… | relist NODE|N…          off the lists of your NS, or back; files stay as they are
   m new NAME | n new NAME | ns new NAME    create an M or N in your NS; an NS, or a removed one of that name back
   m rename M NAME | n rename N NAME | ns rename NS NAME
@@ -593,6 +603,8 @@ N:
   amend C --invalidates CASE [--invalidates CASE]… TEXT
   cancel C REASON
   activate NODE | deactivate NODE          the user said to begin it (with what is under it), or not to
+  joint STEP --wait STEP… | joint STEP --off
+                                           STEP tries the feature's parts together once those steps landed; any NS
   unlist NODE|N… | relist NODE|N…          your document or below: off the N list, or back; files stay
   assign NODE M | assign NODE --new NAME   once the user said yes; only a node without an M
   bind N M | unbind N M                    N is you

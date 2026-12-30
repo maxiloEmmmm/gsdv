@@ -6,6 +6,7 @@ use super::{Flight, flight, serial};
 use crate::data::WorkflowAgentTargetKind;
 use crate::nmk_ledger::{Idle, Ledger};
 use crate::nmk_model::NmkRequirement;
+use crate::nmk_tree::Joint;
 use crate::spec_graph::Graph;
 use serde::Serialize;
 
@@ -24,6 +25,11 @@ pub struct TodoStep {
     pub waits: Vec<String>,
     /// The user began it, but it has no acceptance case yet.
     pub no_case: bool,
+    /// The same for a step of a joint acceptance without a case of it.
+    pub no_joint_case: bool,
+    /// It does the joint acceptance of a feature.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint: Option<Joint>,
 }
 
 /// Everything unfinished in some scope, in tree / ID order.
@@ -118,6 +124,8 @@ pub fn todo(
             ns: ns.to_owned(),
             waits: unfinished_prerequisites(graph, &step.spec_id),
             no_case: idle == Some(Idle::NoCase),
+            no_joint_case: idle == Some(Idle::NoJointCase),
+            joint: Joint::of(&step.spec_id, ledger, requirements),
         };
         if idle.is_some() {
             if !matches!(scope, TodoScope::M(_)) {

@@ -7,7 +7,7 @@
 #
 # Rows (each prints ok):
 # snapshot  /api/nmk is the shared view model: NS Main and Shop with their main dialogues, tab N
-#           (every document of Main, the step to do under its task, then n1 parked), tab M (m1, m2, K counted only), 文档's tree with the unfinished step and
+#           (every document of Main, the step to do under its task, marked as the one of the joint acceptance, then n1 parked), tab M (m1, m2, K counted only), 文档's tree with the unfinished step and
 #           without the finished ones; /api/nmk/ws sends it once.
 # overview  /api/nmk/overview starts no process and writes no ledger: c1 of the past (journal) with
 #           each phase, the failed case on its verification and its landing; the step nobody started
@@ -69,7 +69,7 @@ TASK = <<~MD
   未完成的说明。
 
   ### 需要验证如下
-  #### 未完成 case
+  #### 联合验收：未完成 case
   可用。
 MD
 # Main dialogues and N run on Claude; c-main with a session recorded before: every start must resume it.
@@ -85,7 +85,7 @@ LEDGER = {ns: {shop: {label: 'Shop'}},
                    'n2' => {ns: 'shop', role: 'n', label: 'api'},
                    'm1' => {ns: 'main', role: 'm', label: 'alpha'},
                    'm2' => {ns: 'shop', role: 'm', label: 'beta'}},
-          doc_owner: {'workspace#p002/t001' => 'm1'},
+          doc_owner: {'workspace#p002/t001' => 'm1'}, joint: {'workspace#p002/t001/bbbbb2' => ['workspace#p002/t001/aaaaa1']},
           changes: {c1: {ns: 'main', m: 'm1', node: 'workspace#p002/t001/aaaaa1', text: '已完成步骤', at: NOW - 80 * 60_000,
                          branch: 'nmk/main/c1', landed_at: NOW - 20 * 60_000}},
           branches: {repos: {'' => 'main'}}, serials: {n: 2, m: 2, change: 1}}
@@ -182,7 +182,7 @@ begin
     t.check(page['ns'].map { |ns| ns['id'] } == %w[main shop], 'NS Main, Shop', page['ns'])
     t.check(main['main'] == 'c-main' && shop['main'] == 'c-shop' && shop['label'] == 'Shop', 'main dialogues', page['ns'])
     n_lines = ->(ns) { ns['n'].reject { |line| line['done'] || !line['check'].nil? }.map { |line| [line['text'], line['depth'], line['node'], line['n']&.fetch('id') || line['state']] } }
-    t.check(n_lines.(main) == [['workspace', 0, true, nil], ['app', 1, true, nil], ['work', 2, true, nil], ['未完成步骤', 3, true, ''], ['n1 · ui', 0, false, 'n1']],
+    t.check(n_lines.(main) == [['workspace', 0, true, nil], ['app', 1, true, nil], ['work', 2, true, nil], ['未完成步骤', 3, true, 'Joint acceptance'], ['n1 · ui', 0, false, 'n1']],
             'tab N: every document of Main, the step to do under its task, then n1', main['n'])
     unclaimed = [main, shop].map { |ns| ns['n'].find { |line| line['text'] == 'shop' }&.values_at('done', 'state') }
     t.check(unclaimed == [[true, 'Unclaimed']] * 2, 'the project nobody claimed is behind the box of both NS', unclaimed)

@@ -6,6 +6,7 @@ use crate::data::WorkflowAgentTargetKind;
 use crate::nmk_ledger::{AgentRole, Ledger};
 use crate::nmk_model::NmkRequirement;
 use crate::nmk_read::{Live, MRow, Marks, m_rows};
+use crate::nmk_tree::Joint;
 use crate::spec_graph::Graph;
 use crate::workspace::nmk::WorkspaceRuntime;
 use std::collections::BTreeMap;
@@ -133,6 +134,11 @@ impl<'a> View<'a> {
     /// A node's title, e.g. "shop#p1/t1/a1" -> "导出 CSV"; "" when not loaded.
     pub fn title(&self, spec: &str) -> &'a str {
         self.node(spec).map_or("", |node| node.label.as_str())
+    }
+
+    /// The joint acceptance a step does, e.g. "web#p1/t1/a1" -> {left: [api#p1/t1/b2]}; none -> None.
+    pub fn joint(&self, spec: &str) -> Option<Joint> {
+        Joint::of(spec, self.ledger, self.requirements)
     }
 
     /// The M rows of one NS or all.

@@ -1,7 +1,7 @@
 //! Where a change is, read from the ledger alone: the one derivation every read command and
 //! view uses for [`ChangeState`], and when the change got there.
 use crate::nmk_block::{PREREQ_PREFIX, WaitTarget};
-use crate::nmk_ledger::{Change, Ledger};
+use crate::nmk_ledger::{Change, Ledger, short_step};
 use crate::nmk_progress::{ChangeState, NmkStateSince};
 
 /// Where change `id` is and since when (Unix ms) when the ledger knows: a hold's `since`, a
@@ -90,6 +90,10 @@ fn derive(ledger: &Ledger, id: &str, change: &Change) -> (ChangeState, Option<u6
             let reason = block.reason.lines().next().unwrap_or_default().to_owned();
             return (ChangeState::Held(reason), Some(block.since));
         }
+    }
+    if let Some(wait) = &change.joint_wait {
+        let left: Vec<String> = wait.left.iter().map(|step| short_step(step)).collect();
+        return (ChangeState::Waiting(left.join("、")), Some(wait.since));
     }
     if ledger.landing(id) {
         return (ChangeState::Landing, None);

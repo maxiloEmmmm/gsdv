@@ -199,8 +199,8 @@ fn inbox(rt: &mut WorkspaceRuntime, caller: &Caller, k: &str) -> Handled {
 }
 
 /// `depend [ID…]`: the K's work on its change waits until every change named lands and every
-/// question named is settled; without IDs, the open changes of the step's unfinished
-/// prerequisites. A second `depend` adds to the same hold. When all are done gsdv puts one
+/// question named is settled; without IDs, the steps its joint acceptance waits for, else the open
+/// changes of the step's unfinished prerequisites. A second `depend` adds to the same hold. When all are done gsdv puts one
 /// mail on the change (its M sees one wake line). Example: k13 on c8 `depend c7 d3` -> "c8 的
 /// 工作在等 c7、d3 …".
 fn depend(
@@ -211,6 +211,18 @@ fn depend(
     ids: Vec<String>,
 ) -> Handled {
     let ids = if ids.is_empty() {
+        if let Some(waits) = rt.nmk_hold_joint(caller.index, change) {
+            let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
+            let left = ledger
+                .changes
+                .get(change)
+                .and_then(|one| one.joint_wait.as_ref());
+            let left = left.map(|wait| wait.left.clone());
+            return Ok(Out {
+                text: format!("{waits}。"),
+                json: json!({"change": change, "held": k, "waits_for": left}),
+            });
+        }
         prerequisite_changes(rt, caller, change)?
     } else {
         ids

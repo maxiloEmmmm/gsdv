@@ -78,6 +78,10 @@ pub enum NmkEvent {
     /// A row was taken off tab N of an NS or put back, e.g. {"ns":"main","node":"shop#p1/t1",
     /// "listed":false,"by":"user"} (by: "user" for the menu, else the agent that was told).
     Listed,
+    /// Who does a joint acceptance and what it waits for, e.g. {"node":"web#p1/t1/a1",
+    /// "waits":["api#p1/t1/b2"],"by":"n3"}; no waits: that step no longer does it (by "gsdv": what it
+    /// waited for is gone from the documents).
+    Joint,
     /// An NS was created, removed or brought back, or it or an agent got another name, e.g.
     /// {"renamed":"m1","name":"billing","by":"c-main"}, {"removed":"main","agents":["c-main"],…}.
     Ns,
@@ -143,6 +147,7 @@ impl NmkEvent {
             Self::Resume => "resume",
             Self::Active => "active",
             Self::Listed => "listed",
+            Self::Joint => "joint",
             Self::Ns => "ns",
             Self::Pending => "pending",
             Self::Center => "center",

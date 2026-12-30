@@ -27,6 +27,7 @@ fn setup() -> (Ledger, Vec<NmkRequirement>) {
         digest: 0,
         digest_with_ids: 0,
         lacks_case: false,
+        joint_case: false,
     };
     let docs = vec![
         node("shop", Kind::Repo),

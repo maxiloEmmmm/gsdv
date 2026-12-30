@@ -354,8 +354,12 @@ impl NmkView {
             None if unclaimed => i18n::text(language, "Unclaimed").to_owned(),
             None if done || row.active => String::new(),
             None if row.no_case => i18n::text(language, "No acceptance case").to_owned(),
+            None if row.no_joint_case => {
+                i18n::text(language, "No joint acceptance case").to_owned()
+            }
             None => i18n::text(language, "Inactive").to_owned(),
         });
+        let state = state.map(|state| with_joint(row, state, language));
         let n = row.n.as_deref().and_then(|id| self.n_row(id)).cloned();
         // A front end that folds by itself needs it on every row it can close.
         let closed = fold == Some(false) || fold.is_some() && matches!(folds, Folds::All);
@@ -425,5 +429,27 @@ impl NmkView {
             }
         }
         below
+    }
+}
+
+/// The state on the line of a step, with the joint acceptance it does. While its K only waits for the
+/// other steps, that says it all. Example: "开发中" of a1 waiting for 「接口」 -> "开发中 · 联合验收，等
+/// 接口"; its K waiting -> "联合验收，等 接口"; a step without one -> its state.
+fn with_joint(row: &Row, state: String, language: AppLanguage) -> String {
+    let Some(joint) = &row.joint else {
+        return state;
+    };
+    let text = joint.text(language);
+    let ids = joint
+        .left
+        .iter()
+        .map(|(id, _)| crate::nmk_ledger::short_step(id));
+    let ids = ids.collect::<Vec<_>>().join("、");
+    let waits = row.flights.last().is_some_and(|flight| {
+        matches!(&flight.state, crate::nmk_progress::ChangeState::Waiting(on) if *on == ids)
+    });
+    match waits || state.is_empty() {
+        true => text,
+        false => format!("{state} · {text}"),
     }
 }

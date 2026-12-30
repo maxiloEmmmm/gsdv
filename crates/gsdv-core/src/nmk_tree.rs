@@ -7,7 +7,8 @@
 //! Folds, filters and selection are the front end's ([`visible`] helps); the views show a
 //! repository and its only project as one ([`merge_lone_projects`]). Built from loaded data
 //! only (the requirement projection, the ledger, the reference graph), never per frame.
-use crate::data::WorkflowAgentTargetKind;
+use crate::data::{AppLanguage, WorkflowAgentTargetKind};
+use crate::i18n;
 use crate::nmk_ledger::{Idle, Ledger, QKind, QState};
 use crate::nmk_model::NmkRequirement;
 use crate::nmk_read::{Flight, flight, serial};
@@ -55,6 +56,60 @@ pub struct Owner {
     pub inherited: bool,
 }
 
+/// The joint acceptance of a step: it tries the parts of a feature together once they landed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Joint {
+    /// The steps still to land, by ID and title, e.g. [("api#p1/t1/b2", "接口")]; none: it can go on.
+    pub left: Vec<(String, String)>,
+}
+
+impl Joint {
+    /// The joint acceptance of step `node`, None when it does none. Example: a1 waiting for b2 「接口」
+    /// -> {left: [(b2, "接口")]}.
+    pub fn of(node: &str, ledger: &Ledger, docs: &[NmkRequirement]) -> Option<Self> {
+        ledger.joint.get(node)?;
+        let title = |id: &String| {
+            let doc = docs.iter().find(|doc| doc.spec_id == *id);
+            doc.map_or_else(String::new, |doc| doc.title().to_owned())
+        };
+        let left = ledger.joint_left(node, docs).into_iter();
+        Some(Self {
+            left: left.map(|id| (id.clone(), title(&id))).collect(),
+        })
+    }
+
+    /// It on a row, by titles. Example: Chinese -> "联合验收，等 接口、设备端"; all landed ->
+    /// "联合验收".
+    pub fn text(&self, language: AppLanguage) -> String {
+        if self.left.is_empty() {
+            return i18n::text(language, "Joint acceptance").to_owned();
+        }
+        let steps = self.left.iter().map(|(id, title)| match title.is_empty() {
+            true => crate::nmk_ledger::short_step(id),
+            false => title.clone(),
+        });
+        i18n::text_with_arg(
+            language,
+            "Joint, after {steps}",
+            "{steps}",
+            steps.collect::<Vec<_>>().join("、"),
+        )
+    }
+
+    /// It in a reply, by ID and title. Example: "联合验收，等 api#p1/t1/b2「接口」"; all landed ->
+    /// "联合验收，等的都合入了".
+    pub fn words(&self) -> String {
+        let steps = self
+            .left
+            .iter()
+            .map(|(id, title)| format!("{id}「{title}」"));
+        match self.left.is_empty() {
+            true => "联合验收，等的都合入了".to_owned(),
+            false => format!("联合验收，等 {}", steps.collect::<Vec<_>>().join("、")),
+        }
+    }
+}
+
 /// One row of the tree, in preorder.
 #[derive(Debug, Clone, Serialize)]
 pub struct Row {
@@ -85,6 +140,11 @@ pub struct Row {
     pub active: bool,
     /// The user began it, but it is a step without an acceptance case: not active until it has one.
     pub no_case: bool,
+    /// The same for a step of a joint acceptance without a case of it.
+    pub no_joint_case: bool,
+    /// It does the joint acceptance of a feature; None once it is done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint: Option<Joint>,
     /// Every checkbox in its subtree is ticked (never for a repository).
     pub completed: bool,
     /// The M its document changes go to; None when nothing above it is assigned.
@@ -170,7 +230,7 @@ pub fn rows(requirements: &[NmkRequirement], ledger: &Ledger, graph: &Graph) -> 
     let mut own: Vec<Row> = nodes
         .iter()
         .enumerate()
-        .map(|(at, node)| own_row(node, depth(&parent_of, at), ledger))
+        .map(|(at, node)| own_row(node, depth(&parent_of, at), ledger, requirements))
         .collect();
     // Count each node's open changes and each step without an M on every ancestor.
     for at in 0..own.len() {
@@ -200,7 +260,7 @@ fn depth(parent_of: &[Option<usize>], at: usize) -> usize {
 
 /// One node's row before layout (no parent, target or branch yet). Example: step a1b2c3 with
 /// open c34 and {"shop#p1": m2} -> {owner m2 at shop#p1 inherited, flights [c34]}.
-fn own_row(node: &NmkRequirement, depth: usize, ledger: &Ledger) -> Row {
+fn own_row(node: &NmkRequirement, depth: usize, ledger: &Ledger, docs: &[NmkRequirement]) -> Row {
     let level = Level::of(node.kind);
     let mut flights: Vec<Flight> = ledger
         .changes
@@ -248,6 +308,10 @@ fn own_row(node: &NmkRequirement, depth: usize, ledger: &Ledger) -> Row {
         branch: false,
         active: idle.is_none(),
         no_case: idle == Some(Idle::NoCase),
+        no_joint_case: idle == Some(Idle::NoJointCase),
+        joint: (!node.completed || !flights.is_empty())
+            .then(|| Joint::of(&node.spec_id, ledger, docs))
+            .flatten(),
         completed: level != Level::Repo && node.completed,
         owner,
         ns: ledger.ns_of(&node.spec_id).map(str::to_owned),

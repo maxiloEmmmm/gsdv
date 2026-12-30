@@ -14,6 +14,9 @@ use serde_json::json;
 /// The open step of task work.
 const OPEN_STEP: &str = "未完成步骤";
 
+/// The step the joint acceptance of the open step waits for.
+const PART: &str = "接口";
+
 /// Tree folded at first; unfolding shows the open step only; the step opens its document.
 ///
 /// Example: "ovws" folded -> unfold down to "未完成步骤"; "已完成步骤" and task "finished"
@@ -23,9 +26,12 @@ fn nmk_doc_tree_unfinished_folded_and_opens_docs() {
     let sandbox = Sandbox::new("nmkov");
     offline_nmk_agents(&sandbox);
     let steps = format!(
-        "## [x]aaaaa1 已完成步骤\n\n已完成的说明。\n\n## [ ]bbbbb2 {OPEN_STEP}\n\n未完成的说明。\n"
+        "## [x]aaaaa1 已完成步骤\n\n已完成的说明。\n\n## [ ]bbbbb2 {OPEN_STEP}\n\n未完成的说明。\n\n### 需要验证如下\n#### 联合验收：一起 case\n一起。\n\n## [ ]ddddd4 {PART}\n\n接口的说明。\n\n### 需要验证如下\n#### 接口 case\n可用。\n"
     );
-    let workspace = nmk_workspace(&sandbox, "ovws", &steps, &json!({}));
+    let ledger = json!({"doc_active": {"ovws": true}, "doc_owner": {"ovws": "m1"},
+        "agents": {"m1": {"ns": "main", "role": "m", "label": "alpha"}}, "serials": {"m": 1},
+        "joint": {"ovws#pa01/ta01/bbbbb2": ["ovws#pa01/ta01/ddddd4"]}});
+    let workspace = nmk_workspace(&sandbox, "ovws", &steps, &ledger);
     // A task whose every step is done: it never shows.
     std::fs::write(
         workspace.join("gsdv-spec/ps/pa01.app/ta02.task-finished.md"),
@@ -83,5 +89,29 @@ fn nmk_doc_tree_unfinished_folded_and_opens_docs() {
         (body.left() > step.right()).then_some(())
     });
     println!("PASS doc: the node's document opened in the center");
+
+    // Tab N says on the step's row that it does the joint acceptance and what for it waits.
+    let tab = find_exact(&gui, "N", 0.0..step.right()).expect("tab N");
+    click(&mut gui, tab.center());
+    for _ in 0..8 {
+        settle(&mut gui, 10);
+        if find(&gui, "Joint, after").is_some() {
+            break;
+        }
+        let Some((_, caret)) = folded_rows(&gui).into_iter().next() else {
+            break;
+        };
+        click(&mut gui, caret);
+    }
+    let row = wait_for(&mut gui, "the joint acceptance on the row", 20, |h| {
+        find(h, "Joint, after 接口")
+    });
+    let title = find_exact(&gui, OPEN_STEP, 0.0..row.right()).expect("the step's row");
+    assert!(
+        (title.center().y - row.center().y).abs() < 8.0,
+        "it is on another row:\n{}",
+        screen(&gui)
+    );
+    println!("PASS joint: the step's row says what it waits for");
     close(gui);
 }

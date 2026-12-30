@@ -8,6 +8,7 @@ mod answer;
 mod common;
 mod doc;
 mod hand;
+mod joint;
 mod k;
 mod later;
 mod listing;

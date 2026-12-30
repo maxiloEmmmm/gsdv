@@ -81,6 +81,9 @@ pub struct NmkRequirement {
     /// begins it ([`crate::nmk_ledger::Ledger::idle`]).
     #[serde(skip)]
     pub lacks_case: bool,
+    /// A step with a case of the joint acceptance ([`crate::nmk_spec::is_joint_case`]).
+    #[serde(skip)]
+    pub joint_case: bool,
 }
 
 /// Digest of a node's own text parts, e.g. ["导出", "正文"] -> a 64-bit xxh3 of both,
@@ -197,6 +200,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
         digest: 0,
         digest_with_ids: 0,
         lacks_case: false,
+        joint_case: false,
     }];
     for repo in workflow_trees_for_display(tree) {
         let prefix = repos
@@ -241,6 +245,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
             digest: text_digest(&[&repo.content]),
             digest_with_ids: 0,
             lacks_case: false,
+            joint_case: false,
         });
         for project in workflow_projects_for_display(repo) {
             let project_id = child_row_id(&repo_id, &project.id);
@@ -264,6 +269,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
                 digest: text_digest(&[&project.label, &project.content]),
                 digest_with_ids: 0,
                 lacks_case: false,
+                joint_case: false,
             });
             for task in workflow_tasks_for_display(project) {
                 let task_id = child_row_id(&project_id, &task.id);
@@ -286,6 +292,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
                     digest: task_digest(&task.label, &task.desc, &task.references),
                     digest_with_ids: 0,
                     lacks_case: false,
+                    joint_case: false,
                 });
                 let task_node = out[task_index].clone();
                 let task_progress = append_steps(&mut out, &task.steps, &task_node, &task_path);
@@ -326,6 +333,7 @@ fn append_steps(
             digest: text_digest(&[&step.title, &crate::nmk_spec::without_case_ids(&step.desc)]),
             digest_with_ids: text_digest(&[&step.title, &step.desc]),
             lacks_case: !progress.complete() && crate::nmk_spec::lacks_case(&step.desc),
+            joint_case: crate::nmk_spec::has_joint_case(&step.desc),
         });
         total.add(progress);
     }

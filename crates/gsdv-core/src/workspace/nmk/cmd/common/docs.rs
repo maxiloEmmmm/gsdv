@@ -160,10 +160,14 @@ fn line(row: &Row) -> String {
     if row.completed {
         line.push_str(" · ✓");
     } else if !row.active {
-        line.push_str(match row.no_case {
-            true => " · 未激活（缺验收 case）",
-            false => " · 未激活",
+        line.push_str(match (row.no_case, row.no_joint_case) {
+            (true, _) => " · 未激活（缺验收 case）",
+            (_, true) => " · 未激活（缺联合验收的 case）",
+            _ => " · 未激活",
         });
+    }
+    if let Some(joint) = &row.joint {
+        line.push_str(&format!(" · {}", joint.words()));
     }
     if row.in_flight_below > 0 {
         line.push_str(&format!(" · 下有在途 {}", row.in_flight_below));

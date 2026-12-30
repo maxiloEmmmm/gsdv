@@ -129,6 +129,7 @@ impl WorkspaceRuntime {
             });
         }
         self.nmk_retry_prerequisites(index);
+        self.nmk_release_joint(index);
         self.nmk_probe_repos(index);
         self.nmk_run_merge(index);
     }

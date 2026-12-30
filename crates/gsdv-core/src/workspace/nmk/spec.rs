@@ -371,6 +371,11 @@ fn routed_lines(value: &Value) -> Vec<String> {
             "{node} 还没有验收 case：不会开工，也没有告诉 M；写上 case 就自动开始"
         ));
     }
+    for node in list("no_joint_case").filter_map(|node| node.as_str()) {
+        lines.push(format!(
+            "{node} 负责联合验收，还没有「联合验收」开头的 case：不会开工，也没有告诉 M；写上就自动开始"
+        ));
+    }
     if let Some(question) = value["asked"]["question"].as_str() {
         let node = value["asked"]["node"].as_str().unwrap_or_default();
         lines.push(format!(

@@ -3,7 +3,7 @@
 //! question about it, its M down, a landing held, the workspace paused).
 use super::{change_state, needs_m};
 use crate::nmk_block::{PREREQ_PREFIX, WaitTarget};
-use crate::nmk_ledger::{Change, Ledger, MergeStatus, QState, ReviewStatus};
+use crate::nmk_ledger::{Change, Ledger, MergeStatus, QState, ReviewStatus, short_step};
 use crate::nmk_progress::ChangeState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -91,7 +91,7 @@ pub enum Why {
     },
     /// The workspace is paused, with the reason, e.g. "磁盘满".
     Paused(String),
-    /// It waits for these changes to land, e.g. ["c7"].
+    /// It waits for these changes to land, or these steps to be done, e.g. ["c7"], ["api#b2"].
     Changes(Vec<String>),
     /// Its landing waits for unfinished prerequisites, in gsdv's words.
     Prerequisites(String),
@@ -201,12 +201,14 @@ pub fn stage(
         ChangeState::Inactive => Stage::because(Phase::Wait, Why::Inactive),
         ChangeState::Queued => Stage::because(Phase::Wait, Why::Unclaimed),
         ChangeState::Waiting(_) => {
+            let steps = change.joint_wait.iter().flat_map(|wait| &wait.left);
             let changes = change
                 .blocks
                 .iter()
                 .flat_map(|block| &block.waits_for)
                 .filter(|target| !ledger.wait_done(target))
                 .map(|target| target.id().to_owned())
+                .chain(steps.map(|step| short_step(step)))
                 .collect();
             Stage::because(Phase::Wait, Why::Changes(changes))
         }

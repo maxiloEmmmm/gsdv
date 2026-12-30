@@ -51,6 +51,10 @@ pub(super) fn run(view: &View, id: &str) -> Handled {
     if let Some(owner) = ledger.owner_entry(&change.node) {
         text.push_str(&format!("\n文档归属 {}（指定在 {}）", owner.1, owner.0));
     }
+    let joint = view.joint(&change.node).filter(|_| change.is_open());
+    if let Some(joint) = &joint {
+        text.push_str(&format!("\n{}", joint.words()));
+    }
     text.push_str(&format!("\n开于 {}", fmt::ago(view.now, change.at)));
     text.push_str(&format!("\n内容：{}", change.text));
     for (at, amendment) in change.amendments.iter().enumerate() {
@@ -111,6 +115,7 @@ pub(super) fn run(view: &View, id: &str) -> Handled {
             "owner": ledger.owner_entry(&change.node).map(|(at, m)| json!({"m": m, "at": at})),
             "worktree": ledger.worktrees.get(id),
             "change": change,
+            "joint": joint,
             "waited_by": waited_by,
             "questions": questions,
             "mail": mail,

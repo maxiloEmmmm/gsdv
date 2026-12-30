@@ -140,6 +140,7 @@ impl WorkspaceRuntime {
         let mut unowned = Vec::new();
         for node in &diff.removed {
             self.nmk_cancel_vanished(index, node);
+            self.nmk_forget_joint(index, node);
             unowned.extend(self.nmk_route_doc(index, node, How::Removed, at));
         }
         for node in &diff.changed {
@@ -194,13 +195,18 @@ impl WorkspaceRuntime {
             (Ok(ledger), None) => (!ledger.active(node)).then_some(Idle::NotBegun),
             (Err(_), _) => Some(Idle::NotBegun),
         };
-        if idle == Some(Idle::NoCase) {
+        let lacks = match idle {
+            Some(Idle::NoCase) => Some("no_case"),
+            Some(Idle::NoJointCase) => Some("no_joint_case"),
+            Some(Idle::NotBegun) | None => None,
+        };
+        if let Some(lacks) = lacks {
             // Its M hears of it with the first case.
             let view = self.slots[index].nmk.as_mut();
             if let Some(wait) = wait.and_then(|at| view?.spec_replies.get_mut(at)) {
-                match wait.value["no_case"].as_array_mut() {
+                match wait.value[lacks].as_array_mut() {
                     Some(list) => list.push(json!(node)),
-                    None => wait.value["no_case"] = json!([node]),
+                    None => wait.value[lacks] = json!([node]),
                 }
             }
             return None;

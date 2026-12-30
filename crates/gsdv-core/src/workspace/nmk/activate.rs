@@ -20,7 +20,7 @@ pub(super) struct Activated {
     pub hints: Vec<String>,
     /// Its open changes that stopped, e.g. ["c1"].
     pub halted: Vec<String>,
-    /// Its steps that wait for an acceptance case, e.g. ["「重试」"].
+    /// Its steps that wait for a case, in words, e.g. ["「重试」还没有验收 case"].
     pub no_case: Vec<String>,
 }
 
@@ -98,6 +98,10 @@ impl WorkspaceRuntime {
                 None => ledger.ask_which_m(&nodes, docs, at),
             }
         }
+        if let Some(editor) = editor.filter(|_| on && !done.again) {
+            done.hints
+                .extend(self.nmk_joint_hint(index, node, editor, at));
+        }
         done.halted = self.nmk_follow_active(index);
         self.nmk_release_waits(index);
         self.nmk_run_merge(index);
@@ -162,7 +166,10 @@ impl WorkspaceRuntime {
                     .changes
                     .iter()
                     .find(|(_, change)| change.is_open() && change.node == step.spec_id);
-                let title = format!("- {}「{}」", step.spec_id, step.label.trim());
+                let mut title = format!("- {}「{}」", step.spec_id, step.label.trim());
+                if let Some(parts) = ledger.joint.get(&step.spec_id) {
+                    title.push_str(&format!("（负责联合验收，等 {}）", parts.join("、")));
+                }
                 match open {
                     None => Some(title),
                     Some((id, change)) if change.m == m => {

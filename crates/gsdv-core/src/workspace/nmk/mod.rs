@@ -24,6 +24,7 @@ mod fact;
 mod guard;
 mod hold;
 mod identity;
+mod joint;
 mod lane;
 mod lease;
 mod ledger;

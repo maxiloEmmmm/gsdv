@@ -59,7 +59,13 @@ fn text(view: &View, todo: &Todo, title: &str) -> String {
     let flights = |flights: &[crate::nmk_read::Flight]| {
         flights
             .iter()
-            .map(|one| fmt::flight(view, one, false))
+            .map(|one| {
+                let line = fmt::flight(view, one, false);
+                match view.joint(&one.node) {
+                    Some(joint) => format!("{line} · {}", joint.words()),
+                    None => line,
+                }
+            })
             .collect::<Vec<_>>()
     };
     group(
@@ -91,6 +97,12 @@ fn step(step: &TodoStep) -> String {
     }
     if step.no_case {
         line.push_str(" · 缺验收 case");
+    }
+    if step.no_joint_case {
+        line.push_str(" · 缺联合验收的 case");
+    }
+    if let Some(joint) = &step.joint {
+        line.push_str(&format!(" · {}", joint.words()));
     }
     line
 }

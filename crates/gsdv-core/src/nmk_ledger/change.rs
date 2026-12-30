@@ -42,6 +42,10 @@ pub struct Change {
     /// Held actions of this change with their reasons, e.g. its landing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<crate::nmk_block::NmkBlock>,
+    /// Its K waits for the other steps of its joint acceptance ([`super::JointWait`]). Written by
+    /// `workspace/nmk/joint.rs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint_wait: Option<super::JointWait>,
     /// Lane its branch was cut from, set with its worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<LaneKey>,
@@ -100,6 +104,7 @@ impl Ledger {
             verify: None,
             verify_failures: VecDeque::new(),
             blocks: Vec::new(),
+            joint_wait: None,
             base: None,
             cancelled: None,
             state_since: None,
