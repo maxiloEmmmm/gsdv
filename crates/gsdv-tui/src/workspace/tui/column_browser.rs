@@ -2,6 +2,7 @@
 //!
 //! 导航列只从已有 outline/workflow 快照派生，不在绘制路径扫描文件系统。
 
+use super::column_scroll::{ColumnScroll, draw_scroll_marks};
 use super::*;
 use crate::render::{draw_column_chrome, styled_overlay_text};
 use crate::workspace::workflow::{
@@ -134,47 +135,6 @@ pub(super) fn sync_step_workbench(
     )
 }
 
-/// 同步 Dir 当前文件的 Markdown 工作台。
-///
-/// 适用场景：DocumentLoaded/DocumentSaved 到达后更新草稿基线。
-pub(super) fn sync_directory_workbench(
-    browser: &DirectoryBrowser,
-    document: Option<&DocumentState>,
-    workbenches: &mut MarkdownWorkbenches,
-) -> bool {
-    let Some(path) = browser.selected_file.as_ref() else {
-        return false;
-    };
-    let target = MarkdownWorkbenchTarget::Document(path.clone());
-    let Some(document) = document.filter(|document| document.path.as_ref() == Some(path)) else {
-        return workbenches.remove_clean_target("directory", &target);
-    };
-    workbenches.sync(
-        "directory".to_string(),
-        target,
-        &document.text,
-        &document.saved_text,
-        true,
-        document.absolute_path.clone(),
-        document.save_error.as_deref(),
-    )
-}
-
-/// 目录 Column View 的帧间状态。
-///
-/// 适用场景：Dir 一级视图切换目录。示例：root -> docs -> guide.md。
-#[derive(Debug, Clone, Default)]
-pub(super) struct DirectoryBrowser {
-    /// 当前状态所属 workspace。
-    pub workspace: Option<WorkspaceId>,
-    /// 从 root 开始的已选目录 key。
-    pub selected_dirs: Vec<PathBuf>,
-    /// 当前打开的 Markdown 路径。
-    pub selected_file: Option<PathBuf>,
-    /// Markdown 工作台首个可见行。
-    pub content_scroll: usize,
-}
-
 /// 绘制 Workflow 的 Repo|Project|Task|Step|工作台 Column View。
 ///
 /// 适用场景：TUI Workflow 一级视图。示例：点击 task 后右侧显示上下工作台。
@@ -228,6 +188,7 @@ pub(super) fn draw_workflow_columns(
         body_height,
         "Repo",
         &repos,
+        &mut browser.column_scrolls[0],
         browser.selected.as_ref(),
         tree,
         workspace,
@@ -254,6 +215,7 @@ pub(super) fn draw_workflow_columns(
         body_height,
         "Project",
         &projects,
+        &mut browser.column_scrolls[1],
         browser.selected.as_ref(),
         tree,
         workspace,
@@ -281,6 +243,7 @@ pub(super) fn draw_workflow_columns(
             body_height,
             "Task",
             &tasks,
+            &mut browser.column_scrolls[2],
             browser.selected.as_ref(),
             tree,
             workspace,
@@ -298,6 +261,7 @@ pub(super) fn draw_workflow_columns(
             column_width,
             body_height,
             task,
+            &mut browser.column_scrolls[3],
             browser.selected.as_ref(),
             tree,
             workspace,
@@ -366,102 +330,6 @@ pub(super) fn workflow_workbench_rect(size: (u16, u16)) -> TuiRect {
     }
 }
 
-/// 绘制 Dir 的多层目录列和 Markdown 工作台。
-///
-/// 适用场景：TUI Dir 一级视图。示例：点击目录产生右侧下一列。
-pub(super) fn draw_directory_columns(
-    language: AppLanguage,
-    browser: &mut DirectoryBrowser,
-    workbenches: &mut MarkdownWorkbenches,
-    frame: &mut [RenderLine],
-    size: (u16, u16),
-    ws: WorkspaceId,
-    workspace: Option<&WorkspaceViewData>,
-    document: Option<&DocumentState>,
-    hit_regions: &mut Vec<HitRegion>,
-    images: &local_image::LocalImageStore,
-) {
-    if browser.workspace != Some(ws) {
-        *browser = DirectoryBrowser {
-            workspace: Some(ws),
-            ..DirectoryBrowser::default()
-        };
-    }
-    let body_height = size.1.saturating_sub(1);
-    let Some(workspace) = workspace else {
-        set_base_text(
-            frame,
-            0,
-            1,
-            "Workspace unavailable",
-            size.0.saturating_sub(2),
-        );
-        return;
-    };
-    let column_width = directory_column_width(size.0);
-    let mut columns = Vec::<&[OutlineNode]>::new();
-    columns.push(&workspace.outline);
-    let mut nodes = workspace.outline.as_slice();
-    for selected in &browser.selected_dirs {
-        let Some(node) = nodes
-            .iter()
-            .find(|node| outline_node_key(node) == Some(selected))
-        else {
-            break;
-        };
-        nodes = outline_node_children(node).unwrap_or_default();
-        columns.push(nodes);
-    }
-    let max_columns = ((size.0.saturating_sub(36)) / column_width.max(1)).clamp(1, 5) as usize;
-    let visible_columns = columns.len().min(max_columns);
-    for (column_index, nodes) in columns.iter().take(visible_columns).enumerate() {
-        let x = u16::try_from(column_index)
-            .unwrap_or(u16::MAX)
-            .saturating_mul(column_width.saturating_add(1));
-        draw_directory_column(
-            frame,
-            hit_regions,
-            x,
-            column_width,
-            body_height,
-            column_index,
-            nodes,
-            browser,
-        );
-    }
-    let content_x = u16::try_from(visible_columns)
-        .unwrap_or(u16::MAX)
-        .saturating_mul(column_width.saturating_add(1));
-    let _ = document;
-    draw_markdown_workbench(
-        language,
-        workbenches,
-        "directory",
-        frame,
-        TuiRect {
-            x: content_x,
-            y: 0,
-            width: size.0.saturating_sub(content_x),
-            height: body_height,
-        },
-        hit_regions,
-        images,
-    );
-    // 切换期间旧工作台已主动移除；这里明确表达新文件仍在异步加载。
-    if browser.selected_file.is_some() && !workbenches.items.contains_key("directory") {
-        let palette = tui_markdown_palette();
-        styled_overlay_text(
-            frame,
-            1,
-            content_x.saturating_add(1),
-            "Loading...",
-            palette.muted,
-            palette.background,
-            false,
-        );
-    }
-}
-
 /// 绘制单个 Workflow 导航列。
 ///
 /// 适用场景：Repo、Project、Task 共用进度背景。示例：2/5 在行尾显示统计。
@@ -474,18 +342,20 @@ fn draw_workflow_column(
     height: u16,
     title: &str,
     rows: &[(String, WorkflowSelectionTarget, WorkflowProgress)],
+    scroll: &mut ColumnScroll,
     selected: Option<&WorkflowSelectionTarget>,
     tree: &WorkflowTree,
     workspace: Option<&WorkspaceViewData>,
 ) {
     draw_column_chrome(frame, x, width, height, title);
-    for (index, (label, target, progress)) in rows
+    let chosen = rows
         .iter()
-        .take(usize::from(height.saturating_sub(1)))
-        .enumerate()
-    {
-        let y = index as u16 + 1;
-        let is_selected = workflow_column_row_selected(tree, target, selected);
+        .position(|(_, target, _)| workflow_column_row_selected(tree, target, selected));
+    let shown = scroll.rows(rows.len(), usize::from(height.saturating_sub(1)), chosen);
+    draw_scroll_marks(frame, x + width, 1, &shown, rows.len());
+    for (y, index) in (1..).zip(shown) {
+        let (label, target, progress) = &rows[index];
+        let is_selected = chosen == Some(index);
         draw_progress_row(
             frame,
             y,
@@ -528,6 +398,7 @@ fn draw_step_column(
     width: u16,
     height: u16,
     task: &WorkflowTaskNode,
+    scroll: &mut ColumnScroll,
     selected: Option<&WorkflowSelectionTarget>,
     tree: &WorkflowTree,
     workspace: Option<&WorkspaceViewData>,
@@ -535,12 +406,15 @@ fn draw_step_column(
     draw_column_chrome(frame, x, width, height, "Step");
     let mut rows = Vec::new();
     append_step_rows(&mut rows, &task.path, &task.steps, 0);
-    for (index, (label, target, checked, depth)) in rows
-        .into_iter()
-        .take(usize::from(height.saturating_sub(1)))
-        .enumerate()
+    let chosen = rows
+        .iter()
+        .position(|(_, target, ..)| selected == Some(target));
+    let shown = scroll.rows(rows.len(), usize::from(height.saturating_sub(1)), chosen);
+    draw_scroll_marks(frame, x + width, 1, &shown, rows.len());
+    let first = shown.start;
+    for (y, (label, target, checked, depth)) in
+        (1..).zip(rows.into_iter().skip(first).take(shown.len()))
     {
-        let y = index as u16 + 1;
         let text = format!(
             "{}{} {}",
             "  ".repeat(depth),
@@ -694,99 +568,6 @@ fn draw_workflow_workbench(
     }
 }
 
-/// 绘制目录的一列。
-///
-/// 适用场景：root/folder/file 使用同一行命中逻辑。
-#[allow(clippy::too_many_arguments)]
-fn draw_directory_column(
-    frame: &mut [RenderLine],
-    hit_regions: &mut Vec<HitRegion>,
-    x: u16,
-    width: u16,
-    height: u16,
-    depth: usize,
-    nodes: &[OutlineNode],
-    browser: &DirectoryBrowser,
-) {
-    draw_column_chrome(
-        frame,
-        x,
-        width,
-        height,
-        if depth == 0 { "Root" } else { "Folder" },
-    );
-    for (index, node) in nodes
-        .iter()
-        .take(usize::from(height.saturating_sub(1)))
-        .enumerate()
-    {
-        let y = index as u16 + 1;
-        let (label, selected, action) = match node {
-            OutlineNode::Root { key, label, .. } | OutlineNode::Dir { key, label, .. } => (
-                format!("{} >", label),
-                browser.selected_dirs.get(depth) == Some(key),
-                HitAction::SelectDirectory {
-                    depth,
-                    key: key.clone(),
-                },
-            ),
-            OutlineNode::File { path, label } => (
-                label.clone(),
-                browser.selected_file.as_ref() == Some(path),
-                HitAction::OpenDirectoryMarkdown(path.clone()),
-            ),
-        };
-        styled_overlay_text(
-            frame,
-            y,
-            x,
-            &pad_display_text(&label, width),
-            if selected {
-                (255, 255, 255)
-            } else {
-                (203, 213, 225)
-            },
-            if selected {
-                (37, 99, 235)
-            } else {
-                (11, 16, 22)
-            },
-            selected,
-        );
-        hit_regions.push(HitRegion {
-            rect: TuiRect {
-                x,
-                y,
-                width,
-                height: 1,
-            },
-            right: match &action {
-                HitAction::SelectDirectory { depth, key } => Some(HitAction::DirectoryActions {
-                    depth: *depth,
-                    key: key.clone(),
-                }),
-                _ => None,
-            },
-            left: Some(action),
-        });
-    }
-    if let Some(parent_depth) = depth.checked_sub(1)
-        && let Some(key) = browser.selected_dirs.get(parent_depth)
-    {
-        let y = 1 + nodes.len().min(usize::from(height.saturating_sub(1))) as u16;
-        if y < height {
-            hit_regions.push(HitRegion {
-                rect: TuiRect::new(x, y, width, height - y),
-                left: None,
-                right: Some(HitAction::DirectoryActions {
-                    depth: parent_depth,
-                    key: key.clone(),
-                }),
-            });
-        }
-    }
-}
-
 /// 绘制没有可选内容的列。
 ///
 /// 适用场景：尚未选择上级节点。示例：未选 project -> 空 Task 列。
@@ -900,37 +681,10 @@ fn workflow_column_row_selected(
     }
 }
 
-/// 返回 outline node 的稳定 key。
-///
-/// 适用场景：Column View 选中目录。示例：File -> None。
-fn outline_node_key(node: &OutlineNode) -> Option<&PathBuf> {
-    match node {
-        OutlineNode::Root { key, .. } | OutlineNode::Dir { key, .. } => Some(key),
-        OutlineNode::File { .. } => None,
-    }
-}
-
-/// 返回 outline 目录节点的已加载 children。
-///
-/// 适用场景：不在 render 中扫描目录。示例：File -> None。
-fn outline_node_children(node: &OutlineNode) -> Option<&[OutlineNode]> {
-    match node {
-        OutlineNode::Root { children, .. } | OutlineNode::Dir { children, .. } => Some(children),
-        OutlineNode::File { .. } => None,
-    }
-}
-
 /// 根据终端宽度计算 Workflow 导航列宽。
 ///
 /// 适用场景：保证四列后仍给工作台留空间。示例：160 -> 22。
 fn workflow_column_width(width: u16) -> u16 {
-    (width.saturating_sub(36) / 4).clamp(14, 24)
-}
-
-/// 根据终端宽度计算目录导航列宽。
-///
-/// 适用场景：多层目录最多显示五列。示例：120 -> 20。
-fn directory_column_width(width: u16) -> u16 {
     (width.saturating_sub(36) / 4).clamp(14, 24)
 }
 

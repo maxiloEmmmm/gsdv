@@ -625,8 +625,7 @@ impl TuiState {
                         if app.ctl.active_workspace() == index && app.tui_page() == Page::Directory
                         {
                             let browser = &mut self.directory_browser;
-                            browser.selected_dirs.truncate(depth);
-                            browser.selected_dirs.push(key);
+                            browser.open_dir(depth, key);
                             if kind == EntryKind::Markdown {
                                 let path = absolute
                                     .strip_prefix(&workspace)

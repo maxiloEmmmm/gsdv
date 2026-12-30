@@ -1257,3 +1257,27 @@ fn unmigrated_old_store_loads_to_defaults() {
     }
     let _ = fs::remove_dir_all(root);
 }
+
+/// A folder opened while the outline was being read stays open in the older snapshot.
+#[test]
+fn an_older_outline_keeps_folders_opened_meanwhile() {
+    let tree = |expanded| {
+        vec![OutlineNode::Dir {
+            key: PathBuf::from("docs"),
+            label: "docs".to_string(),
+            expanded: true,
+            children: vec![OutlineNode::Dir {
+                key: PathBuf::from("docs/deep"),
+                label: "deep".to_string(),
+                expanded,
+                children: Vec::new(),
+            }],
+        }]
+    };
+    let mut fresh = tree(false);
+    keep_outline_states(&tree(true), &mut fresh);
+    assert_eq!(
+        outline_dir_states(&fresh).get(Path::new("docs/deep")),
+        Some(&true)
+    );
+}

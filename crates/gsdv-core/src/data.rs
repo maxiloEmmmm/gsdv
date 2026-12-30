@@ -1308,6 +1308,34 @@ pub fn refresh_workspace_outline_parts(
     (workspace_path.to_path_buf(), outline, selected_file)
 }
 
+/// Folders the user opened or closed while a refresh was running stay so: its result was built from
+/// the tree as it was at the start. Example: `docs` opened meanwhile, `fresh` has it closed -> open.
+pub(crate) fn keep_outline_states(current: &[OutlineNode], fresh: &mut [OutlineNode]) {
+    /// Set the flags of `nodes` and all below. Example: {"docs": true} -> docs open.
+    fn apply(nodes: &mut [OutlineNode], states: &BTreeMap<PathBuf, bool>) {
+        for node in nodes {
+            let (OutlineNode::Root {
+                key,
+                expanded,
+                children,
+                ..
+            }
+            | OutlineNode::Dir {
+                key,
+                expanded,
+                children,
+                ..
+            }) = node
+            else {
+                continue;
+            };
+            *expanded = states.get(key).copied().unwrap_or(*expanded);
+            apply(children, states);
+        }
+    }
+    apply(fresh, &outline_dir_states(current));
+}
+
 pub fn new_workspace(path: PathBuf, agent_kind: AgentKind) -> WorkspaceViewData {
     build_workspace(
         path.clone(),

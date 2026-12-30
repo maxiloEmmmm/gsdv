@@ -10,6 +10,7 @@ source "$(dirname "$0")/../fixtures/e2e_cases.sh"
 e2e_cases \
   column-browser 'New workspace column browser: browse past five columns, wheel back, blank click, Ctrl+N creates folders' \
   sidebar-palette 'footer right-click palette (modifier taps stay with the PTY), Collapse / Expand sidebar tile' \
+  dir-columns 'Dir page: a file seven levels deep by clicks at 120x40 and 200x50, a long folder by wheel, path and Left back' \
   spotlight-routes 'F2 Spotlight, Alt+Down target, Dir / Workflow / Terminal / Helix / Back routes, terminal palette' \
   agent-actions 'Restart agent child + confirmation each closed by one Esc' \
   pane-header-palette 'right-click on the empty pane header opens pane operations (Add agent tab...)' \
@@ -185,6 +186,54 @@ wait_label yes 'Expand sidebar'
 tui_click_palette_tile "$socket" "$pane" 'Quick actions' 'Expand sidebar'
 wait_label no 'Quick actions'
 wait_label no '[⋯]'
+fi
+
+# The Dir columns follow the open folder; hidden ones come back by the path line and the keys.
+if e2e_case dir-columns; then
+deep="$workspace/lvl-1/lvl-2/lvl-3/lvl-4/lvl-5/lvl-6/lvl-7"
+mkdir -p "$deep" "$workspace/many"
+printf '# Deep file\n\ndeep-body-reached\n' >"$deep/target.md"
+for number in $(seq -w 1 70); do printf '# %s\n' "$number" >"$workspace/many/note-$number.md"; done
+for size in '120 40' '200 50'; do
+  tmux -L "$socket" resize-window -t navigate -x "${size% *}" -y "${size#* }"
+  tui_quick_action "$socket" "$pane" Dir
+  wait_label yes '(Home Root)'
+  click_label 'gsdv-tui-navigation.'
+  wait_label yes 'many >'
+  for level in 1 2 3 4 5 6 7; do
+    wait_label yes "lvl-$level >"
+    click_label "lvl-$level >"
+  done
+  wait_label yes 'target.md'
+  click_label 'target.md'
+  wait_label yes 'deep-body-reached'
+  if [[ -n "${GSDV_DIR_CAPTURE:-}" ]]; then
+    screen >"$GSDV_DIR_CAPTURE-${size% *}.txt"
+  fi
+  # The wheel sideways or the path leads back to the workspace; its long folder scrolls to the end.
+  wait_label no 'many >'
+  if [[ $size == 120* ]]; then
+    for _ in 1 2 3 4 5 6 7 8; do tmux -L "$socket" send-keys -t "$pane" -l $'\033[<66;10;5M'; done
+  else
+    click_label 'Root ›'
+  fi
+  wait_label yes 'many >'
+  click_label 'many >'
+  wait_label yes 'note-01.md'
+  wait_label no 'note-70.md'
+  wait_label yes '▾'
+  tui_capture "$socket" "$pane"
+  tui_locate 'note-01.md'
+  for _ in $(seq 1 25); do
+    tmux -L "$socket" send-keys -t "$pane" -l "$(printf '\033[<65;%d;%dM' "$((TUI_COL + 1))" "$TUI_ROW")"
+  done
+  wait_label yes 'note-70.md'
+  wait_label no 'note-01.md'
+  tmux -L "$socket" send-keys -t "$pane" Escape
+  wait_label yes 'FIXTURE_AGENT_READY'
+done
+tmux -L "$socket" resize-window -t navigate -x 120 -y 40
+wait_label yes 'FIXTURE_AGENT_READY'
 fi
 
 if e2e_case spotlight-routes; then

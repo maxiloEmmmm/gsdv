@@ -102,3 +102,66 @@ fn copy_menu_uses_core_workflow_copy_path() {
     };
     assert_eq!(copy_path(&repo).as_deref(), Some("gsdv-spec/r001.root.md"));
 }
+
+/// A list longer than the page follows the selected Step, and the wheel moves the column under it.
+#[test]
+fn a_long_step_column_scrolls() {
+    let mut tree = tree();
+    let task = &mut tree.projects[0].tasks[0];
+    let task_path = task.path.clone();
+    task.steps = (0..40)
+        .map(|at| step(&format!("c7{at:04}"), at, &format!("Part {at:02}")))
+        .collect();
+    let state = WorkflowUiState {
+        tree: Some(tree),
+        ..WorkflowUiState::default()
+    };
+    let target = |at: usize| WorkflowSelectionTarget::Step {
+        task_path: task_path.clone(),
+        step_path: vec![at],
+    };
+    let mut browser = WorkflowBrowser {
+        selected: Some(target(39)),
+        ..WorkflowBrowser::default()
+    };
+    let size = (160, 20);
+    // Whether the row of Step `at` can be clicked after a draw.
+    let shows = |browser: &mut WorkflowBrowser, at: usize| {
+        let mut frame = vec![RenderLine::default(); usize::from(size.1)];
+        let mut hit_regions = Vec::new();
+        draw_workflow_columns(
+            AppLanguage::English,
+            browser,
+            &mut MarkdownWorkbenches::default(),
+            &mut frame,
+            size,
+            Some(&state),
+            None,
+            &mut hit_regions,
+            &local_image::LocalImageStore::default(),
+        );
+        hit_regions.iter().any(|region| {
+            matches!(&region.right, Some(HitAction::WorkflowMenu(context)) if context.target == target(at))
+        })
+    };
+    assert!(shows(&mut browser, 39));
+    assert!(!shows(&mut browser, 0));
+    let steps = workflow_workbench_rect(size).x - 2;
+    let mut wheel = |column| {
+        browser.wheel(
+            &MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column,
+                row: 5,
+                modifiers: KeyModifiers::NONE,
+            },
+            size,
+        )
+    };
+    assert!(!wheel(steps + 10));
+    for _ in 0..14 {
+        assert!(wheel(steps));
+    }
+    assert!(shows(&mut browser, 0));
+    assert!(!shows(&mut browser, 39));
+}

@@ -26,6 +26,10 @@ mod animation_clock;
 mod chart;
 #[path = "tui/column_browser.rs"]
 mod column_browser;
+#[path = "tui/column_scroll.rs"]
+mod column_scroll;
+#[path = "tui/directory_columns.rs"]
+mod directory_columns;
 #[path = "tui/directory_picker.rs"]
 mod directory_picker;
 pub(super) use directory_picker::Event as TuiDirectoryEvent;
@@ -94,6 +98,7 @@ pub(super) use chart::TuiChartBuilt;
 use chart::*;
 use column_browser::*;
 pub(super) use diagram::TuiDiagramBuilt;
+use directory_columns::DirectoryBrowser;
 use live_panel::*;
 use markdown::*;
 use menu::*;
@@ -1372,7 +1377,6 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                             browser.workspace = Some(ws);
                         }
                         browser.selected_file = Some(path);
-                        browser.content_scroll = 0;
                     }
                     self.tui.dirty = true;
                 }
@@ -1848,6 +1852,8 @@ enum HitAction {
     WorkflowMenu(WorkflowMenuContext),
     /// 选择目录列中的 root 或 folder。
     SelectDirectory { depth: usize, key: PathBuf },
+    /// The contents of this folder of the path are the first column, e.g. 0 -> the root's.
+    ShowDirectoryFrom(usize),
     /// 打开目录列中的 Markdown 文件。
     OpenDirectoryMarkdown(PathBuf),
     /// 切换指定 Markdown 工作台到预览。
@@ -2661,7 +2667,7 @@ impl TuiState {
                     .map(|workspace| workspace.path.as_path())
                     .unwrap_or_else(|| Path::new(".")),
             ),
-            Page::Directory => column_browser::sync_directory_workbench(
+            Page::Directory => directory_columns::sync_directory_workbench(
                 &self.directory_browser,
                 app.ctl
                     .workspace
@@ -3459,10 +3465,7 @@ impl TuiState {
                 } else if app.tui_page() == Page::Workflow {
                     self.handle_workflow_key(key, app);
                 } else if app.tui_page() == Page::Directory {
-                    if key.code == KeyCode::Esc {
-                        app.set_tui_page(Page::Agents);
-                        self.dirty = true;
-                    }
+                    self.directory_key(key, app);
                 } else if let Some(which) = PageTerminal::of(app.tui_page()) {
                     if key.code == KeyCode::Enter {
                         self.queue_page_terminal_bytes(app, which, vec![b'\r']);
@@ -4112,6 +4115,15 @@ impl TuiState {
             }
             return;
         }
+        let over_columns = match app.tui_page() {
+            Page::Directory => self.directory_browser.wheel(&event),
+            Page::Workflow => self.workflow_browser.wheel(&event, self.size),
+            _ => false,
+        };
+        if over_columns {
+            self.dirty = true;
+            return;
+        }
         if matches!(
             event.kind,
             MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight
@@ -4151,9 +4163,7 @@ impl TuiState {
                 scroll.saturating_add(direction as usize)
             };
         };
-        if app.tui_page() == Page::Directory {
-            apply_scroll(&mut self.directory_browser.content_scroll);
-        } else if event.row < self.size.1.saturating_sub(1) {
+        if app.tui_page() != Page::Directory && event.row < self.size.1.saturating_sub(1) {
             apply_scroll(&mut self.workflow_browser.content_scroll);
             apply_scroll(&mut self.workflow_browser.task_scroll);
             apply_scroll(&mut self.workflow_browser.step_content_scroll);
@@ -4699,10 +4709,7 @@ impl TuiState {
             }
             HitAction::WorkflowMenu(context) => self.open_workflow_menu(x, y, context, app),
             HitAction::SelectDirectory { depth, key } => {
-                self.directory_browser.selected_dirs.truncate(depth);
-                self.directory_browser.selected_dirs.push(key.clone());
-                self.directory_browser.selected_file = None;
-                self.directory_browser.content_scroll = 0;
+                self.directory_browser.open_dir(depth, key.clone());
                 app.queue_frontend_event(AppEvent::TuiAction(
                     TuiAppAction::ExpandOutlineDirectory {
                         index: app.ctl.active_workspace(),
@@ -4711,9 +4718,14 @@ impl TuiState {
                 ));
                 self.dirty = true;
             }
+            HitAction::ShowDirectoryFrom(depth) => {
+                self.directory_browser.show_from(depth);
+                self.dirty = true;
+            }
             HitAction::OpenDirectoryMarkdown(path) => {
-                self.directory_browser.selected_file = Some(path.clone());
-                self.directory_browser.content_scroll = 0;
+                let outline = app.ctl.current_workspace().map(|ws| &ws.outline);
+                self.directory_browser
+                    .open_file(path.clone(), outline.map_or(&[], Vec::as_slice));
                 app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::OpenMarkdown {
                     index: app.ctl.active_workspace(),
                     path,
@@ -5773,23 +5785,25 @@ impl TuiState {
                     self.draw_auxiliary_bottom(&mut frame, app);
                 }
                 Page::Directory => {
-                    column_browser::draw_directory_columns(
+                    directory_columns::draw_directory_columns(
                         app.ctl.app_language,
                         &mut self.directory_browser,
                         &mut self.markdown_workbenches,
                         &mut frame,
                         self.size,
                         app.ctl.active_workspace_id(),
-                        app.ctl
-                            .workspace
-                            .slots
-                            .get(app.ctl.active_workspace())
-                            .map(|slot| &slot.data),
-                        app.ctl
-                            .workspace
-                            .slots
-                            .get(app.ctl.active_workspace())
-                            .map(|slot| &slot.document),
+                        directory_columns::DirectoryView {
+                            workspace: app.ctl.current_workspace(),
+                            refreshing: app
+                                .ctl
+                                .workspace
+                                .slots
+                                .get(app.ctl.active_workspace())
+                                .is_some_and(|slot| {
+                                    slot.outline_refresh
+                                        != gsdv_core::workspace::controller::RefreshState::Idle
+                                }),
+                        },
                         &mut self.hit_regions,
                         &app.ctl.local_images,
                     );

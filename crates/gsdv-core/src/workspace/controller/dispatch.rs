@@ -542,7 +542,7 @@ impl WorkspaceController {
             AppEvent::WorkspaceOutlineRefreshed {
                 ws,
                 workspace_path,
-                outline,
+                mut outline,
                 selected_file,
             } => {
                 let Some(index) = self.workspace.slot_index(ws) else {
@@ -554,6 +554,7 @@ impl WorkspaceController {
                 let current = &mut slot.data;
                 // 切换目录后 id 不变，旧 root 的结果按路径丢弃。
                 if current.path == workspace_path {
+                    data::keep_outline_states(&current.outline, &mut outline);
                     current.outline = outline;
                     // 后台刷新带回的是派发时的快照（缺省时补第一个 Markdown）。期间用户打开的文件更新：
                     // 只在仍未选择时补默认值，否则过期快照会盖掉新路径，外部改写后文档不再重载。

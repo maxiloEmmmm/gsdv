@@ -216,6 +216,7 @@ with one case each, M / K flows), `nmk_v2_nav.rb` (NS tabs, tabs, `>_`, the righ
 ### tui_navigation.sh — workspace router, overlay stack and right-click palettes through a real terminal (one TUI; each case starts and ends on the Agent view)
 - `E2E_ONLY=column-browser bash tests/e2e/third_party/tui_navigation.sh` — New workspace column browser: browse past five columns, wheel back to an ancestor, blank click keeps descendants, Ctrl+N creates folders
 - `E2E_ONLY=sidebar-palette bash tests/e2e/third_party/tui_navigation.sh` — footer right-click quick actions palette (modifier taps stay with the PTY), Collapse / Expand sidebar tile
+- `E2E_ONLY=dir-columns bash tests/e2e/third_party/tui_navigation.sh` — Dir page: a file seven levels deep reached by clicks and opened at 120x40 and 200x50, path line back to the root, a folder longer than the page by wheel
 - `E2E_ONLY=spotlight-routes bash tests/e2e/third_party/tui_navigation.sh` — F2 Spotlight Rank, Alt+Down target typing, Dir / Workflow / Terminal / Helix / Back routes, terminal palette Esc
 - `E2E_ONLY=agent-actions bash tests/e2e/third_party/tui_navigation.sh` — Restart agent child and confirmation each closed by one Esc, Enter reopens child
 - `E2E_ONLY=pane-header-palette bash tests/e2e/third_party/tui_navigation.sh` — right-click on the empty pane header opens pane operations (Add agent tab...)

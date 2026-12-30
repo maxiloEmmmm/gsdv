@@ -20,6 +20,27 @@ pub(super) struct WorkflowBrowser {
     pub step_tree_scroll: usize,
     /// step 说明 Markdown 首个可见行。
     pub step_content_scroll: usize,
+    /// Vertical position of the Repo, Project, Task and Step columns.
+    pub column_scrolls: [column_scroll::ColumnScroll; 4],
+}
+
+impl WorkflowBrowser {
+    /// The wheel over one of the four columns moves its rows; false elsewhere. Example: 40 steps on
+    /// 30 rows, down over them -> three further.
+    pub(super) fn wheel(&mut self, event: &MouseEvent, size: (u16, u16)) -> bool {
+        let down = match event.kind {
+            MouseEventKind::ScrollUp => false,
+            MouseEventKind::ScrollDown => true,
+            _ => return false,
+        };
+        let columns = workflow_workbench_rect(size).x;
+        if event.column >= columns || event.row >= size.1.saturating_sub(1) {
+            return false;
+        }
+        let at = usize::from(event.column / (columns / 4));
+        self.column_scrolls[at.min(3)].wheel(down);
+        true
+    }
 }
 
 /// 让浏览器跟随当前 workspace，并在 tree 首次到达时选择 root。
