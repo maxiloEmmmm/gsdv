@@ -69,7 +69,8 @@ pub struct WorkspaceController {
     /// its own back. Example: /w closed with rev 3 unsaved -> {/w: write of rev 3}.
     pub pending_closed_ledgers: BTreeMap<PathBuf, crate::nmk_ledger::LedgerWrite>,
     /// 当前 workspace 写入任务；退出时按序等待它再保存最新 dirty 快照。
-    pub workspace_store_writer: Option<crate::task::BlockingHandle<std::io::Result<()>>>,
+    pub workspace_store_writer:
+        Option<crate::task::BlockingHandle<std::io::Result<Vec<crate::nmk_ledger::DoneWritten>>>>,
     /// An asynchronous snapshot result has yet to reach the drain.
     pub workspace_store_save_pending: bool,
     /// The ledger revisions the running snapshot writes, by workspace path; applied when it

@@ -173,7 +173,7 @@ pub struct Integrated {
 }
 
 /// One delivery round of a change and its verdict, e.g. round 2 pending.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Review {
     /// Increasing round number, scoped to the change, e.g. 2.
     pub round: u64,

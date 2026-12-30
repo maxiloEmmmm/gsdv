@@ -65,6 +65,10 @@
   - 文档：`doc_changes`（文档变更流）、`doc_seen`（每个节点上次读到的内容哈希）、`doc_repos`（见过的仓库和它的规格分支）。
   - 其他：`environment_pause`、`serials`（ID 计数，删掉的记录不会把 ID 让出去）。
 - 运行时持有唯一一份台账，只在 drain 里改；由 store writer 合并写盘（`nmk_ledger/file.rs`、`store.rs`）。写盘失败时 NMK 暂停：只有读命令能用，旧文件保留，下一次写成功后自动恢复。
+- **做完的移出台账**（`nmk_ledger/done.rs`）：台账每次整个重写，只留在做的和每件做完的一小条（谁、哪个 step、什么时候合入或取消、快照；问题的正文、选项、结果）。变更已合入或取消、不再欠勾选后，它的交付和各轮验收；问题答复、撤回后，它的说明和答复，在台账旁边的 `done/cN.json`、`done/dN.json`，一件一个文件，内容是移出前的整条记录，gsdv 不删。
+  - 顺序：store writer 先写好这些文件（原子写），再写台账；结果回到 drain，内容没再变的才从台账去掉、标 `in_done`，正在合入的留到下次。文件写不进去就留在台账里，下次写台账时再试。旧台账读入时欠一次写，启动后自己移出去。
+  - 还在等一个问题的变更，放行的信要引用答复：放行之前答复留在台账。
+  - `change C`、`question D`、`questions --all` 要用到时在后台读回来，回复和移出前一样；文件没了就照样回复其余部分并写明是哪个文件。
 - K 不是台账里的 agent。gsdv 只记 M 的声明 `declare kNN C…`，用它路由信件、找 worktree；K 有几个、什么时候开关，都由 M 决定。
 
 ## 信件
@@ -347,7 +351,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 
 ## 存储、日志与 git
 
-- `<nmk 目录>` = `<store 目录>/nmk/<工作区路径的 xxh3>/`，里面有：`ledger.json`、`events.jsonl`、`worktrees/<change>`、`tmp/<agent>`、`spec/<repo-key>`（规格检出）、`say/<名字>.md`（gsdv 自动发进对话的内容，对话里只有一行 `Read this first: 路径`；7 天没写过的由 gsdv 自己删，`nmk_say.rs`）、`trial/<repo-key>/<分支键>`（试用树）、`runs/<repo-key>/r…`（`--cmd` 运行目录）、`evidence/<change>/…`。
+- `<nmk 目录>` = `<store 目录>/nmk/<工作区路径的 xxh3>/`，里面有：`ledger.json`、`done/`（做完的变更和问题，一件一个文件）、`events.jsonl`、`worktrees/<change>`、`tmp/<agent>`、`spec/<repo-key>`（规格检出）、`say/<名字>.md`（gsdv 自动发进对话的内容，对话里只有一行 `Read this first: 路径`；7 天没写过的由 gsdv 自己删，`nmk_say.rs`）、`trial/<repo-key>/<分支键>`（试用树）、`runs/<repo-key>/r…`（`--cmd` 运行目录）、`evidence/<change>/…`。
 - `events.jsonl`（`nmk_journal.rs`）：一行一个事件，`at` 是 Unix 毫秒，`time` 是带 UTC 偏移的本地时间（与 `gsdv.log` 一致），超出大小后轮转；`log` 命令从尾部倒着读。事件名：`busy`、`idle`、`start`、`stop`、`not_ready`、`session`、`cmd`、`worktree_prepare`、`worktree_ready`、`worktree_failed`、`verify`、`merge`、`integration`、`land`、`trunk_advance`、`merge_failed`、`review`、`auto_accept`、`manager_review`、`verdict`、`block`、`unblock`、`continue`、`halt`、`resume`、`pending`、`center`、`nudge`、`spin`、`evidence_swept`、`mail`（移出台账的信，全文）、`ns`（NS 的新建、移除、回来，NS 和 agent 改名）、`open` / `close`（gsdv 开始、结束管理这个工作区）、`phase`（变更或 M 的标记进入概览的另一段：`of`、`phase`、`why`；结束时 `phase` 为 null）。
 - **字节精确**（`nmk_git.rs`）：gsdv 的每条 git 命令都不读全局和系统配置（`GIT_CONFIG_GLOBAL=/dev/null`、`GIT_CONFIG_NOSYSTEM`），用 `-c` 覆盖仓库配置里会改字节或执行代码的键，属性从空树读（`GIT_ATTR_SOURCE`），去掉继承的 `GIT_*` 变量。保留用户的仓库文件系统事实，以及全局配置里的 `core.excludesFile`、`safe.directory`、`user.name` / `user.email`（gsdv 以用户身份提交）。K 在自己的 worktree 里跑的 git 仍用用户的配置。
 
@@ -358,6 +362,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 | 主题 | 脚本 |
 |---|---|
 | 台账位置、写盘失败暂停、`whoami`、`--as`、未读行 | `nmk_ledger.sh` |
+| 做完的变更和问题移出台账、写不进去、文件没了、旧台账启动时移出 | `nmk_done.sh` |
 | K 在 M 里的身份与拒绝、`gsdv lease --as` | `nmk_roles.sh` |
 | 兜底通知（30 秒未读、要叫醒 K 的信马上发、30 分钟安静、忙时也发、失败重试、Claude socket 与会话登记、上报的状态） | `nmk_mail_nudge.sh` |
 | 进程生命周期、[恢复] 信、停放、`m stop` / `m start`、Codex 参数、Agents 视图下自动恢复、git 身份、没连上，右键改名和移除 NS | `nmk_lifecycle.sh` |

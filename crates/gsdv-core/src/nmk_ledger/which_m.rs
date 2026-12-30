@@ -397,6 +397,7 @@ fn title_of<'a>(node: &'a str, docs: &'a [NmkRequirement]) -> &'a str {
 /// step 要做，这个 NS 还没有 M：新建一个来做？" with the two steps as its detail.
 fn item(ask: WhichM, at: u64) -> Question {
     Question {
+        in_done: false,
         text: ask.question(),
         recommend: ask.recommend().cloned(),
         ns: ask.ns,

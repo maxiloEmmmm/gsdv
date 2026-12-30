@@ -10,6 +10,20 @@ module NmkV2Nav
   # The line over an agent that does not run.
   STOPPED = /isn't running: Enter starts it|按 Enter 启动/
 
+  # The ledger at `path` with finished work put back from the `done/` files beside it, as it was before
+  # gsdv moved it out. Example: full_ledger(path).dig('changes', 'c1', 'reviews') of a landed c1.
+  def full_ledger(path)
+    full = JSON.parse(File.read(path))
+    [full['changes'], full['questions']].compact.each do |records|
+      records.each do |id, record|
+        next unless record['in_done']
+        file = File.join(File.dirname(path), 'done', "#{id}.json")
+        records[id] = JSON.parse(File.read(file)) if File.file?(file)
+      end
+    end
+    full
+  end
+
   # Display cells of a string (East Asian wide characters take two). Example: cells('中a') -> 3.
   def cells(text)
     text.each_char.sum do |char|

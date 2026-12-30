@@ -7,6 +7,17 @@ impl WorkspaceController {
     /// 不能作为 AppEvent：持久化是业务副作用，不是 render state。
     /// 防止回归：高频 UI 变更在事件 drain 里同步写盘。
     pub fn process_workspace_store_writer(&mut self) {
+        // A ledger read with finished work still in it owes a write nobody asked for.
+        if self.workspace.workspace_store_dirty_at.is_none()
+            && !self.workspace_store_save_pending
+            && self
+                .workspace
+                .slots
+                .iter()
+                .any(|slot| slot.data.nmk_ledger.owes())
+        {
+            self.workspace.mark_workspace_store_dirty();
+        }
         let Some(delay) = self.next_workspace_store_save_delay() else {
             return;
         };
@@ -31,12 +42,16 @@ impl WorkspaceController {
         self.start_workspace_store_save(Some(self.port.clone()));
     }
     /// Handle the background result in the app drain, e.g. ENOSPC -> retry and pause NMK's
-    /// write commands until a save succeeds; Ok marks the ledgers it wrote as saved.
-    pub fn workspace_store_saved(&mut self, result: Result<(), String>) {
+    /// write commands until a save succeeds; Ok marks the ledgers it wrote as saved and lets them go of
+    /// the finished work that is in files of its own now.
+    pub fn workspace_store_saved(
+        &mut self,
+        result: Result<Vec<crate::nmk_ledger::DoneWritten>, String>,
+    ) {
         self.workspace_store_save_pending = false;
         let saving = std::mem::take(&mut self.workspace_store_saving_ledgers);
         match result {
-            Ok(()) => {
+            Ok(done) => {
                 for (path, rev) in saving {
                     if let Some(index) = self.workspace.slot_index_by_path(&path) {
                         self.workspace.slots[index].data.nmk_ledger.saved(rev);
@@ -56,6 +71,9 @@ impl WorkspaceController {
                 self.workspace_store_retry_at = None;
                 if self.workspace.workspace_store_dirty_at.is_none() {
                     self.workspace.workspace_store_paused.send_replace(None);
+                }
+                for written in &done {
+                    self.workspace.nmk_let_go_done(written);
                 }
             }
             Err(error) => {
@@ -124,8 +142,8 @@ impl WorkspaceController {
                     defaults.as_ref(),
                 );
                 if let Some(ctx) = repaint {
-                    let result = saved.as_ref().map(|_| ()).map_err(ToString::to_string);
-                    let _ = events.send(AppEvent::WorkspaceStoreSaved(result));
+                    let result = saved.as_ref().map_err(ToString::to_string);
+                    let _ = events.send(AppEvent::WorkspaceStoreSaved(result.cloned()));
                     ctx.request_repaint();
                 }
                 saved
@@ -160,6 +178,7 @@ impl WorkspaceController {
             .background_runtime
             .block_on(task)
             .map_err(std::io::Error::other)?
+            .map(drop)
     }
     /// Dispatches runtime settings persistence away from update.
     /// Dispatch the persistence the settings controls requested, in the event drain.

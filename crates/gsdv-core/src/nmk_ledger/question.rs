@@ -128,6 +128,10 @@ pub struct Question {
     pub dispatcher: Option<String>,
     /// Where it stands.
     pub state: QState,
+    /// Closed, and its detail and answer are in `done/<ID>.json`, no longer here. Written by
+    /// `done.rs`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_done: bool,
 }
 
 /// A question before it gets an ID and an NS, e.g. k13's ask on c34.
@@ -305,6 +309,7 @@ impl Ledger {
         self.questions.insert(
             id.clone(),
             Question {
+                in_done: false,
                 ns,
                 asker: draft.asker,
                 kind: draft.kind,

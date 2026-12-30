@@ -9,7 +9,8 @@ pub enum AppEvent {
     /// A presentation requested by the shared workspace runtime.
     NmkPresentation(Presentation),
     /// Report asynchronous snapshot completion, e.g. ENOSPC -> pause workflow dispatch.
-    WorkspaceStoreSaved(Result<(), String>),
+    /// Ok names the finished work the ledgers may let go of.
+    WorkspaceStoreSaved(Result<Vec<crate::nmk_ledger::DoneWritten>, String>),
     /// The store file could not be read at start: it is kept as is and nothing is saved this
     /// session, e.g. "~/.gsdv/store: unknown variant `merged` … at line 3 column 20".
     StoreUnreadable(String),

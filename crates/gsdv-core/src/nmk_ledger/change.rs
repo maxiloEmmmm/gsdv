@@ -66,6 +66,10 @@ pub struct Change {
     /// Landed, but its step's check-off commit is still owed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tick_pending: bool,
+    /// Closed, and its delivery and rounds are in `done/<ID>.json`, no longer here. Written by
+    /// `done.rs`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_done: bool,
 }
 
 impl Change {
@@ -111,6 +115,7 @@ impl Ledger {
             paused_at: None,
             landed_at: None,
             tick_pending: false,
+            in_done: false,
         };
         self.changes.insert(id.clone(), change);
         self.list_again(node, false, Some(&ns));

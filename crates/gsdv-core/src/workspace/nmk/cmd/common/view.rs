@@ -37,15 +37,14 @@ pub(super) struct View<'a> {
 }
 
 impl<'a> View<'a> {
-    /// The view of the caller's workspace, or why the ledger is unreadable. Example: m1 in /w
-    /// -> {ledger, live: {m1: running}, …}.
-    pub fn of(rt: &'a WorkspaceRuntime, caller: &'a Caller) -> Result<Self, String> {
-        let ledger = rt.nmk_ledger(caller.index)?;
+    /// The view of the caller's workspace over `ledger`: its own, or a copy with finished work back in
+    /// place. Example: m1 in /w -> {ledger, live: {m1: running}, …}.
+    pub fn of(rt: &'a WorkspaceRuntime, caller: &'a Caller, ledger: &'a Ledger) -> Self {
         let slot = &rt.slots[caller.index];
         let nodes = slot.nmk.as_ref();
         let live = rt.nmk_live(caller.index);
         static EMPTY: std::sync::OnceLock<Graph> = std::sync::OnceLock::new();
-        Ok(Self {
+        Self {
             ledger,
             live,
             marks: rt.nmk_marks(caller.index),
@@ -59,7 +58,7 @@ impl<'a> View<'a> {
             workspace: &slot.data.path,
             paused: rt.workspace_store_paused.borrow().clone(),
             now: crate::file_sink::now_ms(),
-        })
+        }
     }
 
     /// The NS a `--ns` names, by ID or name (case-insensitive); None for the caller's.

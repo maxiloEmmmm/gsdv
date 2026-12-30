@@ -1361,6 +1361,7 @@ pub fn new_workspace(path: PathBuf, agent_kind: AgentKind) -> WorkspaceViewData 
 }
 
 /// Save global edits with the same atomic snapshot as the local draft, e.g. one Save writes both.
+/// Returns the finished work now in files of its own, by ledger: the ledgers may let go of it.
 pub(crate) fn save_workspace_store_and_defaults(
     workspaces: &[WorkspaceViewData],
     active: usize,
@@ -1370,7 +1371,7 @@ pub(crate) fn save_workspace_store_and_defaults(
     spotlight_rank_mode: bool,
     closed_ledgers: &[super::nmk_ledger::LedgerWrite],
     defaults: Option<&super::nmk_model::NmkModels>,
-) -> std::io::Result<()> {
+) -> std::io::Result<Vec<super::nmk_ledger::DoneWritten>> {
     update_store(|store| {
         let existing_store = std::mem::take(store);
         *store = workspace_store_snapshot(
@@ -1393,11 +1394,21 @@ pub(crate) fn save_workspace_store_and_defaults(
     // ones not written yet. A failure (the first one is reported) pauses NMK; that ledger.json
     // keeps its old content (atomic rename).
     let mut result = Ok(());
+    let mut done = Vec::new();
     let open = workspaces
         .iter()
         .filter_map(|workspace| workspace.nmk_ledger.unsaved());
     for write in open.chain(closed_ledgers.iter().cloned()) {
-        if let Err(error) = write.write()
+        // Finished work first: the ledger keeps it until its file is known to be there.
+        let ids = write.write_done();
+        let saved = write.write();
+        if saved.is_ok() && !ids.is_empty() {
+            done.push(super::nmk_ledger::DoneWritten {
+                write: write.clone(),
+                ids,
+            });
+        }
+        if let Err(error) = saved
             && result.is_ok()
         {
             result = Err(std::io::Error::new(
@@ -1406,7 +1417,7 @@ pub(crate) fn save_workspace_store_and_defaults(
             ));
         }
     }
-    result
+    result.map(|()| done)
 }
 
 /// The store after a workspace save: rail state and open workspaces from memory, everything

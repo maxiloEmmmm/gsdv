@@ -161,7 +161,7 @@ class NmkV2Tui
 
   # The ledger as last written, e.g. ledger.dig('agents', 'm1', 'stopped_by_main').
   def ledger
-    JSON.parse(File.read(@ledger_path))
+    full_ledger(@ledger_path)
   end
 
   # Journal rows, optionally of one kind, e.g. events('nudge') -> [{"agent" => "m1", "ok" => true}].

@@ -35,10 +35,20 @@ pub struct LedgerWrite {
     pub ledger: Arc<Ledger>,
 }
 
+/// Finished records of one ledger whose files the store writer wrote, e.g. ["c30", "d81"].
+#[derive(Debug, Clone)]
+pub struct DoneWritten {
+    /// The ledger they were written from.
+    pub write: LedgerWrite,
+    /// The records, by ID.
+    pub ids: Vec<String>,
+}
+
 impl LedgerFile {
     /// Read the ledger of `workspace` (blocking file IO: call it where the store is read).
     /// Example: no ledger.json -> an empty ledger with NS Main, not yet on disk; broken JSON ->
     /// Err with the reason, and the file stays as it is.
+    /// One with finished work still in it -> rev 1, owed to the disk.
     pub fn load(workspace: &Path) -> Self {
         let path = store::path(workspace);
         let (ledger, on_disk) = match &path {
@@ -48,11 +58,13 @@ impl LedgerFile {
             },
             None => (Ok(Arc::new(Ledger::default())), false),
         };
+        // An older ledger still has its finished work in full: it owes the write that moves it out.
+        let full = on_disk && ledger.as_ref().is_ok_and(|one| !one.finished().is_empty());
         Self {
             path,
             ledger,
             on_disk,
-            rev: 0,
+            rev: u64::from(full),
             saved: 0,
         }
     }
@@ -67,6 +79,11 @@ impl LedgerFile {
             rev: write.rev,
             saved: 0,
         }
+    }
+
+    /// Its file, e.g. ~/.gsdv/nmk/<hash>/ledger.json; None without a home directory.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// The ledger, or why it could not be read. Example: a fresh workspace -> Ok(ledger with Main).
@@ -102,6 +119,11 @@ impl LedgerFile {
             self.on_disk = true;
             self.rev += 1;
         }
+    }
+
+    /// Whether the store writer owes it a write, e.g. rev 3, saved 2 -> true.
+    pub fn owes(&self) -> bool {
+        self.path.is_some() && self.ledger.is_ok() && self.rev > self.saved
     }
 
     /// The write the store writer owes, if any. Example: rev 3, saved 2 -> Some(rev 3); no home

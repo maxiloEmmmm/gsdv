@@ -76,6 +76,11 @@ impl Later {
             .map_or_else(|| self.agent.clone(), Caller::name)
     }
 
+    /// Who sent it, as verified when it arrived; None for a plain agent.
+    pub(super) fn caller(&self) -> Option<&Caller> {
+        self.caller.as_ref()
+    }
+
     /// The workspace of the call, e.g. "/w".
     pub(in crate::workspace::nmk) fn path(&self) -> &Path {
         &self.path

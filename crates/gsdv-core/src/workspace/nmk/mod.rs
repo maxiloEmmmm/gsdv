@@ -18,6 +18,7 @@ mod case_ids;
 mod cmd;
 mod doc_route;
 mod doc_save;
+mod done;
 mod drop;
 mod evidence;
 mod fact;

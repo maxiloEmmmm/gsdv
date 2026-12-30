@@ -635,10 +635,24 @@ pub fn write_nmk_ledger(workspace: &Path, ledger: &Value) {
 ///
 /// Example: `read_nmk_ledger(ws)["ns"]["main"]["focus"] == "d1"` after a click on d1.
 pub fn read_nmk_ledger(workspace: &Path) -> Value {
-    gsdv_core::nmk_ledger::store::path(workspace)
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or(Value::Null)
+    let read = |path: PathBuf| -> Option<Value> {
+        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    };
+    let Some(path) = gsdv_core::nmk_ledger::store::path(workspace) else {
+        return Value::Null;
+    };
+    let mut ledger = read(path.clone()).unwrap_or(Value::Null);
+    // Finished work is in files of its own beside it.
+    for records in ["changes", "questions"] {
+        for (id, record) in ledger[records].as_object_mut().into_iter().flatten() {
+            if record["in_done"] == true
+                && let Some(full) = read(path.with_file_name("done").join(format!("{id}.json")))
+            {
+                *record = full;
+            }
+        }
+    }
+    ledger
 }
 
 /// The workspace's NMK journal rows (`events.jsonl`) of kind `ev`, oldest first.

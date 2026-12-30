@@ -15,25 +15,86 @@ mod view;
 
 use super::{Caller, Handled, Later, Out, refuse};
 use crate::nmk_cli::Command;
-use crate::nmk_ledger::AgentRole;
+use crate::nmk_ledger::{AgentRole, Finished, Ledger, Question};
 use crate::workspace::nmk::read_limit::{READS_PER_WINDOW, WINDOW};
 use crate::workspace::nmk::{RuntimeEvent, WorkspaceRuntime};
 use serde_json::json;
+use std::path::Path;
 
-/// A read whose blocking part (the journal of `log`, the record file of `history`) ran on the
-/// blocking pool: its reply and outcome, back to the drain, e.g. m2's `log c1` with its rows.
+/// A read whose blocking part (the journal of `log`, the record file of `history`, the files of
+/// finished work) ran on the blocking pool: its reply and outcome, back to the drain, e.g. m2's `log
+/// c1` with its rows.
 pub struct ReadDone {
     /// The command's open reply.
     later: Later,
     /// What the read produced.
-    handled: Handled,
+    found: Found,
+}
+
+/// What the blocking part of a read found.
+enum Found {
+    /// The reply itself.
+    Reply(Handled),
+    /// Finished work a command shows, to be put back in place for its reply, e.g. c30 for `change c30`.
+    Finished(Command, Finished),
 }
 
 impl WorkspaceRuntime {
     /// Finish a read that ran off the drain through the common reply exit. Example: m2's
     /// `log c1` -> "日志 · c1 · 最近 7 条 …\n未读 0 条（`gsdv nmk inbox`）".
     pub(in crate::workspace::nmk) fn nmk_read_done(&mut self, done: ReadDone) {
-        self.nmk_finish(done.later, done.handled);
+        let handled = match done.found {
+            Found::Reply(handled) => handled,
+            Found::Finished(command, finished) => {
+                self.nmk_read_finished(&done.later, command, finished)
+            }
+        };
+        self.nmk_finish(done.later, handled);
+    }
+
+    /// The reply of a read about finished work, from the ledger as it is now with that work back in
+    /// place. Example: `change c30` with done/c30.json read -> c30 with its delivery and rounds; the
+    /// file gone -> the rest of c30 and a line that names the file.
+    fn nmk_read_finished(&self, later: &Later, command: Command, finished: Finished) -> Handled {
+        let index = self.slot_index_by_path(later.path());
+        let (Some(index), Some(caller)) = (index, later.caller()) else {
+            return Err(refuse("workspace closed before completion"));
+        };
+        let caller = Caller {
+            index,
+            ..caller.clone()
+        };
+        let failed = finished.failed.join("；");
+        let ledger = self.nmk_ledger(index).map_err(refuse)?.filled(finished);
+        let view = view::View::of(self, &caller, &ledger);
+        let mut out = read(&view, command)?;
+        if !failed.is_empty() {
+            out.text
+                .push_str(&format!("\n做完的内容读不出来：{failed}"));
+            out.json["unread_files"] = json!(failed);
+        }
+        Ok(out)
+    }
+}
+
+/// The finished work a read shows in full: a change with the questions about it, one question, or all
+/// questions. Example: `change c30` with c30 and its d81 moved out -> ["c30", "d81"]; `todo` -> [].
+fn finished_in(ledger: &Ledger, command: &Command) -> Vec<String> {
+    let questions = |of: &dyn Fn(&String, &Question) -> bool| -> Vec<String> {
+        let mut all = ledger.questions.iter().filter(|(_, one)| one.in_done);
+        let picked = all.by_ref().filter(|(id, one)| of(id, one));
+        picked.map(|(id, _)| id.clone()).collect()
+    };
+    match command {
+        Command::Change { change } => {
+            let moved = ledger.changes.get(change).is_some_and(|one| one.in_done);
+            let mut ids = questions(&|_, one| one.change.as_deref() == Some(change));
+            ids.extend(moved.then(|| change.clone()));
+            ids
+        }
+        Command::Question { id } => questions(&|one, _| one == id),
+        Command::Questions { all: true, .. } => questions(&|_, _| true),
+        _ => Vec::new(),
     }
 }
 
@@ -57,7 +118,8 @@ pub(super) fn owns(command: &Command) -> bool {
 }
 
 /// Run a read-only command for `caller`; the counted reads first pass the read limit. `log` and
-/// `history` take the reply and read their file on the blocking pool ([`ReadDone`]).
+/// `history`, and a read that shows finished work, take the reply and read their files on the blocking
+/// pool ([`ReadDone`]).
 /// Example: Whoami from m1 with `--as k13` -> Ok("你是 m1:k13 …"); the 21st `status` of
 /// m1:k13 within a minute -> Err("读命令太频繁 …").
 pub(super) fn handle(
@@ -86,9 +148,17 @@ pub(super) fn handle(
             let job = history::job(rt.nmk_ledger(caller.index).map_err(refuse)?, caller, before);
             off_drain(rt, later, job)
         }
-        other => view::View::of(rt, caller)
-            .map_err(refuse)
-            .and_then(|view| read(&view, other)),
+        other => {
+            let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
+            let ids = finished_in(ledger, &other);
+            let path = rt.slots[caller.index].data.nmk_ledger.path();
+            match path.filter(|_| !ids.is_empty()).map(Path::to_owned) {
+                Some(path) => off_drain_found(rt, later, move || {
+                    Found::Finished(other, Finished::read(&path, &ids))
+                }),
+                None => read(&view::View::of(rt, caller, ledger), other),
+            }
+        }
     }
 }
 
@@ -99,13 +169,22 @@ fn off_drain(
     later: &mut Option<Later>,
     job: Box<dyn FnOnce() -> Handled + Send>,
 ) -> Handled {
+    off_drain_found(rt, later, move || Found::Reply(job()))
+}
+
+/// [`off_drain`] for a part that is not the reply yet, e.g. the files of c30 for `change c30`.
+fn off_drain_found(
+    rt: &WorkspaceRuntime,
+    later: &mut Option<Later>,
+    job: impl FnOnce() -> Found + Send + 'static,
+) -> Handled {
     let later = later
         .take()
         .ok_or_else(|| refuse("this reply cannot wait"))?;
     let tx = rt.app_event_tx.clone();
     let _ = crate::task::spawn_blocking_on(&rt.background_runtime, move || {
-        let handled = job();
-        (tx)(RuntimeEvent::Read(Box::new(ReadDone { later, handled })));
+        let found = job();
+        (tx)(RuntimeEvent::Read(Box::new(ReadDone { later, found })));
     });
     Ok(Out {
         text: String::new(),

@@ -201,7 +201,7 @@ class NmkScene
 
   # The ledger as saved. Example: ledger.dig('changes', 'c1', 'landed_at').
   def ledger
-    JSON.parse(File.read(@ledger_path))
+    full_ledger(@ledger_path)
   end
 
   # The workspace journal rows. Example: journal.select { |row| row['ev'] == 'verify' }.
