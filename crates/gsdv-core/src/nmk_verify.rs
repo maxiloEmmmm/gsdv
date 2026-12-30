@@ -108,6 +108,11 @@ pub struct NmkVerified {
     /// gsdv accepts it by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<String>,
+    /// The steps its joint acceptance waited for when it was delivered, each with the change that
+    /// landed on it last, e.g. {"api#p1/t1/b2": Some("c130")}; a step checked off without one -> None.
+    /// Empty: its step did no joint acceptance. None: recorded by an older gsdv, which kept none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint: Option<BTreeMap<String, Option<String>>>,
 }
 
 impl NmkVerified {

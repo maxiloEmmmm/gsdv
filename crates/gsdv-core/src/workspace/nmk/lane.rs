@@ -410,7 +410,7 @@ impl WorkspaceRuntime {
     /// Why a development change may not land yet: prerequisites (`前置`) of its step, or of a
     /// node above it, or steps its joint acceptance waits for, that are not done; None when it may land.
     /// Example: c91 waits for shop-build#c77e01 -> "前置未完成：shop-build#…（… [1]）".
-    fn nmk_prereq_reason(&self, index: usize, change_id: &str) -> Option<String> {
+    pub(super) fn nmk_prereq_reason(&self, index: usize, change_id: &str) -> Option<String> {
         let change = self.nmk_ledger(index).ok()?.changes.get(change_id)?;
         let node = self.nmk_spec_node(index, &change.node)?;
         if node.kind != crate::data::WorkflowAgentTargetKind::Step {
@@ -516,7 +516,8 @@ impl WorkspaceRuntime {
     }
 
     /// The next job of one lane: its first landing in acceptance order (held changes and
-    /// those of an inactive document are skipped, a change whose landing `--cmd` run runs is waited for: strict FIFO per lane; a
+    /// those of an inactive document are skipped, a joint acceptance whose parts landed again since is
+    /// sent back, a change whose landing `--cmd` run runs is waited for: strict FIFO per lane; a
     /// change with prerequisites not done is held), else the check-offs it owes unless they
     /// failed a moment ago, else a rebuild when its trial worktree is stale.
     /// Example: [c4 held, c6 in its landing run, c9] -> None for landings.
@@ -553,6 +554,10 @@ impl WorkspaceRuntime {
             }
             if let Some(reason) = self.nmk_prereq_reason(index, &id) {
                 self.nmk_hold(index, &id, BlockedAction::Land, &reason);
+                continue;
+            }
+            // It was tried with parts that are not the ones it would land next to.
+            if self.nmk_return_joint(index, &id) {
                 continue;
             }
             return Some(LaneJob::Land(id));

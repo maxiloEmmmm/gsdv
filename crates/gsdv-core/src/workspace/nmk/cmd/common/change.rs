@@ -190,7 +190,7 @@ fn delivery(text: &mut String, change: &Change) {
             let proof = match proof {
                 NmkCaseProof::Cmd(command) => format!("--cmd {command}"),
                 NmkCaseProof::On { machine, evidence } => {
-                    format!("--on {machine}（证据 {} 个）", evidence.len())
+                    format!("--on {machine}（证据：{}）", evidence.join(" "))
                 }
                 NmkCaseProof::Note(note) => format!("--note {note}"),
             };

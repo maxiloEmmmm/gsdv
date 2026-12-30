@@ -3,8 +3,9 @@
 //! mail that lets it go on. What is still missing is looked up each time; the change only keeps that
 //! its K waits ([`crate::nmk_ledger::JointWait`]), written here alone.
 use super::*;
+use crate::nmk_block::{BlockedAction, Blocks, PREREQ_PREFIX};
 use crate::nmk_journal::{self, NmkEvent};
-use crate::nmk_ledger::{Dispatch, JointWait, MailKind, at_or_below};
+use crate::nmk_ledger::{Dispatch, JointWait, MailKind, MergeStatus, at_or_below};
 use serde_json::json;
 use std::collections::BTreeSet;
 
@@ -183,6 +184,84 @@ impl WorkspaceRuntime {
         ))
     }
 
+    /// Send an accepted joint acceptance back when a part landed again since it was tried, or is waited
+    /// for only since; true when it was. Its K tries all parts together once more. Example: c140 tried
+    /// with b2 at c130, c135 landed on b2 since -> round returned, "[退回] c140 …：api#…/b2「接口」c130 →
+    /// c135 …" on c140; nothing new -> false.
+    pub(super) fn nmk_return_joint(&mut self, index: usize, change: &str) -> bool {
+        let Ok(ledger) = self.nmk_ledger(index) else {
+            return false;
+        };
+        let moved = ledger.joint_moved(change);
+        if moved.is_empty() {
+            return false;
+        }
+        let words: Vec<String> = moved
+            .iter()
+            .map(|one| {
+                let name = self.nmk_step_name(index, &one.step);
+                let now = one.now.as_deref().unwrap_or("直接勾选，没有变更");
+                match &one.tried {
+                    None => format!("{name} 是交付以后才加进来的（现在是 {now}）"),
+                    Some(Some(before)) => format!("{name} 从 {before} 换成了 {now}"),
+                    Some(None) => format!("{name} 又合入了 {now}"),
+                }
+            })
+            .collect();
+        let feedback = format!(
+            "交付以后，一起验的部分变了：{}。把各部分现在合入的版本和你的分支重新装到同一处，只需重跑联合验收的 case，不许用模拟数据；自己的 case 没受影响就沿用原来的证据（命令和证据文件见 `change {change}`），再一次 result 交齐。",
+            words.join("；")
+        );
+        let path = self.slots[index].data.path.clone();
+        let Ok(ledger) = self.nmk_ledger_mut(index) else {
+            return false;
+        };
+        let Some(round) = ledger.return_round(change, &feedback, MergeStatus::Withdrawn) else {
+            return false;
+        };
+        let steps: Vec<_> = moved
+            .iter()
+            .map(|one| json!({"node": one.step, "tried": one.tried, "now": one.now}))
+            .collect();
+        nmk_journal::record(
+            &path,
+            NmkEvent::Merge,
+            json!({"change": change, "outcome": "joint_moved", "round": round, "moved": steps}),
+        );
+        self.nmk_after_return(index, change, round, &feedback, "gsdv");
+        true
+    }
+
+    /// Look again at accepted changes whose landing waits for the parts of their joint acceptance: a
+    /// part whose rework was cancelled is done again without any document changing. Example: c140 held
+    /// for b2, c135 on b2 cancelled -> c140 lands.
+    fn nmk_release_joint_landings(&mut self, index: usize) {
+        let Ok(ledger) = self.nmk_ledger(index) else {
+            return;
+        };
+        let held = |id: &&String| {
+            let change = ledger.changes.get(*id);
+            change.is_some_and(|change| {
+                let block = change.blocks.held(&BlockedAction::Land);
+                ledger.joint.contains_key(&change.node)
+                    && block.is_some_and(|block| block.reason.starts_with(PREREQ_PREFIX))
+            })
+        };
+        let free: Vec<String> = ledger
+            .land_queue
+            .iter()
+            .filter(held)
+            .filter(|id| self.nmk_prereq_reason(index, id).is_none())
+            .cloned()
+            .collect();
+        for id in &free {
+            self.nmk_unhold(index, id, &BlockedAction::Land);
+        }
+        if !free.is_empty() {
+            self.nmk_run_merge(index);
+        }
+    }
+
     /// Look again at every change whose K waits for the other steps: with all of them done one mail
     /// on it lets the K go on, else what is left is kept current. Nothing before the documents are
     /// loaded: what is ticked is not known yet. Example: c4 waits for b2 and c3, b2 lands -> left [c3];
@@ -192,6 +271,9 @@ impl WorkspaceRuntime {
             .nmk
             .as_ref()
             .is_some_and(|view| view.facts.loaded);
+        if loaded {
+            self.nmk_release_joint_landings(index);
+        }
         let Ok(ledger) = self.nmk_ledger(index) else {
             return;
         };

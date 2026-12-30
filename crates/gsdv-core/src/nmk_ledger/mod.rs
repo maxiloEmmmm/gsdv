@@ -47,7 +47,7 @@ pub use doc_seen::{DocDiff, DocRead, DocSeen, DocsRead, at_or_below, doc_parent}
 pub use done::Finished;
 pub use error::LedgerError;
 pub use file::{DoneWritten, LedgerFile, LedgerWrite};
-pub use joint::{JointWait, short_step};
+pub use joint::{JointMoved, JointWait, short_step};
 pub use mail::{MInbox, Mail, MailKind, Wake};
 pub use ns::{FIRST_NS, NewNs, Ns, main_agent_id};
 pub use question::{Answerer, Asker, QKind, QState, Question, QuestionDraft};

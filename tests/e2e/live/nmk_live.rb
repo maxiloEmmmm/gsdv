@@ -97,13 +97,14 @@ class NmkLive
 
   # Write the store when missing and pin what every role launches with: gsdv's built-in Codex model
   # goes before CODEX_HOME's config.toml, so the provider's model (docs/nmk-v2.md §9) must be a role
-  # default. NMK_LIVE_M=claude makes the M a Claude (L3). Example: pin_models -> a store whose N, M
+  # default (CODEX_LIVE_MODEL names another). NMK_LIVE_M=claude makes the M a Claude (L3). Example: pin_models -> a store whose N, M
   # and main dialogue launch `--model gpt-6.2-sol`, effort high, the provider codex_live.sh wrote.
   def pin_models
     store = File.file?(@store) ? JSON.parse(File.read(@store)) : {'active' => 0, 'workspaces' => [{'path' => @workspace, 'agent_kind' => 'codex'}]}
     (store['runtime_settings'] ||= {})['remote_server_enabled'] = false
-    provider = File.read(File.join(@dir, 'codex-home', 'config.toml'))[/^model_provider = "(.+)"/, 1]
-    role = {'codex' => {'model' => 'gpt-6.2-sol', 'effort' => 'high'}}
+    config = File.read(File.join(@dir, 'codex-home', 'config.toml'))
+    provider = config[/^model_provider = "(.+)"/, 1]
+    role = {'codex' => {'model' => config[/^model = "(.+)"/, 1], 'effort' => 'high'}}
     (store['nmk_defaults'] ||= {}).merge!('agent' => 'codex', 'provider' => provider, 'role_models' => [role, role, role])
     settings = store['workspaces'].find { |row| row['path'] == @workspace }.then { |row| row['nmk_settings'] ||= {} }
     settings['mode'] = 'nmk'

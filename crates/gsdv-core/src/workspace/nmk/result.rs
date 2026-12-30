@@ -473,6 +473,7 @@ impl WorkspaceRuntime {
             });
         }
         let review = review_reason(&files, &cases);
+        let joint = Some(ledger.joint_landings(&change.node));
         let run = NmkVerifyRun {
             purpose: Purpose::Gate,
             plan,
@@ -483,6 +484,7 @@ impl WorkspaceRuntime {
                 tree: None,
                 cases,
                 review,
+                joint,
             },
             state: NmkVerifyState::Queued,
             attempt: 0,

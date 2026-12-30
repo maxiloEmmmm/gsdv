@@ -18,6 +18,18 @@ pub struct JointWait {
     pub left: Vec<String>,
 }
 
+/// A step a delivered joint acceptance was not tried with as it is now ([`Ledger::joint_moved`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JointMoved {
+    /// The step, e.g. "api#p1/t1/b2".
+    pub step: String,
+    /// The change that had landed on it at the delivery, e.g. Some(Some("c130")); Some(None): checked
+    /// off without one; None: the step was not waited for then.
+    pub tried: Option<Option<String>>,
+    /// The change that landed on it last, e.g. Some("c135").
+    pub now: Option<String>,
+}
+
 /// A step as people name it in one word: its repository and its own ID. Example:
 /// "shop#p1/t1/a1b2c3" -> "shop#a1b2c3".
 pub fn short_step(node: &str) -> String {
@@ -131,6 +143,48 @@ impl Ledger {
             })
             .cloned()
             .collect()
+    }
+
+    /// The change that landed last on step `node`, e.g. c130, then c135 -> Some("c135"); checked off by
+    /// hand -> None.
+    fn landed_on(&self, node: &str) -> Option<&str> {
+        let landed = self.changes.iter().filter(|(_, one)| one.node == node);
+        let landed = landed.filter_map(|(id, one)| Some((one.landed_at?, id.as_str())));
+        landed.max().map(|(_, id)| id)
+    }
+
+    /// What `step` is delivered with: each step it waits for and the change that landed on it last
+    /// ([`crate::nmk_verify::NmkVerified::joint`]). Example: a1 waits for b2 (c130 landed) and c3
+    /// (checked off by hand) -> {b2: Some("c130"), c3: None}; no joint acceptance -> {}.
+    pub fn joint_landings(&self, step: &str) -> BTreeMap<String, Option<String>> {
+        let parts = self.joint.get(step).into_iter().flatten();
+        parts
+            .map(|part| (part.clone(), self.landed_on(part).map(str::to_owned)))
+            .collect()
+    }
+
+    /// The steps the delivery of `change` was not tried with as they are now: landed again since, or
+    /// waited for only since. One taken up again and cancelled, or no longer waited for, is none of
+    /// them; so is every step of a delivery an older gsdv recorded. Example: a1 delivered with b2 at
+    /// c130, c135 landed on b2 since -> [{step: b2, tried: Some(Some("c130")), now: Some("c135")}].
+    pub fn joint_moved(&self, change: &str) -> Vec<JointMoved> {
+        let Some(change) = self.changes.get(change) else {
+            return Vec::new();
+        };
+        let Some(tried) = change.current().and_then(|one| one.verified.joint.as_ref()) else {
+            return Vec::new();
+        };
+        let now = self.joint_landings(&change.node).into_iter();
+        now.filter(|(step, now)| match tried.get(step) {
+            Some(before) => now.is_some() && now != before,
+            None => true,
+        })
+        .map(|(step, now)| JointMoved {
+            tried: tried.get(&step).cloned(),
+            step,
+            now,
+        })
+        .collect()
     }
 
     /// `node` is gone from the documents: nothing under it does the joint acceptance or is waited for

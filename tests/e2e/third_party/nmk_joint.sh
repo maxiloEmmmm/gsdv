@@ -10,17 +10,22 @@
 #   3. a step taken up again holds Page once more, and when it landed Page delivers and lands;
 #   4. a step with only the joint acceptance and no commit lands and is checked off;
 #   5. a third step added while work goes on counts at once and is mailed; dropping it from the documents
-#      lets the K go on; `--off` as well.
+#      lets the K go on; `--off` as well;
+#   6. between its delivery and its landing: a part taken up again holds the landing, cancelled it lands as
+#      delivered, an unrelated landing changes nothing; a part that landed again sends the delivery back
+#      naming both changes, so does a step added since; a delivery of an older gsdv, without the record,
+#      lands.
 # Example: sh tests/e2e/third_party/nmk_joint.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
 require File.expand_path('tests/e2e/fixtures/nmk_v2_scene.rb')
 
-steps = {'sa0001' => 'Page', 'sb0002' => 'API', 'sc0003' => 'Device', 'sd0004' => 'Together', 'se0005' => 'Extra', 'sf0006' => 'Later'}
+steps = {'sa0001' => 'Page', 'sb0002' => 'API', 'sc0003' => 'Device', 'sd0004' => 'Together', 'se0005' => 'Extra', 'sf0006' => 'Later',
+         'sg0007' => 'Calm', 'sh0008' => 'Other', 'si0009' => 'Moved', 'sj0010' => 'Old'}
 scene = NmkScene.new('joint', ms: %w[m1], steps: steps)
 check = scene.method(:check)
-page, api, device, together, extra, later = steps.keys.map { |step| scene.node(step) }
+page, api, device, together, extra, later, calm, other, moved, old = steps.keys.map { |step| scene.node(step) }
 tree = ->(change) { File.join(scene.nmk_dir, 'worktrees', change) }
 change_of = ->(c) { scene.ledger.dig('changes', c) || {} }
 landed = ->(c) { scene.wait_for("#{c} landed", 120) { change_of.(c)['landed_at'] } }
@@ -157,6 +162,89 @@ begin
   check.(deliver.('k6', l, %w[c006 j006])['status'].zero?, 'k6 delivers')
   landed.(l)
   puts 'ok added while under way: held at once and mailed; the step dropped or --off: it goes on'
+
+  # 6. Delivered, not landed yet. A question holds the landing until it is withdrawn.
+  [[calm, 'Calm'], [moved, 'Moved'], [old, 'Old']].each_with_index do |(_, title), n|
+    edit.("#{title} 可用。\n", "#{title} 可用。\n\n#### 联合验收：#{title} 一起 case {#j1#{n}0}\n一起跑。\n")
+  end
+  [calm, moved, old].each { |step| scene.json('c-main', ['joint', step, '--wait', api, '--wait', device]) }
+  scene.json('c-main', ['activate', 'workspace#pa01/ta01'])
+  held = lambda do |c|
+    scene.json('m1', ['ask', "#{c} 现在合吗？"])['question'].tap { |q| scene.json('m1', ['block', c, '--hold', 'land', '--wait', q]) }
+  end
+  accepted = ->(c) { scene.wait_for("#{c} accepted") { change_of.(c)['reviews'].to_a.last.to_h['status'] == 'accepted' } }
+  again = lambda do |k, text|
+    start.(api, k).tap do |c|
+      scene.commit(tree.(c), 'api.txt', "#{text}\n")
+      check.(deliver.(k, c, %w[c002])['status'].zero?, "#{k} delivers #{c}")
+      landed.(c)
+    end
+  end
+  last = ->(step) { scene.ledger['changes'].select { |_, one| one['node'] == step && one['landed_at'] }.max_by { |_, one| one['landed_at'] }.first }
+
+  c7 = start.(calm, 'k7')
+  scene.commit(tree.(c7), 'calm.txt', "calm\n")
+  q = held.(c7)
+  check.(deliver.('k7', c7, %w[c007 j100])['status'].zero?, 'k7 delivers')
+  accepted.(c7)
+  check.(change_of.(c7).dig('delivery', 'verified', 'joint') == {api => last.(api), device => last.(device)}, 'what it was tried with', change_of.(c7)['delivery'])
+  rework = start.(api, 'k2')
+  o = start.(other, 'k8')
+  check.(deliver.('k8', o, %w[c008])['status'].zero?, 'k8 delivers')
+  landed.(o)
+  scene.json('m1', ['withdraw', q, '合'])
+  waits = scene.wait_for('the landing waits for the rework') { change_of.(c7)['blocks'].to_a.find { |block| block['action'] == 'land' && block['reason'].include?('联合验收') } }
+  check.(waits['reason'].include?(api), 'for API', waits)
+  scene.json('c-main', ['cancel', rework, '不改了'])
+  landed.(c7)
+  check.(change_of.(c7)['reviews'].size == 1 && mails.(c7, 'returned').empty?, 'landed as delivered', change_of.(c7)['reviews'])
+  puts 'ok a part taken up again and cancelled, and an unrelated landing: it lands as delivered'
+
+  c9 = start.(moved, 'k9')
+  scene.commit(tree.(c9), 'moved.txt', "moved\n")
+  q = held.(c9)
+  before = last.(api)
+  check.(deliver.('k9', c9, %w[c009 j110])['status'].zero?, 'k9 delivers')
+  accepted.(c9)
+  after = again.('k2', 'api 3')
+  scene.json('m1', ['withdraw', q, '合'])
+  told = scene.wait_for('sent back') { mails.(c9, 'returned').first }
+  check.(told['text'].include?("#{api}「API」 从 #{before} 换成了 #{after}") && told['text'].include?('只需重跑联合验收的 case') && !told['text'].include?('Device'), 'the mail', told)
+  check.(change_of.(c9)['landed_at'].nil? && scene.git('ls-tree', '--name-only', 'main', 'moved.txt').empty?, 'nothing went in')
+  # Delivered again, the same commit; then a step more.
+  q = held.(c9)
+  check.(deliver.('k9', c9, %w[c009 j110])['status'].zero?, 'k9 delivers again')
+  accepted.(c9)
+  scene.json('c-main', ['joint', moved, '--wait', api, '--wait', device, '--wait', other])
+  scene.json('m1', ['withdraw', q, '合'])
+  told = scene.wait_for('sent back again') { mails.(c9, 'returned')[1] }
+  check.(told['text'].include?("#{other}「Other」 是交付以后才加进来的（现在是 #{o}）") && !told['text'].include?('换成了'), 'the second mail', told)
+  # A step less is no change.
+  q = held.(c9)
+  check.(deliver.('k9', c9, %w[c009 j110])['status'].zero?, 'k9 delivers a third time')
+  accepted.(c9)
+  scene.json('c-main', ['joint', moved, '--wait', api, '--wait', other])
+  scene.json('m1', ['withdraw', q, '合'])
+  landed.(c9)
+  check.(change_of.(c9)['reviews'].size == 3, 'three rounds', change_of.(c9)['reviews'])
+  puts 'ok a part landed again, a step added: sent back with what changed; a step less: it lands'
+
+  c10 = start.(old, 'k10')
+  scene.commit(tree.(c10), 'old.txt', "old\n")
+  q = held.(c10)
+  check.(deliver.('k10', c10, %w[c010 j120])['status'].zero?, 'k10 delivers')
+  accepted.(c10)
+  again.('k2', 'api 4')
+  scene.stop
+  saved = scene.ledger
+  check.(saved['changes'][c10]['delivery']['verified'].delete('joint'), 'it had the record')
+  File.write(scene.ledger_path, JSON.pretty_generate(saved))
+  scene.start
+  scene.open('m1')
+  scene.json('m1', ['withdraw', q, '合'])
+  landed.(c10)
+  check.(change_of.(c10)['reviews'].size == 1, 'not sent back', change_of.(c10)['reviews'])
+  puts 'ok delivered by an older gsdv, without the record: it lands'
   puts 'PASS nmk_joint'
 rescue
   puts(scene.screen) rescue nil
