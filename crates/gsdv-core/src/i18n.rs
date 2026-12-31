@@ -416,6 +416,7 @@ fn chinese_text(source: &'static str) -> &'static str {
         "[Confirm]" => "[确认]",
         "[Cancel]" => "[取消]",
         "[Submit]" => "[提交]",
+        "[Submit to all NS]" => "[批量提交]",
         "Tab: Next  ↑↓: Choose" => "Tab 下一项  ↑↓ 选择",
         "Tab: Next" => "Tab 下一项",
         "↑↓: Choose" => "↑↓ 选择",
@@ -518,6 +519,7 @@ fn chinese_text(source: &'static str) -> &'static str {
         }
         "Discard" => "丢弃",
         "Save" => "保存",
+        "Save to all NS" => "批量保存",
         "New workflow task" => "新建工作流 task",
         "New workflow step" => "新建工作流 step",
         "Merge workflow steps" => "合并工作流 step",
@@ -1377,6 +1379,7 @@ fn japanese_text(source: &'static str) -> &'static str {
         "[Confirm]" => "[確認]",
         "[Cancel]" => "[取消]",
         "[Submit]" => "[送信]",
+        "[Submit to all NS]" => "[全 NS に送信]",
         "Tab: Next  ↑↓: Choose" => "Tab 次へ  ↑↓ 選択",
         "Tab: Next" => "Tab 次へ",
         "↑↓: Choose" => "↑↓ 選択",
@@ -1479,6 +1482,7 @@ fn japanese_text(source: &'static str) -> &'static str {
         }
         "Discard" => "破棄",
         "Save" => "保存",
+        "Save to all NS" => "全 NS に保存",
         "New workflow task" => "ワークフロー task を作成",
         "New workflow step" => "ワークフロー step を作成",
         "Merge workflow steps" => "ワークフロー step を結合",

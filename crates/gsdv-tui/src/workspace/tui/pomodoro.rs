@@ -29,6 +29,7 @@ pub(super) fn pomodoro_settings_form(app: &WorkspaceApp) -> FormDialog {
         ],
         active: 0,
         submit: FormSubmit::PomodoroSettings,
+        second_submit: None,
         error: None,
     }
 }

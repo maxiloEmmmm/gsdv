@@ -67,6 +67,7 @@ fn new_ns_form(workspace: PathBuf, language: AppLanguage) -> FormDialog {
         ],
         active: 0,
         submit: FormSubmit::NewNs(workspace),
+        second_submit: None,
         error: None,
     }
 }
@@ -83,6 +84,7 @@ fn rename_form(workspace: PathBuf, of: Named, name: String, language: AppLanguag
         }],
         active: 0,
         submit: FormSubmit::NmkRename(workspace, of),
+        second_submit: None,
         error: None,
     }
 }

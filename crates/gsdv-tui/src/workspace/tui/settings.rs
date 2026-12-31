@@ -31,6 +31,7 @@ pub(super) fn network_settings_form(app: &WorkspaceApp) -> FormDialog {
         ],
         active: 0,
         submit: FormSubmit::NetworkSettings,
+        second_submit: None,
         error: None,
     }
 }

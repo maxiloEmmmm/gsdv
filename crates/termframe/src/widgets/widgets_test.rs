@@ -190,6 +190,7 @@ fn form_editing_and_buttons() {
         ],
         active: 0,
         submit: 7_u8,
+        second_submit: None,
         error: None,
     };
     assert_eq!(
@@ -222,6 +223,16 @@ fn form_editing_and_buttons() {
             .text
             .contains("┌ New")
     );
+    // A second submit button sits between the two and moves Cancel to the right.
+    form.second_submit = Some("[批量提交]".into());
+    for (x, event) in [
+        (3, DialogEvent::Submit),
+        (15, DialogEvent::SecondSubmit),
+        (27, DialogEvent::Cancel),
+    ] {
+        let clicked = form.handle_click(rect.x + x, rect.bottom() - 2, (100, 30));
+        assert_eq!(clicked, event, "{x}");
+    }
 }
 
 /// 验证确认框按键与点击。

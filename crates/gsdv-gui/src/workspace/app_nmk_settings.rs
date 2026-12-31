@@ -18,6 +18,8 @@ const FOOTER: f32 = 72.0;
 pub(super) enum Outcome {
     /// Save the draft.
     Save,
+    /// Save it and give every NS of the workspace the global set.
+    SaveAll,
     /// Close without saving.
     Close,
 }
@@ -231,6 +233,10 @@ impl GsdvGuiApp {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if primary_action(ui, tr("Save")).clicked() {
                 outcome = Some(Outcome::Save);
+            }
+            // Only on the global set: whatever the NS changed for themselves gives way to it.
+            if ns.is_none() && secondary_action(ui, tr("Save to all NS")).clicked() {
+                outcome = Some(Outcome::SaveAll);
             }
             if secondary_action(ui, tr("Close")).clicked() {
                 outcome = Some(Outcome::Close);

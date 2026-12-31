@@ -7,7 +7,7 @@
 use crate::nmk_doc_change::NmkDocChange;
 use crate::nmk_doc_diff::Revision;
 use crate::nmk_ledger::{AgentRole, EnvironmentPause, Ledger, QKind, Question, main_agent_id};
-use crate::nmk_model::{NmkModels, NmkRequirement};
+use crate::nmk_model::{NmkModels, NmkRequirement, RoleSetting, SettingRole};
 use crate::nmk_read::{Flight, Live, MRow, Marks, flight, m_rows, serial, unconnected_note};
 use crate::nmk_tree::{self, Row};
 use crate::spec_graph::Graph;
@@ -255,6 +255,17 @@ impl NmkModelSettings {
         match ns {
             Some(ns) => self.ns.entry(ns.to_owned()).or_default(),
             None => &mut self.global,
+        }
+    }
+
+    /// Give every NS of the workspace the global settings of `roles`: what an NS set of its own for
+    /// them is dropped, so it follows the global set from now on, also when that changes later.
+    /// Example: main {m on Claude, talk on Codex} and [M] -> main {talk on Codex}.
+    pub fn follow_global(&mut self, roles: &[SettingRole]) {
+        for models in self.ns.values_mut() {
+            for role in roles {
+                *models.role_mut(*role) = RoleSetting::default();
+            }
         }
     }
 }

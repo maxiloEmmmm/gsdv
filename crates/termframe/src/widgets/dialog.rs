@@ -54,6 +54,8 @@ pub enum DialogEvent {
     None,
     /// 用户提交/确认。
     Submit,
+    /// 用户点了表单的第二个提交按钮（[`Form::second_submit`]）。
+    SecondSubmit,
     /// 用户取消。
     Cancel,
 }
@@ -69,6 +71,8 @@ pub struct Form<S> {
     pub active: usize,
     /// 提交目标。
     pub submit: S,
+    /// 第二个提交按钮的文字，画在提交与取消之间，例如 `"[批量提交]"`；None 时没有。
+    pub second_submit: Option<String>,
     /// 校验错误（由应用设置）。
     pub error: Option<String>,
 }
@@ -86,6 +90,14 @@ impl<S> Form<S> {
             dialog_width,
             dialog_height,
         )
+    }
+
+    /// 第二个提交按钮占的列数（含右边两格间隔），没有时为 0；取消和提示右移这么多。
+    /// 示例：`"[批量提交]"` -> 12。
+    fn second_width(&self) -> u16 {
+        self.second_submit
+            .as_deref()
+            .map_or(0, |text| display_width(text) as u16 + 2)
     }
 
     /// 换到下一个（`forward`）或上一个能编辑的字段，跳过分区标题。
@@ -150,7 +162,7 @@ impl<S> Form<S> {
         }
     }
 
-    /// 左键点击：点字段切换并推进选项；点 `[Submit]`/`[Cancel]`。
+    /// 左键点击：点字段切换并推进选项；点 `[Submit]`、第二个提交按钮或 `[Cancel]`。
     pub fn handle_click(&mut self, column: u16, row: u16, screen: (u16, u16)) -> DialogEvent {
         let rect = self.rect(screen);
         let field_start = rect.y + 2;
@@ -162,9 +174,12 @@ impl<S> Form<S> {
                 self.adjust_choice(true);
             }
         } else if row == rect.bottom() - 2 && column >= rect.x + 2 {
+            let second = self.second_width();
             if column < rect.x + 13 {
                 return DialogEvent::Submit;
-            } else if column < rect.x + 24 {
+            } else if second > 0 && column < rect.x + 13 + second {
+                return DialogEvent::SecondSubmit;
+            } else if column < rect.x + 24 + second {
                 return DialogEvent::Cancel;
             }
         }
@@ -233,12 +248,22 @@ impl<S> Form<S> {
             );
         }
         styled_text(lines, rect.bottom() - 2, rect.x + 2, submit, style);
-        styled_text(lines, rect.bottom() - 2, rect.x + 14, cancel, style);
+        let second = self.second_width();
+        if let Some(text) = self.second_submit.as_deref() {
+            styled_text(lines, rect.bottom() - 2, rect.x + 14, text, style);
+        }
         styled_text(
             lines,
             rect.bottom() - 2,
-            rect.x + 25,
-            clip_text_to(hint, usize::from(rect.width.saturating_sub(27))),
+            rect.x + 14 + second,
+            cancel,
+            style,
+        );
+        styled_text(
+            lines,
+            rect.bottom() - 2,
+            rect.x + 25 + second,
+            clip_text_to(hint, usize::from(rect.width.saturating_sub(27 + second))),
             style,
         );
     }

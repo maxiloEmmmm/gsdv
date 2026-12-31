@@ -175,17 +175,21 @@ fn form(
                 role,
             },
         ),
+        // The global set can be given to every NS at once.
+        second_submit: ns.is_none().then(|| tr("[Submit to all NS]").to_owned()),
         error: None,
     }
 }
 
 /// The save action of a submitted form: the settings as they are now with this scope's fields
-/// changed. Example: {main, M} with Codex model "gpt-x" -> SaveSettings{main: {m: gpt-x}, the
+/// changed; with `all_ns` every NS of the workspace also drops its own set of this role and follows
+/// the global one. Example: {main, M} with Codex model "gpt-x" -> SaveSettings{main: {m: gpt-x}, the
 /// rest as saved}; a workspace closed meanwhile -> Err.
 pub(super) fn submit(
     form: &FormDialog,
     path: &Path,
     scope: &Scope,
+    all_ns: bool,
     app: &WorkspaceApp,
 ) -> std::result::Result<TuiAppAction, String> {
     let index = app
@@ -213,6 +217,9 @@ pub(super) fn submit(
                     .unwrap_or_default();
             }
         }
+    }
+    if all_ns {
+        settings.follow_global(&[scope.role]);
     }
     Ok(TuiAppAction::Nmk(
         path.to_owned(),

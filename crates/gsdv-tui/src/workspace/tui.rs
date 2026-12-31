@@ -5614,11 +5614,12 @@ impl TuiState {
     ) {
         use termframe::widgets::DialogEvent;
         match event {
-            DialogEvent::Submit => {
+            DialogEvent::Submit | DialogEvent::SecondSubmit => {
+                let second = event == DialogEvent::SecondSubmit;
                 // A form's save may need the user's word first; a confirmation is that word.
                 let (action, question) = match app.tui_layer() {
                     Some(TuiLayer::Form(form)) => {
-                        let action = submit_form(form, app);
+                        let action = submit_form(form, second, app);
                         let question = action
                             .as_ref()
                             .ok()
@@ -6965,6 +6966,7 @@ fn add_agent_form(
         ],
         active: 0,
         submit: FormSubmit::AddAgent { index, placement },
+        second_submit: None,
         error: None,
     }
 }
@@ -7053,6 +7055,7 @@ fn change_workspace_path_form(language: AppLanguage, index: usize) -> FormDialog
         }],
         active: 0,
         submit: FormSubmit::ChangeWorkspace(index),
+        second_submit: None,
         error: None,
     }
 }
@@ -7320,6 +7323,7 @@ fn agent_text_menu(
             }],
             active: 0,
             submit,
+            second_submit: None,
             error: None,
         })),
     }
@@ -7341,6 +7345,7 @@ fn workflow_add_project_form(
         }],
         active: 0,
         submit: FormSubmit::WorkflowAddProject { index, spec_path },
+        second_submit: None,
         error: None,
     }
 }
@@ -7366,6 +7371,7 @@ fn workflow_add_task_form(
             spec_path,
             project_key,
         },
+        second_submit: None,
         error: None,
     }
 }
@@ -7388,14 +7394,20 @@ fn workflow_add_step_form(language: AppLanguage, index: usize, task_path: PathBu
         ],
         active: 0,
         submit: FormSubmit::WorkflowAddStep { index, task_path },
+        second_submit: None,
         error: None,
     }
 }
 
 /// 校验并把通用表单转换成业务动作。
 ///
-/// 适用场景：Enter。示例：空 Agent 名 -> Err。
-fn submit_form(form: &FormDialog, app: &WorkspaceApp) -> std::result::Result<TuiAppAction, String> {
+/// `second`：点的是第二个提交按钮（全局角色设置的「批量提交」）。
+/// 适用场景：Enter、点按钮。示例：空 Agent 名 -> Err。
+fn submit_form(
+    form: &FormDialog,
+    second: bool,
+    app: &WorkspaceApp,
+) -> std::result::Result<TuiAppAction, String> {
     match &form.submit {
         FormSubmit::AddAgent { index, placement } => {
             let name = form_text(form, 0);
@@ -7552,7 +7564,7 @@ fn submit_form(form: &FormDialog, app: &WorkspaceApp) -> std::result::Result<Tui
             },
         )),
         FormSubmit::NmkSettings(workspace, scope) => {
-            nmk_settings::submit(form, workspace, scope, app)
+            nmk_settings::submit(form, workspace, scope, second, app)
         }
         FormSubmit::AddQuickReply => {
             let text = form_text(form, 0);

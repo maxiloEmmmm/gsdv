@@ -174,6 +174,55 @@ fn nmk_role_settings_and_agent_actions() {
     assert_eq!((starts("m1").len(), starts("m2").len()), (2, 2));
     println!("PASS save: both M restarted with the model; saved again, nothing asked");
 
+    // The NS takes an M model of its own; 「Save to all NS」 on the global set takes it back.
+    let own = |sandbox: &Sandbox| {
+        let store = sandbox.read_store();
+        let row = store["workspaces"].as_array().and_then(|rows| {
+            let path = workspace.to_str();
+            rows.iter().find(|row| row["path"].as_str() == path)
+        });
+        row.map(|row| row["nmk_settings"]["ns"]["main"]["m"]["codex"]["model"].clone())
+    };
+    nmk_menu(&mut gui, CENTER, "Role settings");
+    let model = wait_for(&mut gui, "what M inherits", 20, |h| {
+        rows_of(h, "gpt-kit").first().copied()
+    });
+    assert!(
+        find(&gui, "Save to all NS").is_none(),
+        "only on the global set"
+    );
+    click(&mut gui, model.center());
+    settle(&mut gui, 2);
+    type_text(&mut gui, "gpt-own");
+    settle(&mut gui, 2);
+    click_text(&mut gui, "Save");
+    wait_for(&mut gui, "the question", 20, |h| {
+        find(h, "Save and restart m1 now?")
+    });
+    confirm(&mut gui);
+    let launched = |gui: &mut egui_kittest::Harness<'static, Gui>, count: usize, model: &str| {
+        wait_for(gui, "m1 runs with the model", 60, |_| {
+            let args = argv(&peers, "m1")?;
+            (starts("m1").len() == count && args.contains(model)).then_some(())
+        });
+    };
+    launched(&mut gui, 3, "gpt-own");
+    wait_for(&mut gui, "the NS keeps a model of its own", 20, |_| {
+        (own(&sandbox)? == json!("gpt-own")).then_some(())
+    });
+    open_settings(&mut gui);
+    shot(&mut gui, "nmk_agents_settings_all");
+    click_text(&mut gui, "Save to all NS");
+    wait_for(&mut gui, "the question", 20, |h| {
+        find(h, "Save and restart m1 now?")
+    });
+    confirm(&mut gui);
+    launched(&mut gui, 4, "gpt-kit");
+    wait_for(&mut gui, "the NS has no model of its own", 20, |_| {
+        (own(&sandbox)?.is_null() && global(&sandbox).as_deref() == Some("gpt-kit")).then_some(())
+    });
+    println!("PASS save to all NS: the NS follows the global set again");
+
     // 4. n1's row menu: New session.
     menu(&mut gui, "n1 · ui", "New session…");
     wait_for(&mut gui, "the question", 20, |h| {

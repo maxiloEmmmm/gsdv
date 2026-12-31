@@ -112,6 +112,7 @@ pub(super) fn settings_items(app: &WorkspaceApp) -> Vec<MenuItem> {
             }],
             active: 0,
             submit: FormSubmit::AddQuickReply,
+            second_submit: None,
             error: None,
         })),
     });

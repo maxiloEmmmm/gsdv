@@ -1096,7 +1096,13 @@ impl GsdvGuiApp {
                 AppDialog::NmkSettings { workspace, mut settings, mut ns } => {
                     match self.nmk_settings_form(ui, &workspace, &mut settings, &mut ns) {
                         Some(app_nmk_settings::Outcome::Close) => next_dialog = None,
-                        Some(app_nmk_settings::Outcome::Save) => {
+                        Some(
+                            outcome @ (app_nmk_settings::Outcome::Save
+                            | app_nmk_settings::Outcome::SaveAll),
+                        ) => {
+                            if matches!(outcome, app_nmk_settings::Outcome::SaveAll) {
+                                settings.follow_global(&gsdv_core::nmk_model::SettingRole::ALL);
+                            }
                             let runtime = &self.ctl.workspace;
                             let question = runtime.slot_index_by_path(&workspace).and_then(|index| {
                                 runtime.nmk_settings_question(index, &settings, language)
