@@ -1,4 +1,6 @@
 //! HTTP and WebSocket server for remote workspace and agent sessions.
+use super::remote_listener::Port;
+use super::remote_login::{Login, require_login};
 use super::{agent_slots::*, terminal_host::*, terminal_sessions::WorkspaceTerminalHosts};
 use crate::{
     agent::AgentKind,
@@ -335,7 +337,8 @@ struct RemoteErrorBody {
     message: String,
 }
 
-/// Spawns a listener task that owns the configured remote server port.
+/// Spawns a listener task that owns the configured remote server port. It starts once `before`, an
+/// aborted one, is gone: until then that may hold the same port.
 pub fn spawn_remote_server_listener(
     runtime: Arc<tokio::runtime::Runtime>,
     event_tx: RemoteSender,
@@ -343,12 +346,20 @@ pub fn spawn_remote_server_listener(
     clipboard: RemoteClipboard,
     generation: u64,
     settings: RemoteServerSettings,
+    before: Option<tokio::task::JoinHandle<()>>,
 ) -> tokio::task::JoinHandle<()> {
     crate::task::spawn_on(&runtime, async move {
+        if let Some(before) = before {
+            let _ = before.await;
+        }
         let address = settings.bind_address();
         match TcpListener::bind(&address).await {
             Ok(listener) => {
-                run_remote_server_listener(event_tx, clipboard, generation, address, listener).await
+                let login = Login::new(&settings.user, &settings.password);
+                run_remote_server_listener(
+                    event_tx, clipboard, generation, address, listener, login,
+                )
+                .await
             }
             Err(error) => {
                 let _ = event_tx.send(RemoteEvent::ServerFailed {
@@ -368,6 +379,7 @@ async fn run_remote_server_listener(
     generation: u64,
     configured_address: String,
     listener: TcpListener,
+    login: Login,
 ) {
     let address = listener
         .local_addr()
@@ -377,13 +389,14 @@ async fn run_remote_server_listener(
         generation,
         address,
     });
-    let app = remote_router(RemoteApiState {
+    let state = RemoteApiState {
         event_tx: event_tx.clone(),
         clipboard,
 
         session_stream_hub: SessionStreamHub::default(),
-    });
-    if let Err(error) = axum::serve(listener, app).await {
+    };
+    let app = remote_router(state, login);
+    if let Err(error) = axum::serve(Port::new(listener), app).await {
         let _ = event_tx.send(RemoteEvent::ServerFailed {
             generation,
             error: error.to_string(),
@@ -391,8 +404,9 @@ async fn run_remote_server_listener(
     }
 }
 
-/// Builds the remote HTTP API router.
-fn remote_router(state: RemoteApiState) -> Router {
+/// Builds the remote HTTP API router: the API behind `login`; open are the reads under `/nmk` and the
+/// page itself, which holds no data and asks for the login.
+fn remote_router(state: RemoteApiState, login: Login) -> Router {
     Router::new()
         .route("/api/workspace", get(web_workspace_handler))
         .route("/api/workspace/ws", get(web_workspace_ws_handler))
@@ -407,6 +421,7 @@ fn remote_router(state: RemoteApiState) -> Router {
             get(remote_agent_session_ws_handler),
         )
         .merge(super::remote_nmk::nmk_routes())
+        .layer(axum::middleware::from_fn_with_state(login, require_login))
         .merge(super::remote_nmk_get::routes())
         .fallback(remote_web_handler)
         .with_state(state)

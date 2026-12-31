@@ -91,10 +91,12 @@ LEDGER = {ns: {shop: {label: 'Shop'}},
           branches: {repos: {'' => 'main'}}, serials: {n: 2, m: 2, change: 1}}
 
 @sockets = []
+# The login of the page as shipped, for HTTP Basic.
+@login = {'Authorization' => "Basic #{['admin:123123'].pack('m0')}"}
 
 # GET a remote API path; parsed JSON on 200, nil otherwise. Example: get('/api/workspace').
 def get(path)
-  response = Net::HTTP.get_response(URI("http://127.0.0.1:#{@port}#{path}"))
+  response = Net::HTTP.get_response(URI("http://127.0.0.1:#{@port}#{path}"), @login)
   response.code == '200' ? JSON.parse(response.body) : nil
 rescue SystemCallError, EOFError
   nil
@@ -108,7 +110,7 @@ end
 # POST JSON; returns [status code, parsed body]. Example: post('/api/nmk/action', {...}).
 def post(path, body)
   uri = URI("http://127.0.0.1:#{@port}#{path}")
-  response = Net::HTTP.post(uri, body.to_json, 'content-type' => 'application/json')
+  response = Net::HTTP.post(uri, body.to_json, @login.merge('content-type' => 'application/json'))
   [response.code.to_i, (JSON.parse(response.body) rescue response.body)]
 end
 
@@ -127,7 +129,7 @@ end
 # Open a WebSocket through websocat; each text message arrives as one line.
 # Example: ws = socket('/api/nmk/ws?workspace_id=…'); message(ws).
 def socket(path)
-  io = IO.popen(['websocat', '-t', "ws://127.0.0.1:#{@port}#{path}"], 'r+')
+  io = IO.popen(['websocat', '-t', "-H=Authorization: #{@login['Authorization']}", "ws://127.0.0.1:#{@port}#{path}"], 'r+')
   @sockets << io
   io
 end
@@ -174,6 +176,18 @@ begin
     end
     @id = workspace.fetch('workspace_id')
     query = URI.encode_www_form(workspace_id: @id)
+    # Without the login only the page itself and the reads under /nmk; with it as Basic or as the
+    # page's cookie everything.
+    code = ->(path, headers = {}) { Net::HTTP.get_response(URI("http://127.0.0.1:#{@port}#{path}"), headers).code }
+    cookie = ->(user) { {'Cookie' => "x=1; gsdv_auth=#{[user].pack('m0')}"} }
+    paths = ["/api/workspace", "/api/nmk?workspace_id=#{@id}", '/api/workspace/ws']
+    t.check(paths.map(&code) == %w[401] * 3, 'the API asks for the login', paths.map(&code))
+    t.check(code.('/api/workspace', cookie.('admin:123123')) == '200' && code.('/api/workspace', cookie.('admin:123124')) == '401' &&
+            code.('/api/workspace', {'Authorization' => "Basic #{['root:123123'].pack('m0')}"}) == '401', 'the cookie; a wrong password, a wrong name')
+    t.check([code.('/'), code.('/nmk'), code.('/nmk/status')] == %w[200] * 3, 'open: the page, the reads', [code.('/'), code.('/nmk'), code.('/nmk/status')])
+    denied = post('/api/agent/input', {}).first
+    t.check(Net::HTTP.post(URI("http://127.0.0.1:#{@port}/api/agent/input"), '{}').code == '401' && denied != 401, 'nothing to be done without it', denied)
+    puts 'ok login: 401 without it, Basic or cookie; the page and /nmk stay open'
     page = t.wait_for('the snapshot with the loaded tree') do
       current = snapshot
       current if current && !current['loading'] && current['ns'].any? { |ns| ns['tree'].any? { |row| row['title'] == '未完成步骤' } }
@@ -397,7 +411,7 @@ begin
     end
     all = shown['panels'].first['blocks']
     t.check(JSON.parse(all.last['source']).values_at('type', 'data') == ['line', JSON.parse(rows.to_json)], 'a chart block with its rows', all.last)
-    image = ->(agent, path) { Net::HTTP.get_response(URI("http://127.0.0.1:#{@port}/api/nmk/agent/panel/image?#{URI.encode_www_form(workspace_id: @id, agent: agent, path: path)}")) }
+    image = ->(agent, path) { Net::HTTP.get_response(URI("http://127.0.0.1:#{@port}/api/nmk/agent/panel/image?#{URI.encode_www_form(workspace_id: @id, agent: agent, path: path)}"), @login) }
     got = image.('m1', all.find { |block| block['kind'] == 'image' }['source'])
     t.check(got.code == '200' && got['content-type'] == 'image/png' && got.body.b == File.binread(picture), 'the image itself', got.code)
     t.check([image.('c-main', picture), image.('m1', '/etc/hosts'), image.('m1', File.join(t.workspace, 'AGENTS.md'))].all? { |reply| reply.code == '404' }, 'no other file, no other agent')

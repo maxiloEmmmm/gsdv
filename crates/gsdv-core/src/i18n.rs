@@ -650,6 +650,9 @@ fn chinese_text(source: &'static str) -> &'static str {
         }
         "Listen address" => "监听地址",
         "Port" => "端口",
+        "Web page" => "网页",
+        "Web user name" => "网页用户名",
+        "Web password" => "网页密码",
         "Changes restart the listener after Settings events are processed." => {
             "修改后会在 Settings 事件处理阶段重启监听。"
         }
@@ -1627,6 +1630,9 @@ fn japanese_text(source: &'static str) -> &'static str {
         }
         "Listen address" => "待ち受けアドレス",
         "Port" => "ポート",
+        "Web page" => "Web ページ",
+        "Web user name" => "Web ユーザー名",
+        "Web password" => "Web パスワード",
         "Changes restart the listener after Settings events are processed." => {
             "変更後、Settings イベント処理でリスナーを再起動します。"
         }

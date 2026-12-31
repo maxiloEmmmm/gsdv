@@ -1,8 +1,8 @@
 #!/bin/sh
 # `GET /nmk/<command>`: every read-only `gsdv nmk` command as JSON over HTTP, through the real TUI,
 # socket and remote server with the fake provider v2:
-#   1. each address gives what the command itself prints with `--json`; `/nmk` lists them, and every
-#      listed address answers;
+#   1. each address gives what the command itself prints with `--json`, without the word "gsdv";
+#      `/nmk` lists them, and every listed address answers;
 #   2. `inbox` shows the mail and leaves it unread: the M still gets it, then the page has none;
 #   3. looking is no command: no journal row, and more looks a minute than an agent may read;
 #   4. what changes something has no address (404), nor by POST; an unknown change is 404, a wrong
@@ -34,10 +34,25 @@ NmkV2Tui.run('nmk-get', LEDGER) do |t|
   ask = lambda do |path|
     response = Net::HTTP.get_response(URI("http://127.0.0.1:#{port}#{path}"))
     t.check(response['content-type'] == 'application/json; charset=utf-8', "#{path} is JSON", response.to_hash)
+    t.check(response.body !~ /gsdv/i, "#{path} does not name the program", response.body[/.{60}gsdv.{60}/i])
     [response.code.to_i, JSON.parse(response.body)]
   end
+  # A text as the page has it. Example: "gsdv 合入，`gsdv nmk log`" -> "系统 合入，`nmk log`".
+  part = '[A-Za-z0-9_\\-./#:]'
+  unnamed = lambda do |text|
+    text.gsub('"${GSDV_BIN:-gsdv}" nmk', 'nmk').gsub('gsdv nmk', 'nmk')
+        .gsub(/(?<!#{part})gsdv(?!#{part})/i, '系统').gsub('GSDV', 'NMK').gsub(/gsdv/i, 'nmk')
+  end
+  plain = lambda do |value|
+    case value
+    when String then unnamed.(value)
+    when Array then value.map(&plain)
+    when Hash then value.to_h { |key, one| [unnamed.(key), plain.(one)] }
+    else value
+    end
+  end
   # What agent `id` gets from the command with --json, without its own unread count.
-  own = ->(id, *argv) { JSON.parse(t.run(id, {'argv' => ['--json', *argv]})['out']).tap { |out| out.delete('unread') } }
+  own = ->(id, *argv) { plain.(JSON.parse(t.run(id, {'argv' => ['--json', *argv]})['out'])).tap { |out| out.delete('unread') } }
 
   t.start
   t.baseline
@@ -113,7 +128,7 @@ NmkV2Tui.run('nmk-get', LEDGER) do |t|
   # 4. Nothing to change here.
   %w[cancel/c1 activate/workspace answer/d1 start/x worktree spec].each do |path|
     code, body = ask.("/nmk/#{path}")
-    t.check(code == 404 && body.dig('error', 'message').include?('gsdv nmk'), "#{path} has no address", [code, body])
+    t.check(code == 404 && body.dig('error', 'message').include?('nmk'), "#{path} has no address", [code, body])
   end
   posted = Net::HTTP.post(URI("http://127.0.0.1:#{port}/nmk/change/c1"), '')
   t.check(posted.code == '405', 'nor by POST', posted.code)

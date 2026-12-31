@@ -1,3 +1,4 @@
+import { checkLogin } from "../auth.js";
 import { setLanguage, t } from "../i18n.js";
 import Button from "ant-design-vue/es/button";
 import Drawer from "ant-design-vue/es/drawer";
@@ -203,6 +204,8 @@ export default defineComponent({
         }
         workspaceSocket = null;
         if (!workspaceSocketClosing) {
+          // A changed password closes it, too; then the form takes over.
+          void checkLogin();
           scheduleWorkspaceReconnect();
         }
       };

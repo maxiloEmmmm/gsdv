@@ -5,6 +5,10 @@ export const language = ref("english");
 const tags = { english: "en", chinese: "zh-CN", japanese: "ja" };
 const messages = new Map([
   ["GSDV Remote", ["GSDV 远程工作区", "GSDV リモート"]],
+  ["User name", ["用户名", "ユーザー名"]],
+  ["Password", ["密码", "パスワード"]],
+  ["Log in", ["登录", "ログイン"]],
+  ["Wrong user name or password", ["用户名或密码不对", "ユーザー名またはパスワードが違います"]],
   ["Spotlight mode", ["专注模式", "集中モード"]],
   ["Spotlight rank mode", ["等级模式", "ランクモード"]],
   ["Exit spotlight mode", ["退出专注模式", "集中モードを終了"]],

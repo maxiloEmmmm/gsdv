@@ -2166,6 +2166,28 @@ fn runtime_settings_editor(
                 "",
             );
         });
+        for (label, value, default) in [
+            (
+                "Web user name",
+                &mut settings.remote_server_user,
+                data::DEFAULT_REMOTE_SERVER_USER,
+            ),
+            (
+                "Web password",
+                &mut settings.remote_server_password,
+                data::DEFAULT_REMOTE_SERVER_PASSWORD,
+            ),
+        ] {
+            settings_field(ui, i18n::text(language, label), |ui| {
+                changed |= ui
+                    .add(
+                        egui_antd::Input::new(value)
+                            .width(220.0)
+                            .placeholder(default),
+                    )
+                    .changed();
+            });
+        }
         typography(
             ui,
             TextKind::Secondary,

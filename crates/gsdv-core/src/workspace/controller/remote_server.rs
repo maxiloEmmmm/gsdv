@@ -8,7 +8,7 @@ impl WorkspaceController {
         let settings = self.runtime_settings.remote_server_settings();
         let stopped_task = self.remote_server_task.take();
         let had_task = stopped_task.is_some();
-        if let Some(task) = stopped_task {
+        if let Some(task) = &stopped_task {
             task.abort();
         }
         if !settings.enabled {
@@ -47,6 +47,7 @@ impl WorkspaceController {
             self.port.clipboard.clone(),
             generation,
             settings,
+            stopped_task,
         ));
     }
     /// Applies a remote server listener success event to visible UI state.

@@ -100,9 +100,50 @@ pub(super) fn routes() -> Router<RemoteApiState> {
         .route("/nmk/{*command}", get(read))
 }
 
-/// `value` as JSON a person can read. Example: {"a": 1} -> "{\n  \"a\": 1\n}".
+/// `text` without the name of this program: the commands stand alone, in a sentence it is 「系统」, in a
+/// name or path "nmk". Example: "gsdv 自动验收，见 `gsdv nmk log`、~/.gsdv/x" -> "系统 自动验收，见 `nmk
+/// log`、~/.nmk/x".
+fn unnamed(text: &str) -> String {
+    let text = text
+        .replace("\"${GSDV_BIN:-gsdv}\" nmk", "nmk")
+        .replace("gsdv nmk", "nmk");
+    let lower = text.to_ascii_lowercase();
+    let joins = |c: char| c.is_ascii_alphanumeric() || "_-./#:".contains(c);
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, name) in lower.match_indices("gsdv") {
+        let (before, after) = (&text[..at], &text[at + name.len()..]);
+        out.push_str(&text[from..at]);
+        out.push_str(match text[at..].starts_with('G') {
+            _ if !before.ends_with(joins) && !after.starts_with(joins) => "系统",
+            true => "NMK",
+            false => "nmk",
+        });
+        from = at + name.len();
+    }
+    out + &text[from..]
+}
+
+/// `value` with [`unnamed`] texts and keys. Example: {"path": "gsdv-spec/x.md"} -> {"path":
+/// "nmk-spec/x.md"}.
+fn unnamed_value(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(unnamed(text)),
+        Value::Array(all) => all.iter().map(unnamed_value).collect(),
+        Value::Object(map) => {
+            let pairs = map.iter();
+            pairs
+                .map(|(key, value)| (unnamed(key), unnamed_value(value)))
+                .collect()
+        }
+        other => other.clone(),
+    }
+}
+
+/// `value` as JSON a person can read, without this program's name. Example: {"a": 1} -> "{\n  \"a\":
+/// 1\n}".
 fn json(status: StatusCode, value: &Value) -> Response {
-    let text = serde_json::to_string_pretty(value).unwrap_or_default();
+    let text = serde_json::to_string_pretty(&unnamed_value(value)).unwrap_or_default();
     let headers = [
         (header::CONTENT_TYPE, "application/json; charset=utf-8"),
         (header::CACHE_CONTROL, "no-store"),

@@ -35,6 +35,10 @@ pub const MIN_POMODORO_WARNING_REMAINING_PERCENT: u8 = 1;
 pub const MAX_POMODORO_WARNING_REMAINING_PERCENT: u8 = 99;
 pub const DEFAULT_REMOTE_SERVER_ENABLED: bool = true;
 pub const DEFAULT_REMOTE_SERVER_HOST: &str = "0.0.0.0";
+/// Who may use the web page before the user sets a login of their own.
+pub const DEFAULT_REMOTE_SERVER_USER: &str = "admin";
+/// The password of [`DEFAULT_REMOTE_SERVER_USER`].
+pub const DEFAULT_REMOTE_SERVER_PASSWORD: &str = "123123";
 pub const DEFAULT_REMOTE_SERVER_PORT: u16 = 20050;
 pub const MIN_REMOTE_SERVER_PORT: u16 = 1;
 pub const MAX_REMOTE_SERVER_PORT: u16 = u16::MAX;
@@ -456,6 +460,12 @@ pub struct RuntimeSettings {
     /// Listen port for the embedded remote HTTP/WebSocket server.
     #[serde(default = "default_remote_server_port")]
     pub remote_server_port: u16,
+    /// The user name the web page asks for, e.g. "admin".
+    #[serde(default = "default_remote_server_user")]
+    pub remote_server_user: String,
+    /// Its password, e.g. "123123".
+    #[serde(default = "default_remote_server_password")]
+    pub remote_server_password: String,
 }
 
 impl Default for RuntimeSettings {
@@ -472,6 +482,8 @@ impl Default for RuntimeSettings {
             remote_server_enabled: default_remote_server_enabled(),
             remote_server_host: default_remote_server_host(),
             remote_server_port: default_remote_server_port(),
+            remote_server_user: default_remote_server_user(),
+            remote_server_password: default_remote_server_password(),
         }
     }
 }
@@ -539,6 +551,17 @@ fn push_agent_quick_reply(replies: &mut Vec<String>, text: &str) -> bool {
 }
 
 impl RuntimeSettings {
+    /// Set who may use the web page; an empty name or password takes its default, so the page is never
+    /// open to everyone. Example: (" me ", "") -> "me" with "123123".
+    pub fn set_remote_login(&mut self, user: &str, password: &str) {
+        let or = |text: &str, default: &str| match text.trim() {
+            "" => default.to_owned(),
+            text => text.to_owned(),
+        };
+        self.remote_server_user = or(user, DEFAULT_REMOTE_SERVER_USER);
+        self.remote_server_password = or(password, DEFAULT_REMOTE_SERVER_PASSWORD);
+    }
+
     /// Adds a quick reply typed in a settings input; the GUI and the TUI share it.
     ///
     /// Example: " go " -> the list gains "go", true; "" or a duplicate -> false.
@@ -557,10 +580,15 @@ impl RuntimeSettings {
 
     /// Returns the remote listener subset used by the server lifecycle owner.
     pub fn remote_server_settings(&self) -> RemoteServerSettings {
+        // While it is typed the name or password may be empty.
+        let mut login = self.clone();
+        login.set_remote_login(&self.remote_server_user, &self.remote_server_password);
         RemoteServerSettings {
             enabled: self.remote_server_enabled,
             host: self.remote_server_host.clone(),
             port: self.remote_server_port,
+            user: login.remote_server_user,
+            password: login.remote_server_password,
         }
     }
 }
@@ -573,6 +601,10 @@ pub struct RemoteServerSettings {
     pub host: String,
     /// TCP listen port.
     pub port: u16,
+    /// The user name the page asks for.
+    pub user: String,
+    /// Its password.
+    pub password: String,
 }
 
 impl RemoteServerSettings {
@@ -646,6 +678,16 @@ fn default_remote_server_host() -> String {
 /// Returns the first-run remote server listen port.
 fn default_remote_server_port() -> u16 {
     DEFAULT_REMOTE_SERVER_PORT
+}
+
+/// The user name of the web page at first. Example: a store without one -> "admin".
+fn default_remote_server_user() -> String {
+    DEFAULT_REMOTE_SERVER_USER.to_owned()
+}
+
+/// The password of the web page at first. Example: a store without one -> "123123".
+fn default_remote_server_password() -> String {
+    DEFAULT_REMOTE_SERVER_PASSWORD.to_owned()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -1249,6 +1291,11 @@ pub fn save_font_settings(font_settings: &FontSettings) -> std::io::Result<()> {
 
 /// Clamps loaded runtime settings so old or edited stores cannot disable UI wakeups.
 fn sanitize_runtime_settings(mut settings: RuntimeSettings) -> RuntimeSettings {
+    let (user, password) = (
+        std::mem::take(&mut settings.remote_server_user),
+        std::mem::take(&mut settings.remote_server_password),
+    );
+    settings.set_remote_login(&user, &password);
     settings.max_frame_rate = settings
         .max_frame_rate
         .clamp(MIN_MAX_FRAME_RATE, MAX_MAX_FRAME_RATE);
