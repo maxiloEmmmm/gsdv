@@ -68,6 +68,9 @@ pub struct ButtonTokens {
     pub default_bg_disabled: Option<Color32>,
     /// Disabled fill for any dashed button. Example: 40% black.
     pub dashed_bg_disabled: Option<Color32>,
+    /// Whether to space a label of exactly two Chinese characters, true by default. Example: false
+    /// -> "部署" stays "部署".
+    pub auto_insert_space: Option<bool>,
 }
 
 impl ButtonTokens {
@@ -82,6 +85,7 @@ impl ButtonTokens {
             primary_text: self.primary_text.or(parent.primary_text),
             default_bg_disabled: self.default_bg_disabled.or(parent.default_bg_disabled),
             dashed_bg_disabled: self.dashed_bg_disabled.or(parent.dashed_bg_disabled),
+            auto_insert_space: self.auto_insert_space.or(parent.auto_insert_space),
         }
     }
 }

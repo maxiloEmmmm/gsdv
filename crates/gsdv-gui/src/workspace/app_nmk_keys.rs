@@ -1,6 +1,6 @@
-//! The keyboard's way through the left part of the desktop NMK view, as in the TUI. Up and Down go
-//! from the NS through the rows of the shown tab and of the lower list; Left and Right choose the
-//! NS, fold in a tree, and go between the tab column and the rows; PageUp / PageDown move by a
+//! The keyboard's way through the left part of the desktop NMK view. Up and Down go from the NS over
+//! the tab bar through the rows of the shown tab and of the lower list; Left and Right choose the NS
+//! or the tab, which lie side by side, and fold in a tree; PageUp / PageDown move by a
 //! list's height, Home / End to its ends; Enter opens; Tab gives the keyboard to the open terminal.
 //! The left part has the keyboard only while no terminal and no text field has it.
 use super::app_nmk::NmkGui;
@@ -9,7 +9,7 @@ use super::*;
 use egui::{EventFilter, Key, Modifiers};
 use gsdv_core::nmk_view::{NmkView, NsView};
 
-/// The tabs from top to bottom.
+/// The tabs from left to right.
 const TABS: [Tab; 3] = [Tab::N, Tab::M, Tab::Documents];
 
 /// One clickable row as last painted, e.g. {hit: Doc("shop#p1"), fold: Some(("shop#p1", true))}.
@@ -53,12 +53,6 @@ impl Keys {
     /// Whether the cursor shows on `hit`, e.g. m1's row under it while the list has the keyboard.
     pub(super) fn on(&self, hit: &Hit) -> bool {
         self.active && self.cursor.as_ref() == Some(hit)
-    }
-
-    /// The first row of the tab, else the first of the lower list.
-    fn first(&self) -> Option<Hit> {
-        let mut rows = self.tab.rows.iter().chain(&self.list.rows);
-        rows.next().map(|row| row.hit.clone())
     }
 }
 
@@ -149,8 +143,8 @@ impl NmkGui {
         open
     }
 
-    /// Up / Down: one row on; in the tab column the next tab, which shows at once, and past its ends
-    /// the NS or the lower list. Example: Down on NS Main -> the first row of its tab.
+    /// Up / Down: one row on, the NS and the tab bar above the rows. Example: Down on NS Main -> the
+    /// tab that shows; again -> its first row.
     fn step(&mut self, down: bool) {
         let to = |at: usize, count: usize| {
             if down {
@@ -159,22 +153,8 @@ impl NmkGui {
                 at.saturating_sub(1)
             }
         };
-        if let Some(Hit::Tab(tab)) = self.keys.cursor {
-            let at = TABS.iter().position(|shown| *shown == tab).unwrap_or(0);
-            let next = TABS[to(at, TABS.len())];
-            self.keys.cursor = if next != tab {
-                self.tab = next;
-                Some(Hit::Tab(next))
-            } else if down {
-                let below = self.keys.list.rows.first().map(|row| row.hit.clone());
-                below.or(Some(Hit::Tab(tab)))
-            } else {
-                Some(Hit::Ns(self.ns.clone()))
-            };
-            return;
-        }
         let rows = self.keys.tab.rows.iter().chain(&self.keys.list.rows);
-        let mut order = vec![Hit::Ns(self.ns.clone())];
+        let mut order = vec![Hit::Ns(self.ns.clone()), Hit::Tab(self.tab)];
         order.extend(rows.map(|row| row.hit.clone()));
         let cursor = self.keys.cursor.as_ref();
         let at = cursor.and_then(|cursor| order.iter().position(|hit| hit == cursor));
@@ -182,8 +162,9 @@ impl NmkGui {
         self.keys.cursor = Some(order.swap_remove(next));
     }
 
-    /// Left / Right on the cursor's part; the result is the row to fold or unfold. Example: Right on NS Main -> the tabs of the next NS show;
-    /// Left on a row with nothing left to fold -> the tab column; Right there -> the first row.
+    /// Left / Right on the cursor's part; the result is the row to fold or unfold. Example: Right on
+    /// NS Main -> the tabs of the next NS show; on tab N -> tab M shows; Left on a row with nothing
+    /// left to fold -> the tab bar.
     fn sideways(&mut self, right: bool, all: &[NsView]) -> Option<Hit> {
         match self.keys.cursor.clone() {
             Some(Hit::Ns(_)) => {
@@ -191,9 +172,10 @@ impl NmkGui {
                 self.choose_ns(if right { at + 1 } else { at.saturating_sub(1) }, all);
             }
             Some(Hit::Tab(tab)) => {
-                if right {
-                    self.keys.cursor = self.keys.first().or(Some(Hit::Tab(tab)));
-                }
+                let at = TABS.iter().position(|shown| *shown == tab).unwrap_or(0);
+                let to = if right { at + 1 } else { at.saturating_sub(1) };
+                self.tab = TABS[to.min(TABS.len() - 1)];
+                self.keys.cursor = Some(Hit::Tab(self.tab));
             }
             Some(cursor) => {
                 let row = self.keys.tab.rows.iter().find(|row| row.hit == cursor);

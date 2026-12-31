@@ -179,8 +179,9 @@ pub struct Button<'a> {
     loading_delay: Duration,
     /// Custom progress icon and whether it spins.
     loading_icon: Option<(OfficialIcon, bool)>,
-    /// Whether to space a plain label consisting of exactly two Chinese characters.
-    auto_insert_space: bool,
+    /// Whether to space a plain label consisting of exactly two Chinese characters; None takes the
+    /// provider's choice.
+    auto_insert_space: Option<bool>,
     /// Outline geometry.
     shape: ButtonShape,
     /// Whether to occupy all available parent width.
@@ -310,7 +311,7 @@ impl<'a> Button<'a> {
             loading: false,
             loading_delay: Duration::ZERO,
             loading_icon: None,
-            auto_insert_space: true,
+            auto_insert_space: None,
             shape: ButtonShape::Default,
             block: false,
             ghost: false,
@@ -393,7 +394,7 @@ impl<'a> Button<'a> {
 
     /// Set the automatic space in a two-character Chinese label. Example: `.auto_insert_space(false)`.
     pub fn auto_insert_space(mut self, auto_insert_space: bool) -> Self {
-        self.auto_insert_space = auto_insert_space;
+        self.auto_insert_space = Some(auto_insert_space);
         self
     }
 
@@ -447,9 +448,10 @@ impl<'a> Button<'a> {
         button
     }
 
-    /// Apply the official spacing rule to display text. Example: `"部署" -> "部 署"`.
-    fn visible_label(&self) -> Cow<'_, str> {
-        if self.auto_insert_space
+    /// Apply the official spacing rule to display text; `spaced` is the provider's choice. Example:
+    /// `"部署" -> "部 署"`.
+    fn visible_label(&self, spaced: Option<bool>) -> Cow<'_, str> {
+        if self.auto_insert_space.or(spaced).unwrap_or(true)
             && self.icon.is_none()
             && !matches!(self.variant, ButtonVariant::Link | ButtonVariant::Text)
         {
@@ -765,7 +767,7 @@ impl Widget for Button<'_> {
         };
         let indicator_width = icon_size + gap;
         let line_height = ThemeMetrics::line_height(font.size).round();
-        let label = layout_label(ui, &self.visible_label(), font);
+        let label = layout_label(ui, &self.visible_label(tokens.auto_insert_space), font);
         let height = self
             .style
             .padding_y

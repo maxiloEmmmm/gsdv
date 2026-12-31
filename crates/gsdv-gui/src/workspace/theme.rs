@@ -472,7 +472,14 @@ pub fn set_mode(ctx: &egui::Context, mode: ThemeMode) {
     egui_antd::ConfigProvider::new(tokens).install(
         ctx,
         METRICS,
-        egui_antd::ComponentTokens::default(),
+        egui_antd::ComponentTokens {
+            // "大纲", not "大 纲": beside labels of other lengths the space reads as a gap.
+            button: Some(egui_antd::ButtonTokens {
+                auto_insert_space: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
     );
 }
 
