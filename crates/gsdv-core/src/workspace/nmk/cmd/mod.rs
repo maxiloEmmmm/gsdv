@@ -12,6 +12,7 @@ mod joint;
 mod k;
 mod later;
 mod listing;
+mod look;
 mod m;
 mod main;
 mod n;
@@ -19,6 +20,7 @@ mod plain;
 
 pub(super) use common::ReadDone;
 pub(super) use later::Later;
+pub use look::Look;
 
 use super::*;
 use crate::nmk_cli::Command;

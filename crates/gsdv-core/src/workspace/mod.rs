@@ -14,5 +14,6 @@ pub mod quick_entries;
 pub mod remote;
 pub mod remote_board;
 pub mod remote_nmk;
+mod remote_nmk_get;
 pub mod terminal_host;
 pub mod terminal_sessions;

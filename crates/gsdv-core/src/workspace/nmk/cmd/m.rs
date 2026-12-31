@@ -6,7 +6,7 @@ use crate::nmk_block::{BlockedAction, WaitTarget};
 use crate::nmk_cli::Command;
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_ledger::{
-    Asker, Change, EnvironmentPause, Ledger, Mail, MailKind, QKind, QuestionDraft,
+    Asker, Change, EnvironmentPause, Ledger, MInbox, Mail, MailKind, QKind, QuestionDraft,
 };
 use crate::workspace::nmk::WorkspaceRuntime;
 use crate::workspace::nmk::case_ids::Numbered;
@@ -180,6 +180,17 @@ fn inbox(rt: &mut WorkspaceRuntime, caller: &Caller) -> Handled {
     let read = ledger.read_inbox_m(&caller.agent);
     rt.nmk_archive_mail(caller.index, &caller.agent);
     let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
+    inbox_out(ledger, caller, &read)
+}
+
+/// `inbox` for a look from outside (the web): the same, nothing marked read. Example: m1 with 1 unread
+/// -> that mail; m1's own `inbox` still has it.
+pub(super) fn inbox_look(ledger: &Ledger, caller: &Caller) -> Handled {
+    inbox_out(ledger, caller, &ledger.inbox_m(&caller.agent))
+}
+
+/// The reply of `inbox` with the mail `read`. Example: one mail, nothing for a K -> its line.
+fn inbox_out(ledger: &Ledger, caller: &Caller, read: &MInbox) -> Handled {
     let mut text = Vec::new();
     for mail in &read.mail {
         text.push(mail_line(mail));
@@ -399,7 +410,7 @@ fn declare_numbered(
 
 /// `declarations`: each K of this M and its changes with their worktrees.
 /// Example: "k13：c30（已合入）、c34（<path>）、c40（还没有 worktree）".
-fn declarations(rt: &mut WorkspaceRuntime, caller: &Caller) -> Handled {
+pub(super) fn declarations(rt: &WorkspaceRuntime, caller: &Caller) -> Handled {
     let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
     let mut lines = Vec::new();
     let mut rows = serde_json::Map::new();

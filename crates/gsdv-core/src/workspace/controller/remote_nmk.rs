@@ -3,8 +3,9 @@
 //! `WorkspaceRuntime::nmk_web_action` (answered with the runtime's result), an agent's input
 //! through `RuntimeEvent::Input`.
 use super::*;
+use crate::nmk_cli::Command;
 use crate::nmk_view::NmkAction;
-use crate::workspace::nmk::NmkInput;
+use crate::workspace::nmk::{Look, NmkInput};
 use crate::workspace::remote_nmk::{
     NMK_AGENT_NOT_RUNNING, NmkAgentInput, NmkAgentTarget, NmkApiPayload, NmkApiRequest,
     NmkSnapshot, NmkWebAction, PanelState, nmk_panel_shows, nmk_panels, remote_nmk_not_found,
@@ -32,6 +33,14 @@ fn refused(message: String) -> RemoteApiError {
     }
 }
 
+/// The reason in a command's refusal in JSON. Example: "{\"error\":\"no change c99\"}" -> "no change
+/// c99".
+fn reason(text: &str) -> String {
+    let value: Option<serde_json::Value> = serde_json::from_str(text).ok();
+    let error = value.as_ref().and_then(|value| value["error"].as_str());
+    error.unwrap_or(text).to_owned()
+}
+
 impl WorkspaceController {
     /// Answer one NMK page request in the drain; a click that waits for a check is answered when
     /// that is back.
@@ -48,6 +57,9 @@ impl WorkspaceController {
             NmkApiRequest::SessionSubscribe(target) => self.remote_nmk_session(&target),
             NmkApiRequest::Panels(target, since) => self.remote_nmk_panels(&target, since),
             NmkApiRequest::PanelImage(target, path) => self.remote_nmk_panel_image(&target, path),
+            NmkApiRequest::Look(workspace, look) => {
+                return self.remote_nmk_look(workspace.as_deref(), look, reply);
+            }
         };
         answer(reply, result);
     }
@@ -59,6 +71,53 @@ impl WorkspaceController {
             slot.data.nmk_ledger.started()
                 && data::workspace_store_key(&slot.data.path) == workspace_id
         })
+    }
+
+    /// A read-only command over HTTP, answered as soon as what it reads is there; a refusal is 404 for
+    /// one that names a change or a question, else 400, with the command's own JSON.
+    /// Example: (None, `changes`) -> the open changes of the shown workspace.
+    fn remote_nmk_look(&mut self, workspace: Option<&str>, look: Look, reply: Reply) {
+        let named = |at: usize, name: &str| {
+            let path = &self.workspace.slots[at].data.path;
+            path.file_name().is_some_and(|folder| folder == name)
+                || path.as_os_str() == name
+                || data::workspace_store_key(path) == name
+        };
+        let mut started = (0..self.workspace.slots.len())
+            .filter(|at| self.workspace.slots[*at].data.nmk_ledger.started());
+        let index = match workspace {
+            Some(name) => started.find(|at| named(*at, name)),
+            None => {
+                let shown = self.active_workspace();
+                started.clone().find(|at| *at == shown).or(started.next())
+            }
+        };
+        let Some(index) = index else {
+            return answer(reply, Err(remote_nmk_not_found()));
+        };
+        let one = matches!(
+            look.command,
+            Command::Change { .. } | Command::Question { .. }
+        );
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.workspace.nmk_look(index, look, tx);
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let result = match rx.await {
+                Ok(Ok(value)) => Ok(RemoteApiPayload::Nmk(NmkApiPayload::Look(value))),
+                Ok(Err(text)) => {
+                    let error = remote_bad_request("nmk_read_refused", reason(&text));
+                    Err(match one {
+                        true => RemoteApiError {
+                            status: axum::http::StatusCode::NOT_FOUND,
+                            ..error
+                        },
+                        false => error,
+                    })
+                }
+                Err(_) => Err(remote_nmk_not_found()),
+            };
+            answer(reply, result);
+        });
     }
 
     /// The workspace slot and path of an NMK agent of its ledger (a main dialogue, N or M).

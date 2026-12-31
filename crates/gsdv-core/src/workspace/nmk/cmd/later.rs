@@ -24,6 +24,8 @@ pub(in crate::workspace::nmk) struct Later {
     verb: &'static str,
     /// The changes the command names, for the journal (so `log C` finds it), e.g. ["c34"].
     changes: Vec<String>,
+    /// A look from the web: no journal row, no unread line.
+    look: bool,
     /// Where the reply goes.
     reply: tokio::sync::oneshot::Sender<Reply>,
 }
@@ -46,7 +48,22 @@ impl Later {
             json,
             verb,
             changes,
+            look: false,
             reply,
+        }
+    }
+
+    /// The reply of a look from the web, in JSON, as `caller` would see it. Example: (/w, c-main,
+    /// "changes", sender).
+    pub(super) fn look(
+        path: PathBuf,
+        caller: Caller,
+        verb: &'static str,
+        reply: tokio::sync::oneshot::Sender<Reply>,
+    ) -> Self {
+        Self {
+            look: true,
+            ..Self::new(path, caller, true, verb, Vec::new(), reply)
         }
     }
 
@@ -65,6 +82,7 @@ impl Later {
             json,
             verb,
             changes: Vec::new(),
+            look: false,
             reply,
         }
     }
@@ -91,6 +109,10 @@ impl WorkspaceRuntime {
     /// Answer a command now: journal row (with the changes it names and a refusal's reason),
     /// then the reply exit. Example: m1 `inbox` -> its mail and the unread line.
     pub(super) fn nmk_answer(&mut self, later: Later, handled: Handled) {
+        if later.look {
+            let _ = later.reply.send(super::plain_reply(handled, true));
+            return;
+        }
         let mut row = json!({"agent": later.by(), "op": later.verb, "ok": handled.is_ok()});
         if !later.changes.is_empty() {
             row["changes"] = json!(later.changes);

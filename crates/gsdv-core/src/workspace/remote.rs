@@ -407,6 +407,7 @@ fn remote_router(state: RemoteApiState) -> Router {
             get(remote_agent_session_ws_handler),
         )
         .merge(super::remote_nmk::nmk_routes())
+        .merge(super::remote_nmk_get::routes())
         .fallback(remote_web_handler)
         .with_state(state)
 }

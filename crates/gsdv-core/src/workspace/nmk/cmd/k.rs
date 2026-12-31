@@ -5,7 +5,7 @@
 use super::{Caller, Handled, Later, Out, m, not_yours, refuse};
 use crate::nmk_block::{BlockedAction, Blocks};
 use crate::nmk_cli::Command;
-use crate::nmk_ledger::{Asker, QKind, QuestionDraft};
+use crate::nmk_ledger::{Asker, Ledger, Mail, QKind, QuestionDraft};
 use crate::workspace::nmk::WorkspaceRuntime;
 use crate::workspace::nmk::hold::HoldWait;
 use crate::workspace::nmk::worktree::TreeAsk;
@@ -165,6 +165,17 @@ fn inbox(rt: &mut WorkspaceRuntime, caller: &Caller, k: &str) -> Handled {
     let mail = ledger.read_inbox_k(&caller.agent, k);
     rt.nmk_archive_mail(caller.index, &caller.agent);
     let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
+    inbox_out(ledger, caller, k, &mail)
+}
+
+/// `inbox` for a look from outside (the web): the same, nothing marked read. Example: k13 with 2 on
+/// c34 -> both; k13's own `inbox` still has them.
+pub(super) fn inbox_look(ledger: &Ledger, caller: &Caller, k: &str) -> Handled {
+    inbox_out(ledger, caller, k, &ledger.inbox_k(&caller.agent, k))
+}
+
+/// The reply of a K's `inbox` with `mail`. Example: no mail, c34 open -> "没有新信。\n你的变更：c34（…）".
+fn inbox_out(ledger: &Ledger, caller: &Caller, k: &str, mail: &[Mail]) -> Handled {
     let mut text: Vec<String> = mail.iter().map(m::mail_line).collect();
     if text.is_empty() {
         text.push("没有新信。".to_owned());

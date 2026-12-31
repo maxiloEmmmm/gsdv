@@ -1,0 +1,120 @@
+#!/bin/sh
+# `GET /nmk/<command>`: every read-only `gsdv nmk` command as JSON over HTTP, through the real TUI,
+# socket and remote server with the fake provider v2:
+#   1. each address gives what the command itself prints with `--json`; `/nmk` lists them, and every
+#      listed address answers;
+#   2. `inbox` shows the mail and leaves it unread: the M still gets it, then the page has none;
+#   3. looking is no command: no journal row, and more looks a minute than an agent may read;
+#   4. what changes something has no address (404), nor by POST; an unknown change is 404, a wrong
+#      parameter 400, each with the reason.
+# Example: tests/e2e/third_party/nmk_get.sh [path/to/gsdv]
+set -eu
+cd "$(dirname "$0")/../../.."
+exec ruby - "$@" <<'RUBY'
+require 'net/http'
+require 'socket'
+require File.expand_path('tests/e2e/fixtures/nmk_v2_docs.rb')
+
+NODE = 'workspace#p001/t001'
+LEDGER = {ns: {shop: {label: 'Shop'}},
+          agents: {'c-shop' => {ns: 'shop', role: 'main', label: 'Shop'}, 'm1' => {ns: 'main', role: 'm', label: 'alpha'},
+                   'n1' => {ns: 'main', role: 'n', label: 'ui'}},
+          doc_owner: {'workspace#p001' => 'm1'}, branches: {repos: {'' => 'main'}}, serials: {m: 1, n: 1}}
+STEP = ->(title) { "## [ ]aaaaa1 #{title}\n\n说明。\n\n### 需要验证如下\n#### 导出 case\n可用。\n" }
+
+NmkV2Tui.run('nmk-get', LEDGER) do |t|
+  file = 'gsdv-spec/ps/p001.shop/t001.task-export.md'
+  t.add_files(file => "# export\n\n导出。\n\n#{STEP.('导出')}")
+  port = TCPServer.open('127.0.0.1', 0) { |server| server.addr[1] }
+  store = File.join(t.run_dir, 'store.json')
+  saved = JSON.parse(File.read(store))
+  saved['runtime_settings'] = {remote_server_enabled: true, remote_server_host: '127.0.0.1', remote_server_port: port}
+  File.write(store, JSON.generate(saved))
+  # GET a path: [status, parsed body]. Example: ask.('/nmk/status') -> [200, {…}].
+  ask = lambda do |path|
+    response = Net::HTTP.get_response(URI("http://127.0.0.1:#{port}#{path}"))
+    t.check(response['content-type'] == 'application/json; charset=utf-8', "#{path} is JSON", response.to_hash)
+    [response.code.to_i, JSON.parse(response.body)]
+  end
+  # What agent `id` gets from the command with --json, without its own unread count.
+  own = ->(id, *argv) { JSON.parse(t.run(id, {'argv' => ['--json', *argv]})['out']).tap { |out| out.delete('unread') } }
+
+  t.start
+  t.baseline
+  t.open('m1')
+  t.open('c-main')
+  t.check(t.run('m1', ['start', "#{NODE}/aaaaa1"])['status'].zero?, 'c1 opened')
+  t.check(t.run('m1', ['declare', 'k1', 'c1'])['status'].zero?, 'k1 on c1')
+  asked = t.run('m1', ['--as', 'k1', 'ask', '要 CSV 吗？', '--change', 'c1'])
+  t.check(asked['status'].zero?, 'd1 asked', asked)
+  t.saved('d1') { |l| l.dig('questions', 'd1') }
+
+  # 1. The same as the command. (Ages tick, so a second look may be needed.)
+  same = lambda do |path, id, *argv|
+    3.times do
+      code, body = ask.(path)
+      return if code == 200 && body == own.(id, *argv)
+    end
+    t.check(false, "#{path} differs from #{argv.join(' ')}", [ask.(path), own.(id, *argv)])
+  end
+  same.('/nmk/status?all=1', 'c-main', 'status', '--all')
+  same.('/nmk/todo', 'c-main', 'todo')
+  same.('/nmk/changes?m=m1&state=all', 'c-main', 'changes', '--m', 'm1', '--state', 'all')
+  same.('/nmk/change/c1', 'c-main', 'change', 'c1')
+  same.('/nmk/docs/workspace%23p001/t001?all=1', 'c-main', 'docs', NODE, '--all')
+  same.('/nmk/questions', 'c-main', 'questions')
+  same.('/nmk/question/d1', 'c-main', 'question', 'd1')
+  same.('/nmk/overview', 'c-main', 'overview')
+  same.('/nmk/declarations?agent=m1', 'm1', 'declarations')
+  same.('/nmk/rules?agent=m1', 'm1', 'rules')
+  same.('/nmk/whoami?agent=m1&ws=workspace', 'm1', 'whoami')
+  same.('/nmk/history?agent=m1', 'm1', 'history')
+  code, log = ask.('/nmk/log/c1?n=5')
+  t.check(code == 200 && log.to_json.include?('"c1"'), 'the journal of c1', log)
+  t.check(ask.('/nmk/changes?ns=shop').last.to_json !~ /"c1"/, 'NS Shop has no change', ask.('/nmk/changes?ns=shop'))
+  _, index = ask.('/nmk')
+  t.check(index['pages'].size == 14, 'the list', index)
+  index['pages'].each do |page|
+    code, = ask.(page['url'].sub("http://127.0.0.1:#{port}", ''))
+    t.check(code == 200, "#{page['url']} answers", ask.(page['url'].sub("http://127.0.0.1:#{port}", '')))
+  end
+  puts "ok the same as the command: #{index['pages'].map { |page| page['url'][%r{/nmk/(\w+)}, 1] }.join(', ')}"
+
+  # 2. Mail: looked at, not read.
+  own.('m1', 'inbox')
+  t.add_files(file => "# export\n\n导出。\n\n#{STEP.('导出').sub('说明。', '说明，改过。')}")
+  t.keys('-l', "\e[I")
+  t.saved('mail for m1', 50) { |l| l.fetch('mail', []).any? { |mail| mail['m'] == 'm1' && !mail['read_m'] } }
+  unread = -> { t.ledger.fetch('mail', []).count { |mail| mail['m'] == 'm1' && !mail['read_m'] } }
+  before = unread.call
+  looks = Array.new(2) { ask.('/nmk/inbox?agent=m1').last }
+  k = ask.('/nmk/inbox?agent=m1&as=k1').last
+  sleep 1
+  t.check(looks[0]['mail'].size + looks[0]['wake'].size >= 1 && looks.uniq.size == 1 && unread.call == before, 'looked at twice, still unread', [looks, t.ledger['mail']])
+  t.check(k.key?('changes'), 'the mail of k1', k)
+  got = own.('m1', 'inbox')
+  t.check(got == looks[0], 'm1 gets the same', [got, looks[0]])
+  t.check(ask.('/nmk/inbox?agent=m1').last['mail'].empty?, 'read by m1: none left')
+  t.check(ask.('/nmk/inbox').first == 400, 'a main dialogue has no mail', ask.('/nmk/inbox'))
+  puts 'ok inbox: shown, still unread for the M'
+
+  # 3. No command.
+  rows = t.events('cmd').size
+  30.times { t.check(ask.('/nmk/status').first == 200, 'no read limit') }
+  sleep 1
+  t.check(t.events('cmd').size == rows, 'no journal row', t.events('cmd').last(3))
+  puts 'ok a look is no command: 30 in a row, none in the journal'
+
+  # 4. Nothing to change here.
+  %w[cancel/c1 activate/workspace answer/d1 start/x worktree spec].each do |path|
+    code, body = ask.("/nmk/#{path}")
+    t.check(code == 404 && body.dig('error', 'message').include?('gsdv nmk'), "#{path} has no address", [code, body])
+  end
+  posted = Net::HTTP.post(URI("http://127.0.0.1:#{port}/nmk/change/c1"), '')
+  t.check(posted.code == '405', 'nor by POST', posted.code)
+  t.check(ask.('/nmk/change/c99').first == 404 && ask.('/nmk/changes?state=x').first == 400 && ask.('/nmk/changes?ws=gone').first == 404,
+          'wrong ones say so', [ask.('/nmk/change/c99'), ask.('/nmk/changes?state=x'), ask.('/nmk/changes?ws=gone')])
+  t.check(t.ledger.dig('changes', 'c1', 'cancelled').nil? && t.ledger.dig('questions', 'd1', 'state', 'state') == 'pending', 'nothing changed', t.ledger['changes'])
+  puts "ok only reads: #{ask.('/nmk/change/c99').last.dig('error', 'message')}"
+end
+RUBY

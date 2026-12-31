@@ -132,6 +132,17 @@ pub(super) fn handle(
     if counted {
         limit(rt, caller)?;
     }
+    run(rt, caller, command, later)
+}
+
+/// Run a read-only command that nobody counts: [`handle`] after its limit, and a look from the web.
+/// Example: `change c30` -> c30 in full.
+pub(super) fn run(
+    rt: &WorkspaceRuntime,
+    caller: &Caller,
+    command: Command,
+    later: &mut Option<Later>,
+) -> Handled {
     match command {
         Command::Rules => Ok(rules(caller)),
         Command::Whoami => whoami(rt, caller),

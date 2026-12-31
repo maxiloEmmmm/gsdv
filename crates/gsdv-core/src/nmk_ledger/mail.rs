@@ -229,6 +229,16 @@ impl Ledger {
     /// change) and c34 (k13) got 2 returns -> {mail: [s1], wake: [k13 c34 2 [Returned]]}, then
     /// unread_m = 0.
     pub fn read_inbox_m(&mut self, m: &str) -> MInbox {
+        let inbox = self.inbox_m(m);
+        for mail in self.mail.iter_mut().filter(|mail| mail.m == m) {
+            mail.read_m = true;
+        }
+        inbox
+    }
+
+    /// What [`Self::read_inbox_m`] gives, nothing marked read: a look from outside. Example: 1 unread ->
+    /// that mail, and unread_m is still 1.
+    pub fn inbox_m(&self, m: &str) -> MInbox {
         let mut inbox = MInbox::default();
         let mut wake: Vec<(String, String)> = Vec::new();
         for mail in self.mail.iter().filter(|mail| mail.m == m && !mail.read_m) {
@@ -264,9 +274,6 @@ impl Ledger {
                 }
             })
             .collect();
-        for mail in self.mail.iter_mut().filter(|mail| mail.m == m) {
-            mail.read_m = true;
-        }
         inbox
     }
 
@@ -274,22 +281,26 @@ impl Ledger {
     /// first; it is then read for the K and needs no waking by the M. Example: ("m1", "k13")
     /// with 2 on c34 -> those 2, then unread_k = 0.
     pub fn read_inbox_k(&mut self, m: &str, k: &str) -> Vec<Mail> {
-        let changes: std::collections::BTreeSet<String> = self
-            .k_changes(m, k)
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        let mut read = Vec::new();
-        for mail in self.mail.iter_mut() {
-            let on_k = mail.m == m
-                && !mail.read_k
-                && mail.change.as_ref().is_some_and(|c| changes.contains(c));
-            if on_k {
-                mail.read_k = true;
-                mail.read_m = true;
-                read.push(mail.clone());
-            }
+        let mut read = self.inbox_k(m, k);
+        let seqs: std::collections::BTreeSet<u64> = read.iter().map(|mail| mail.seq).collect();
+        for mail in self.mail.iter_mut().filter(|mail| seqs.contains(&mail.seq)) {
+            mail.read_k = true;
+            mail.read_m = true;
+        }
+        for mail in &mut read {
+            mail.read_k = true;
+            mail.read_m = true;
         }
         read
+    }
+
+    /// What [`Self::read_inbox_k`] gives, nothing marked read. Example: ("m1", "k13") with 2 on c34 ->
+    /// those 2, and unread_k is still 2.
+    pub fn inbox_k(&self, m: &str, k: &str) -> Vec<Mail> {
+        let changes = self.k_changes(m, k);
+        let mail = self.mail.iter().filter(|mail| mail.m == m && !mail.read_k);
+        mail.filter(|mail| mail.change.as_deref().is_some_and(|c| changes.contains(c)))
+            .cloned()
+            .collect()
     }
 }

@@ -6,6 +6,7 @@
 //! (`controller/remote_nmk.rs` answers from memory or applies an [`NmkAction`]); the page data is
 //! the shared view model ([`crate::nmk_view`]), shaped into JSON here off the drain.
 use super::local_image::MAX_IMAGE_BYTES;
+use super::nmk::Look;
 use super::remote::{
     RemoteApiError, RemoteApiPayload, RemoteApiRequest, RemoteApiResult, RemoteApiState,
     RemoteImageStage, decode_remote_image, deliver_remote_image, dispatch_remote_api_request,
@@ -123,6 +124,9 @@ pub enum NmkApiRequest {
     Panels(NmkAgentTarget, Option<PanelState>),
     /// Whether an open panel of the agent shows the image file at this path.
     PanelImage(NmkAgentTarget, PathBuf),
+    /// A read-only command (`GET /nmk/…`) in a workspace named by id, folder or path; None is the one
+    /// the desktop shows.
+    Look(Option<String>, Look),
 }
 
 /// NMK page data the drain returns.
@@ -138,6 +142,8 @@ pub enum NmkApiPayload {
     Panels(Option<(PanelState, PathBuf, NmkPanels)>),
     /// The image file is shown in a panel of the agent, so the page may have it.
     PanelImage(PathBuf),
+    /// What a read-only command replied.
+    Look(serde_json::Value),
 }
 
 /// What decides whether an agent page is current: the panel revision and the agent's activity,
@@ -552,7 +558,7 @@ pub(super) fn nmk_payload_response(payload: NmkApiPayload) -> axum::response::Re
         NmkApiPayload::Done(agent) => {
             Json(serde_json::json!({"ok": true, "agent": agent})).into_response()
         }
-        NmkApiPayload::Panels(_) | NmkApiPayload::PanelImage(_) => {
+        NmkApiPayload::Panels(_) | NmkApiPayload::PanelImage(_) | NmkApiPayload::Look(_) => {
             remote_error_response(remote_internal_error("not an answer of this route"))
         }
     }
