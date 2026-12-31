@@ -1,20 +1,23 @@
-//! The NS on top of the left part of the desktop NMK view, as tabs of two lines: the main
-//! dialogue's state and the name, under it the counts and alarm marks. Up to two rows of tabs;
+//! The NS on top of the left part of the desktop NMK view, as tabs: the main dialogue's state, the name,
+//! what waits for the user in amber, the open changes in blue, alarm marks. Up to two rows of tabs;
 //! beyond that the chosen NS's row and one other, scrolled with the wheel or the counts of hidden
 //! NS at the right end ([`NsLines`]).
 use super::app_nmk::NmkGui;
 use super::app_nmk_overview::{line, put};
+use super::app_nmk_rows::{faint, hint, outlined};
 use super::app_nmk_side::{Hit, hides_bar, live_color, live_icon};
 use super::*;
-use egui::{Align2, CornerRadius, FontId, Sense, pos2, vec2};
+use egui::{Align2, FontId, Sense, pos2, vec2};
 use egui_antd::{IconColors, IconStyle, OfficialIcon};
 use gsdv_core::nmk_view::{NmkView, NsLines, NsView};
 
 /// Height of a tab in points.
-const HEIGHT: f32 = 46.0;
+const HEIGHT: f32 = 34.0;
+/// Space between two tabs, and between two rows of them.
+const GAP: f32 = 4.0;
 /// Space left and right inside a tab.
 const PAD: f32 = 10.0;
-/// Width of the state icon with its gap; the counts start under the name.
+/// Width of the state icon with its gap.
 const ICON: f32 = 20.0;
 /// Width kept at the right end for the counts of hidden NS.
 const MORE: f32 = 44.0;
@@ -25,19 +28,48 @@ const COUNTS: f32 = 12.0;
 /// Points of the wheel that scroll one row of tabs.
 const WHEEL: f32 = 40.0;
 
-/// Paint the tabs and report a click into `hit`. Example: Main (chosen) and search -> "✓ Main"
-/// over "?2 Δ1", highlighted and underlined, then "Ⅱ search" over "?0 Δ0".
-pub(super) fn ns_tabs(ui: &mut Ui, model: &NmkView, state: &mut NmkGui, hit: &mut Option<Hit>) {
+/// The texts of a tab: the name, then each count with its icon and color.
+#[derive(Clone)]
+struct Texts {
+    /// The NS's name, cut to the width there is.
+    name: Arc<egui::Galley>,
+    /// Questions that wait for the user, open changes, alarm marks; what is none is left out.
+    counts: Vec<(Option<&'static str>, Arc<egui::Galley>, Color32)>,
+}
+
+impl Texts {
+    /// Width of a count's badge: its icon and its text. Example: a question mark and "2" -> 33.
+    fn badge(icon: Option<&str>, text: &egui::Galley) -> f32 {
+        let icon = if icon.is_some() { 14.0 } else { 0.0 };
+        text.size().x + 12.0 + icon
+    }
+
+    /// Width of the tab.
+    fn width(&self) -> f32 {
+        let counts = self.counts.iter();
+        let counts: f32 = counts
+            .map(|(icon, text, _)| Self::badge(*icon, text) + 5.0)
+            .sum();
+        2.0 * PAD + ICON + self.name.size().x + counts
+    }
+}
+
+/// Paint the tabs and report a click into `hit`. Example: Main (chosen) and search -> "✓ Main" [?2]
+/// [Δ1], highlighted, then "Ⅱ search".
+pub(super) fn ns_tabs(
+    ui: &mut Ui,
+    model: &NmkView,
+    state: &mut NmkGui,
+    language: AppLanguage,
+    hit: &mut Option<Hit>,
+) {
     let width = ui.available_width() - 8.0;
     let texts: Vec<_> = model
         .ns
         .iter()
-        .map(|ns| tab_text(ui, ns, ns.id == state.ns, width - ICON - 2.0 * PAD))
+        .map(|ns| tab_text(ui, ns, ns.id == state.ns, width - ICON - 2.0 * PAD - 100.0))
         .collect();
-    let widths: Vec<f32> = texts
-        .iter()
-        .map(|(name, counts)| name.size().x.max(counts.size().x) + ICON + 2.0 * PAD)
-        .collect();
+    let widths: Vec<f32> = texts.iter().map(|text| text.width() + GAP).collect();
     let chosen = model
         .ns
         .iter()
@@ -46,19 +78,20 @@ pub(super) fn ns_tabs(ui: &mut Ui, model: &NmkView, state: &mut NmkGui, hit: &mu
     let shown = NsLines::new(&widths, width, MORE, chosen, &mut state.ns_scroll);
     // An open agent of another NS than the chosen one marks its tab.
     let center = model.center_ns();
-    let size = vec2(width, HEIGHT * shown.lines.len() as f32);
+    let row_height = HEIGHT + GAP;
+    let size = vec2(width, row_height * shown.lines.len() as f32 - GAP);
     let (area, over) = ui.allocate_exact_size(size, Sense::hover());
     for (row, line) in shown.lines.iter().enumerate() {
         let mut left = area.left();
         for at in line.clone() {
-            let place = pos2(left, area.top() + HEIGHT * row as f32);
-            let rect = Rect::from_min_size(place, vec2(widths[at], HEIGHT));
+            let place = pos2(left, area.top() + row_height * row as f32);
+            let rect = Rect::from_min_size(place, vec2(widths[at] - GAP, HEIGHT));
             tab(
                 ui,
                 rect,
                 &model.ns[at],
-                texts[at].clone(),
-                at == chosen,
+                &texts[at],
+                (at == chosen, language),
                 hit,
             );
             if at != chosen && center == Some(model.ns[at].id.as_str()) {
@@ -67,7 +100,7 @@ pub(super) fn ns_tabs(ui: &mut Ui, model: &NmkView, state: &mut NmkGui, hit: &mu
             if state.keys.on(&Hit::Ns(model.ns[at].id.clone())) {
                 super::app_nmk_keys::mark(ui, rect);
             }
-            left = rect.right();
+            left = rect.right() + GAP;
         }
     }
     let rows = shown.lines.len() as f32;
@@ -76,7 +109,7 @@ pub(super) fn ns_tabs(ui: &mut Ui, model: &NmkView, state: &mut NmkGui, hit: &mu
         (shown.after, "down", rows - 1.0, 1),
     ] {
         if count > 0 {
-            let place = pos2(area.right() - MORE, area.top() + HEIGHT * top);
+            let place = pos2(area.right() - MORE, area.top() + row_height * top);
             let rect = Rect::from_min_size(place, vec2(MORE, HEIGHT));
             if more(ui, rect, icon, count).clicked() {
                 state.ns_scroll = state.ns_scroll.saturating_add_signed(by);
@@ -91,21 +124,31 @@ pub(super) fn ns_tabs(ui: &mut Ui, model: &NmkView, state: &mut NmkGui, hit: &mu
     }
 }
 
-/// The two texts of a tab, the name cut to `width`: Δ counts open changes (the UI fonts have no
-/// ↻), then the marks. Example: Main stalled -> ("Main", "?2 Δ1 !").
-fn tab_text(ui: &Ui, ns: &NsView, on: bool, width: f32) -> (Arc<egui::Galley>, Arc<egui::Galley>) {
+/// The texts of a tab, the name cut to `width`. Example: Main stalled with 2 questions -> "Main", "2",
+/// "!".
+fn tab_text(ui: &Ui, ns: &NsView, on: bool, width: f32) -> Texts {
     let ink = if on { theme::primary() } else { theme::text() };
-    let mut counts = egui::text::LayoutJob::default();
-    let text = format!("?{} Δ{}", ns.pending.len(), ns.in_flight.len());
-    for (text, ink) in [
-        (text, theme::muted()),
-        (format!(" {}", ns.marks()), theme::warning()),
-    ] {
-        let format = egui::TextFormat::simple(FontId::proportional(COUNTS), ink);
-        counts.append(text.trim_end(), 0.0, format);
+    let name = line(ui, &ns.label, NAME, ink, width);
+    let (asked, open) = (ns.pending.len(), ns.in_flight.len());
+    let number = |count: usize| {
+        if count > 0 {
+            count.to_string()
+        } else {
+            String::new()
+        }
+    };
+    let counts = [
+        (Some("question-circle"), number(asked), theme::warning()),
+        (Some("branches"), number(open), theme::primary()),
+        (None, ns.marks(), theme::danger()),
+    ];
+    let counts = counts.into_iter().filter(|(_, text, _)| !text.is_empty());
+    Texts {
+        name,
+        counts: counts
+            .map(|(icon, text, color)| (icon, line(ui, &text, COUNTS, color, 80.0), color))
+            .collect(),
     }
-    let counts = ui.painter().layout_job(counts);
-    (line(ui, &ns.label, NAME, ink, width), counts)
 }
 
 /// One tab in `rect`: a click opens its NS, a right click is its main dialogue's menu.
@@ -113,8 +156,8 @@ fn tab(
     ui: &mut Ui,
     rect: Rect,
     ns: &NsView,
-    (name, counts): (Arc<egui::Galley>, Arc<egui::Galley>),
-    on: bool,
+    texts: &Texts,
+    (on, language): (bool, AppLanguage),
     hit: &mut Option<Hit>,
 ) {
     let response = ui.interact(rect, ui.scope_id().with(("nmk-ns", &ns.id)), Sense::click());
@@ -125,33 +168,39 @@ fn tab(
     if response.secondary_clicked() {
         *hit = Some(Hit::Menu(ns.main.clone()));
     }
-    if on || response.hovered() || response.has_focus() {
-        let fill = if on {
-            theme::primary_soft()
-        } else {
-            theme::hover()
-        };
-        let corners = CornerRadius {
-            nw: 6,
-            ne: 6,
-            sw: 0,
-            se: 0,
-        };
-        ui.painter().rect_filled(rect, corners, fill);
-    }
+    let (ground, edge) = match on {
+        true => (theme::primary_soft(), theme::primary_border()),
+        false if response.hovered() || response.has_focus() => (theme::hover(), theme::border()),
+        false => (theme::surface(), theme::border()),
+    };
+    let edge = Stroke::new(1.0, edge);
+    ui.painter()
+        .rect(rect, 6.0, ground, edge, egui::StrokeKind::Inside);
     let left = rect.left() + PAD;
-    let (first, second) = (rect.top() + 15.0, rect.top() + 33.0);
-    let icon = Rect::from_center_size(pos2(left + 7.0, first), vec2(14.0, 14.0));
+    let y = rect.center().y;
+    let icon = Rect::from_center_size(pos2(left + 7.0, y), vec2(14.0, 14.0));
     let ink = IconColors::solid(live_color(ns.main_live));
     live_icon(ns.main_live).paint(ui, icon, ink);
-    put(ui.painter(), name, left + ICON, first);
-    put(ui.painter(), counts, left + ICON, second);
-    if on {
-        let under = Rect::from_x_y_ranges(rect.x_range(), rect.bottom() - 2.0..=rect.bottom());
-        ui.painter()
-            .rect_filled(under, CornerRadius::ZERO, theme::primary());
+    let mut at = put(ui.painter(), texts.name.clone(), left + ICON, y);
+    for (icon, text, color) in &texts.counts {
+        at += 5.0;
+        let ground = Rect::from_min_size(pos2(at, y - 9.0), vec2(Texts::badge(*icon, text), 18.0));
+        ui.painter().rect_filled(ground, 9.0, faint(*color));
+        let mut start = at + 6.0;
+        if let Some(icon) = icon {
+            let place = Rect::from_center_size(pos2(start + 5.0, y), vec2(11.0, 11.0));
+            outlined(icon).paint(ui, place, IconColors::solid(*color));
+            start += 14.0;
+        }
+        put(ui.painter(), text.clone(), start, y);
+        at = ground.right();
     }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let told = "{asked} to confirm · {open} under way";
+    let told = i18n::text(language, told)
+        .replace("{asked}", &ns.pending.len().to_string())
+        .replace("{open}", &ns.in_flight.len().to_string());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    hint(response, &told);
 }
 
 /// The count of NS hidden above or below, with an arrow. Example: ("down", 6) -> "⌄ 6".

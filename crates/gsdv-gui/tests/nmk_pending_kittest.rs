@@ -46,8 +46,8 @@ fn nmk_pending_click_opens_the_agent_with_its_items() {
 
     // 1. Click d1 in the global list (the last row painted with that text).
     let d1_row = wait_for(&mut gui, "d1 in the 待确认 list", 60, |h| {
-        find(h, "Pending (2)")?;
-        last_row(h, "d1 m1 导出要不要支持 Excel？")
+        row_with(h, "Pending", "2")?;
+        last_row(h, "d1 m1")
     });
     click(&mut gui, d1_row.center());
     wait_for(&mut gui, "journal: c-main started, both given", 60, |_| {
@@ -67,7 +67,7 @@ fn nmk_pending_click_opens_the_agent_with_its_items() {
     println!("PASS d1: the main dialogue runs, shows and has both");
 
     let d2_row = wait_for(&mut gui, "d2 row", 20, |h| {
-        last_row(h, "d2 in talk m1 列名用中文还是英文？")
+        row_with(h, "列名用中文还是英文？", "in talk")
     });
     click(&mut gui, d2_row.center());
     settle(&mut gui, 60);

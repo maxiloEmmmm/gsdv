@@ -140,6 +140,8 @@ mod app_nmk_ns_tabs;
 mod app_nmk_overview;
 #[path = "app_nmk_pause.rs"]
 mod app_nmk_pause;
+#[path = "app_nmk_rows.rs"]
+mod app_nmk_rows;
 #[path = "app_nmk_settings.rs"]
 mod app_nmk_settings;
 #[path = "app_nmk_side.rs"]

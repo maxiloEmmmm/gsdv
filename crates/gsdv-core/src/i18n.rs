@@ -111,6 +111,14 @@ fn chinese_text(source: &'static str) -> &'static str {
             "移除 NS「{name}」？{agents} 会停下。它的文档、分支和对话都留着；新建同名的 NS 就全回来。"
         }
         "NS ID (a-z, 0-9, -)" => "NS ID（a-z、0-9、-）",
+        "Pending" => "待确认",
+        "Finished" => "已完成",
+        "Running N" => "活跃",
+        "Open its terminal" => "打开它的终端",
+        "Open the terminal of its N" => "打开 N 的终端",
+        "Talk about it with an N of its own" => "开一个 N 谈它",
+        "Nothing changed yet" => "还没有变更",
+        "{asked} to confirm · {open} under way" => "待确认 {asked} · 在途变更 {open}",
         "Pending ({count})" => "待确认（{count}）",
         "Documents" => "文档",
         "Confirm resume" => "确认恢复",
@@ -1060,6 +1068,14 @@ fn japanese_text(source: &'static str) -> &'static str {
             "NS「{name}」を外しますか？{agents} が止まります。ドキュメント・ブランチ・会話は残り、同じ名前の NS を作ると元に戻ります。"
         }
         "NS ID (a-z, 0-9, -)" => "NS ID（a-z、0-9、-）",
+        "Pending" => "確認待ち",
+        "Finished" => "完了",
+        "Running N" => "稼働中",
+        "Open its terminal" => "端末を開く",
+        "Open the terminal of its N" => "N の端末を開く",
+        "Talk about it with an N of its own" => "専用の N で話す",
+        "Nothing changed yet" => "変更はまだありません",
+        "{asked} to confirm · {open} under way" => "確認待ち {asked} · 進行中の変更 {open}",
         "Pending ({count})" => "確認待ち（{count}）",
         "Documents" => "ドキュメント",
         "Confirm resume" => "再開を確認",

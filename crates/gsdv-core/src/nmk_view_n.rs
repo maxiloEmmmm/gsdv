@@ -50,7 +50,7 @@ pub enum Tint {
 
 impl Tint {
     /// The one of a change's state; None once it is closed. Example: Developing -> Dev.
-    fn of(state: &ChangeState) -> Option<Self> {
+    pub fn of(state: &ChangeState) -> Option<Self> {
         Some(match state {
             ChangeState::Inactive => Self::Idle,
             ChangeState::Developing => Self::Dev,
@@ -148,6 +148,9 @@ pub struct NLine {
     pub removed: bool,
     /// Whether the box is ticked, on the box's own line.
     pub check: Option<bool>,
+    /// How many rows the box is about, which its text says too, e.g. 3.
+    #[serde(skip)]
+    pub count: usize,
     /// It is a `docs/` folder.
     pub folder: bool,
     /// The file of a `docs/` folder it stands for (joinable with the workspace path).
@@ -316,6 +319,7 @@ impl NmkView {
                 ),
                 key: IDLE_KEY.to_owned(),
                 check: Some(idle),
+                count: steps,
                 ..NLine::default()
             });
         }
@@ -339,6 +343,7 @@ impl NmkView {
                 ),
                 key: ACTIVE_KEY.to_owned(),
                 check: Some(ticked),
+                count,
                 ..NLine::default()
             });
         }
@@ -385,6 +390,7 @@ impl NmkView {
                 text: i18n::text_with_arg(language, label, "{count}", hidden.to_string()),
                 key: DONE_KEY.to_owned(),
                 check: Some(folds.mark(DONE_KEY, false)),
+                count: hidden,
                 ..NLine::default()
             });
         }

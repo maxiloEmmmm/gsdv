@@ -513,6 +513,37 @@ pub fn row_with(harness: &Harness<'_, Gui>, name: &str, word: &str) -> Option<Re
         .then_some(row)
 }
 
+/// The control whose accessible name contains `needle`, e.g. a filter of the NMK view by what it does:
+/// "Show finished (3)" -> where its chip is.
+pub fn labelled(harness: &Harness<'_, Gui>, needle: &str) -> Option<Rect> {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let nodes = harness.query_all_by_label_contains(needle);
+    nodes
+        .filter(|node| node.accesskit_node().role() != egui::accesskit::Role::Tooltip)
+        .map(|node| node.rect())
+        .next()
+}
+
+/// The button at the right end of an NMK row that opens its agent, on the line of `row`. Example: the
+/// title of task "work" -> its button.
+pub fn opener(harness: &Harness<'_, Gui>, row: Rect) -> Option<Rect> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let names = [
+        "Open the terminal of its N",
+        "Talk about it with an N of its own",
+        "Open its terminal",
+    ];
+    harness
+        .query_all_by_role(Role::Button)
+        .filter(|node| {
+            let label = node.accesskit_node().label();
+            label.is_some_and(|label| names.contains(&label.as_str()))
+        })
+        .map(|node| node.rect())
+        .find(|rect| rect.y_range().contains(row.center().y))
+}
+
 /// Press a key with modifiers (one frame). Example: `chord(&mut h, Modifiers::ALT, Key::E)`.
 pub fn chord(harness: &mut Harness<'static, Gui>, modifiers: Modifiers, key: Key) {
     harness.key_press_modifiers(modifiers, key);

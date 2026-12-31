@@ -100,7 +100,7 @@ fn nmk_overview_shows_the_past_what_waits_and_what_comes_next() {
     let mut gui = sandbox.launch();
 
     // 1. The page: nothing starts, nothing is written.
-    wait_for(&mut gui, "the view", 60, |h| find(h, "Pending (1)"));
+    wait_for(&mut gui, "the view", 60, |h| row_with(h, "Pending", "1"));
     nmk_menu(&mut gui, EMPTY, "Overview");
     let rows = wait_for(&mut gui, "the rows", 60, |h| {
         find(h, "2h")?;

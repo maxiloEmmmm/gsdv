@@ -68,7 +68,7 @@ fn nmk_entry_reports_old_git_then_opens_the_ns_list() {
     click(&mut gui, entry.center());
     wait_for(&mut gui, "the NS tabs", 60, |h| {
         find_exact(h, "Main", 0.0..1560.0)?;
-        find_exact(h, "?0 Δ0", 0.0..1560.0)
+        find_exact(h, "Documents", 0.0..1560.0)
     });
     wait_for(&mut gui, "N:M:K mode saved", 30, |_| {
         (sandbox.read_store()["workspaces"][0]["nmk_settings"]["mode"] == "nmk").then_some(())

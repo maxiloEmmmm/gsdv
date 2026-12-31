@@ -96,10 +96,10 @@ fn doc_change_rows_open_their_revision() {
     let mut gui = sandbox.launch();
     let (header, newer, older, lost) = wait_for(&mut gui, "the feed rows", 60, |h| {
         Some((
-            find_exact(h, "Document changes · Unread 3", 0.0..1560.0)?,
-            find(h, "c-main Import: 读首行")?,
-            find(h, "n1 Export: 只留 CSV")?,
-            find(h, "n1 Lost: 提交没了")?,
+            row_with(h, "Document changes", "3")?,
+            row_with(h, "Import: 读首行", "c-main")?,
+            row_with(h, "Export: 只留 CSV", "n1")?,
+            row_with(h, "Lost: 提交没了", "n1")?,
         ))
     });
     assert!(

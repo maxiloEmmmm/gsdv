@@ -80,10 +80,9 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     // 1. The NS and its tabs: Main with tab N (n1) and tab M (m1).
     wait_for(&mut gui, "the NS with its tabs", 60, |h| {
         find_exact(h, "Main", 0.0..1560.0)?;
-        find_exact(h, "?0 Δ0", 0.0..1560.0)?;
         find_exact(h, "Documents", 0.0..1560.0)?;
-        find(h, "n1 · ui")?;
-        find_exact(h, ">_", 0.0..1560.0)
+        let n1 = find(h, "n1 · ui")?;
+        opener(h, n1)
     });
     let tab = find_exact(&gui, "M", 0.0..1560.0).expect("tab M");
     click(&mut gui, tab.center());
@@ -160,7 +159,7 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     click(&mut gui, tab.center());
     // Two NS, and nobody claimed them.
     let shut = wait_for(&mut gui, "the box", 20, |h| {
-        find_exact(h, "Show finished and unclaimed (3)", 0.0..660.0)
+        labelled(h, "Show finished and unclaimed (3)")
     });
     assert!(find_exact(&gui, "work", 0.0..660.0).is_none());
     click(&mut gui, shut.center());
@@ -179,15 +178,12 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     settle(&mut gui, 20);
     assert!(read_nmk_ledger(&workspace)["agents"]["n2"].is_null());
     assert_eq!(nmk_events(&workspace, "start").len(), before);
-    // The `>_` stands behind the words of the same row, with a place for its N's state between.
+    // The button at the right end of the same row.
     let task = wait_for(&mut gui, "its row beside the panel", 20, |h| {
         find_exact(h, "work", 0.0..660.0)
     });
-    let mut words = texts(&gui).into_iter().filter(|(text, rect)| {
-        text.trim() == "Unclaimed" && (rect.center().y - task.center().y).abs() < 4.0
-    });
-    let words = words.next().expect("the word of its row").1;
-    click(&mut gui, egui::pos2(words.right() + 34.0, task.center().y));
+    let open = opener(&gui, task).expect("its button");
+    click(&mut gui, open.center());
     wait_for(&mut gui, "the task's N in the ledger", 30, |_| {
         let agent = &read_nmk_ledger(&workspace)["agents"]["n2"];
         (agent["node"] == "nsws#pa01/ta01" && agent["label"] == "work").then_some(())
@@ -196,13 +192,13 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
         find(h, "(n2)")
     });
     let task = wait_for(&mut gui, "its row again", 20, |h| {
-        find_exact(h, "1 No M", 0.0..1560.0)?;
+        row_with(h, "work", "No M")?;
         assert!(find(h, "Unclaimed").is_none(), "Main's now");
         find_exact(h, "work", 0.0..660.0)
     });
-    let words = find_exact(&gui, "1 No M", 0.0..1560.0).expect("the words of its row");
-    assert!((words.center().y - task.center().y).abs() < 4.0, "one row");
-    click(&mut gui, egui::pos2(words.right() + 34.0, task.center().y));
+    assert!(row_with(&gui, "work", "1").is_some(), "one step to do");
+    let open = opener(&gui, task).expect("its button");
+    click(&mut gui, open.center());
     settle(&mut gui, 20);
     let started = nmk_events(&workspace, "start");
     let started = started.iter().filter(|row| row["agent"] == "n2").count();
@@ -210,16 +206,16 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     println!("PASS tab N: the text shows the document, >_ creates and opens its N");
 
     // 「仅活跃」 leaves its row and the repository above it, open; unticked, the rest is back.
-    let only = find(&gui, "Running N only (").expect("the box");
+    let only = labelled(&gui, "Running N only (").expect("the chip");
     click(&mut gui, only.center());
     wait_for(&mut gui, "only what runs", 20, |h| {
         find_exact(h, "nsws", 0.0..660.0)?;
         find_exact(h, "work", 0.0..660.0)?;
-        find(h, "Show finished").is_none().then_some(())
+        labelled(h, "Show finished").is_none().then_some(())
     });
     assert!(find_exact(&gui, "docs/", 0.0..660.0).is_none());
     shot(&mut gui, "gui-running-only");
-    let only = find(&gui, "Running N only (").expect("the box");
+    let only = labelled(&gui, "Running N only (").expect("the chip");
     click(&mut gui, only.center());
     settle(&mut gui, 5);
     println!("PASS tab N: only the rows whose N runs");
@@ -324,14 +320,16 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     write_nmk_ledger(&workspace, &ledger);
     let mut gui = sandbox.launch_wgpu_system_fonts();
     let main = wait_for(&mut gui, "Main's tab", 60, |h| {
-        find_exact(h, "?1 Δ1 !", 0.0..660.0)?;
+        // One question, one open change, one stalled M.
+        row_with(h, "Main", "1")?;
+        row_with(h, "Main", "!")?;
         find_exact(h, "Main", 0.0..660.0)
     });
-    // The tabs end where the tab column begins.
+    // The tabs end where the bar with N / M / Documents begins.
     let tabs_end = find_exact(&gui, "Documents", 0.0..660.0)
         .expect("tabs")
         .top()
-        - 60.0;
+        - 8.0;
     let shown = |h: &egui_kittest::Harness<'_, Gui>| -> Vec<String> {
         let rows = texts(h).into_iter();
         rows.filter(|(text, rect)| {
