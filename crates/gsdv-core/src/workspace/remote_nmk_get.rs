@@ -121,7 +121,7 @@ async fn index(headers: HeaderMap) -> Response {
         .iter()
         .map(|page| json!({"url": format!("{base}/nmk/{}", page.example), "what": page.what}))
         .collect();
-    let common = "?ws= 工作区的目录名，不写是正在显示的那个；?ns= 哪个 NS，不写是最早的那个；参数和 gsdv nmk 的一样";
+    let common = "?ws= 工作区的目录名，不写是正在显示的那个；?ns= 哪个 NS，不写也是正在显示的那个；参数和 gsdv nmk 的一样";
     json(StatusCode::OK, &json!({"pages": pages, "common": common}))
 }
 

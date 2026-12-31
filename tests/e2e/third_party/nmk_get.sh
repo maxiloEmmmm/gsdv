@@ -72,6 +72,11 @@ NmkV2Tui.run('nmk-get', LEDGER) do |t|
   code, log = ask.('/nmk/log/c1?n=5')
   t.check(code == 200 && log.to_json.include?('"c1"'), 'the journal of c1', log)
   t.check(ask.('/nmk/changes?ns=shop').last.to_json !~ /"c1"/, 'NS Shop has no change', ask.('/nmk/changes?ns=shop'))
+  # Without a NS: the one on screen.
+  t.tab('shop', 'M')
+  t.wait_for('NS Shop is the shown one') { ask.('/nmk/changes').last == ask.('/nmk/changes?ns=shop').last }
+  t.tab('main', 'M')
+  t.wait_for('NS Main again') { ask.('/nmk/changes').last.to_json.include?('"c1"') }
   _, index = ask.('/nmk')
   t.check(index['pages'].size == 14, 'the list', index)
   index['pages'].each do |page|

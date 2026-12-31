@@ -8,7 +8,7 @@ use crate::nmk_ledger::main_agent_id;
 /// Inbox} for `/nmk/inbox?agent=m1`.
 #[derive(Debug, Clone)]
 pub struct Look {
-    /// The NS whose main dialogue looks; None for the oldest. Example: Some("main").
+    /// The NS whose main dialogue looks; None for the one the desktop shows. Example: Some("main").
     pub ns: Option<String>,
     /// The agent whose own things are asked for (its mail, its K, its former conversation) instead
     /// of that main dialogue, e.g. Some("m1").
@@ -64,7 +64,10 @@ impl WorkspaceRuntime {
     /// c-main; {agent: "m1", k: "k13"} -> m1:k13; {ns: "gone"} -> Err.
     fn nmk_looker(&self, index: usize, look: &Look) -> Result<Caller, String> {
         let ledger = self.nmk_ledger(index)?;
-        let ns = look.ns.as_deref().unwrap_or_else(|| ledger.oldest_ns());
+        let shown = self.slots[index].data.nmk_settings.place.ns.as_str();
+        let shown = Some(shown).filter(|ns| ledger.ns.contains_key(*ns));
+        let ns = look.ns.as_deref().or(shown);
+        let ns = ns.unwrap_or_else(|| ledger.oldest_ns());
         if !ledger.ns.contains_key(ns) {
             let all: Vec<&str> = ledger.ns.keys().map(String::as_str).collect();
             return Err(format!("no NS {ns:?}; there are {}", all.join(", ")));
