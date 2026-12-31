@@ -386,7 +386,7 @@ impl GsdvGuiApp {
         let list_height = (ui.available_height() - footer_height - spacing).max(1.0);
         egui_antd::AntScrollArea::vertical()
             .id_salt(("workspace-rail-list", compact))
-            .auto_shrink([false, compact])
+            .auto_shrink([false, false])
             .max_height(list_height)
             .show(ui, |ui| {
                 for (index, workspace) in self
