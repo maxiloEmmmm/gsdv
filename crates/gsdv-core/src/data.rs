@@ -674,6 +674,9 @@ pub struct FontSurfaceSettings {
     /// 第二系统字体路径，注册在主字体之后。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_system_path: Option<String>,
+    /// The user picked the fallback in the settings; else gsdv chose it and may choose better.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fallback_picked: bool,
 }
 
 impl Default for FontSurfaceSettings {
@@ -685,6 +688,7 @@ impl Default for FontSurfaceSettings {
             system_path: None,
             fallback_system_name: None,
             fallback_system_path: None,
+            fallback_picked: false,
         }
     }
 }

@@ -4,14 +4,14 @@
 //! ([`super::theme::strong_is_synthetic`]).
 use eframe::egui::{FontData, FontTweak, epaint::text::VariationCoords};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 /// The weight asked of a variable font.
 const WEIGHT: f32 = 700.0;
 
 /// A bold face known by its file name.
-struct Face {
+pub(super) struct Face {
     /// File name in lower case, e.g. "notosanscjk-bold.ttc".
     file: &'static str,
     /// Which font of a collection, e.g. 2 is Simplified Chinese in Noto's.
@@ -19,7 +19,7 @@ struct Face {
 }
 
 /// One font of a single-font file. Example: "ubuntu-b.ttf" -> index 0.
-const fn face(file: &'static str) -> Face {
+pub(super) const fn face(file: &'static str) -> Face {
     Face { file, index: 0 }
 }
 
@@ -51,18 +51,18 @@ const CHINESE: &[Face] = &[
     face("msyhbd.ttc"),
 ];
 
-/// Bold faces for Latin text beside the app's own light one.
+/// Bold faces for Latin text, in the order of the regular ones in [`super::ui_fonts`].
 const LATIN: &[Face] = &[
+    face("sfns.ttf"),
+    face("segoeuib.ttf"),
+    face("notosans-bold.ttf"),
+    face("notosans[wght].ttf"),
     face("ubuntu-b.ttf"),
     face("ubuntu-bold.ttf"),
     face("ubuntu[wdth,wght].ttf"),
-    face("sfns.ttf"),
-    face("notosans-bold.ttf"),
-    face("notosans[wght].ttf"),
     face("dejavusans-bold.ttf"),
     face("liberationsans-bold.ttf"),
     face("arial bold.ttf"),
-    face("segoeuib.ttf"),
 ];
 
 /// Bold faces for code.
@@ -87,11 +87,21 @@ pub(super) struct BoldFonts {
     pub(super) code: Option<Arc<FontData>>,
 }
 
-/// The bold faces installed here; the font folders are walked once per run. Example: macOS ->
-/// Hiragino Sans GB W6, SF at weight 700, SF Mono at weight 700.
+/// The bold faces installed here. Example: macOS -> Hiragino Sans GB W6, SF at weight 700, SF Mono at
+/// weight 700.
 pub(super) fn installed() -> &'static BoldFonts {
     static FONTS: OnceLock<BoldFonts> = OnceLock::new();
-    FONTS.get_or_init(|| {
+    FONTS.get_or_init(|| BoldFonts {
+        chinese: first_installed(CHINESE, WEIGHT),
+        latin: first_installed(LATIN, WEIGHT),
+        code: first_installed(CODE, WEIGHT),
+    })
+}
+
+/// The font files installed here by name in lower case; the font folders are walked once per run.
+fn files() -> &'static BTreeMap<String, PathBuf> {
+    static FILES: OnceLock<BTreeMap<String, PathBuf>> = OnceLock::new();
+    FILES.get_or_init(|| {
         let mut entries = Vec::new();
         for root in super::fonts::system_font_roots() {
             super::fonts::collect_system_fonts(&root, &mut entries);
@@ -100,37 +110,36 @@ pub(super) fn installed() -> &'static BoldFonts {
             let name = font.path.file_name()?.to_str()?.to_lowercase();
             Some((name, font.path))
         });
-        find(&files.collect())
+        files.collect()
     })
 }
 
-/// The first installed face of each list. Example: {"sfns.ttf": …} -> latin only.
-fn find(files: &BTreeMap<String, PathBuf>) -> BoldFonts {
-    let first = |faces: &[Face]| {
-        let mut found = faces.iter().filter_map(|face| {
-            let data = load(files.get(face.file)?, face.index)?;
-            Some(Arc::new(data))
-        });
-        found.next()
-    };
-    BoldFonts {
-        chinese: first(CHINESE),
-        latin: first(LATIN),
-        code: first(CODE),
-    }
+/// The first of `faces` this system has, a variable font set to `weight`. Example: ([sfns.ttf,
+/// notosans-bold.ttf], 700) on Fedora -> Noto Sans Bold; none of them -> None.
+pub(super) fn first_installed(faces: &[Face], weight: f32) -> Option<Arc<FontData>> {
+    let mut found = faces.iter().filter_map(|face| {
+        let path = files().get(face.file)?;
+        let data = FontData::from_blob(super::theme::map_font_file(path)?, face.index);
+        Some(Arc::new(at_weight(data, weight)))
+    });
+    found.next()
 }
 
-/// Map the file; a variable font is set to bold. Example: SFNS.ttf -> weight 700; a missing file ->
-/// None.
-fn load(path: &Path, index: u32) -> Option<FontData> {
-    let data = FontData::from_blob(super::theme::map_font_file(path)?, index);
+/// `data` at `weight` when its weight varies, else as it is. Example: SFNS.ttf at 700 -> bold; a file
+/// of one weight -> unchanged.
+pub(super) fn at_weight(data: FontData, weight: f32) -> FontData {
     let axes = data.variation_axes();
     let Some(axis) = axes.iter().find(|axis| axis.tag == *b"wght") else {
-        return Some(data);
+        return data;
     };
-    let coords = VariationCoords::new([(b"wght", axis.range.clamp(WEIGHT))]);
-    Some(data.tweak(FontTweak {
-        coords,
-        ..FontTweak::default()
-    }))
+    let mut coords = vec![(b"wght", axis.range.clamp(weight))];
+    // SF draws small text with its own, wider shapes at the low end of this axis.
+    if let Some(size) = axes.iter().find(|axis| axis.tag == *b"opsz") {
+        coords.push((b"opsz", size.range.clamp(14.0)));
+    }
+    let tweak = FontTweak {
+        coords: VariationCoords::new(coords),
+        ..data.tweak.clone()
+    };
+    data.tweak(tweak)
 }

@@ -53,16 +53,22 @@ pub fn ensure_default_fallback_font(
     settings: &mut data::FontSurfaceSettings,
     system_fonts: &[SystemFontEntry],
 ) -> bool {
-    if settings
-        .fallback_system_path
-        .as_deref()
-        .is_some_and(|path| font_path_is_available(path, system_fonts))
-    {
-        return false;
-    }
     let Some(fallback) = preferred_fallback_font(system_fonts) else {
         return false;
     };
+    // One gsdv chose itself follows what it would choose now.
+    let chosen_by_gsdv = |path: &str| {
+        !settings.fallback_picked
+            && path != fallback.path.to_string_lossy()
+            && former_fallback_font(system_fonts).is_some_and(|font| font.path == Path::new(path))
+    };
+    if settings
+        .fallback_system_path
+        .as_deref()
+        .is_some_and(|path| font_path_is_available(path, system_fonts) && !chosen_by_gsdv(path))
+    {
+        return false;
+    }
     settings.fallback_system_name = Some(fallback.name.clone());
     settings.fallback_system_path = Some(fallback.path.to_string_lossy().to_string());
     true
@@ -97,8 +103,41 @@ pub fn normalize_font_surface_primary(
     false
 }
 
-/// Finds a CJK-capable fallback font for first-run defaults.
+/// The Chinese font to stand behind the others, the best drawn first: one weight for all text and
+/// the punctuation of Simplified Chinese. Example: Fedora -> Noto Sans CJK, not Droid Sans Fallback;
+/// macOS -> Hiragino Sans GB.
 pub fn preferred_fallback_font(system_fonts: &[SystemFontEntry]) -> Option<&SystemFontEntry> {
+    preferred_font_by_keywords(
+        system_fonts,
+        &[
+            "notosanscjkregular",
+            "notosanscjkscregular",
+            "notosanscjkvf",
+            "notosansscregular",
+            "notosansscvf",
+            "notosansscwght",
+            "sourcehansansscregular",
+            "sourcehansanscnregular",
+            "pingfang",
+            "hiraginosansgb",
+            "microsoftyahei",
+            "msyh",
+            "notosanscjk",
+            "notosanssc",
+            "sourcehansans",
+            "wqyzenhei",
+            "wenquanyi",
+            "stheitimedium",
+            "droidsansfallbackfull",
+            "arialunicode",
+            "simsun",
+        ],
+    )
+}
+
+/// What gsdv chose before it looked at how the fonts are drawn, and wrote into the settings as if
+/// it had been picked there.
+fn former_fallback_font(system_fonts: &[SystemFontEntry]) -> Option<&SystemFontEntry> {
     preferred_font_by_keywords(
         system_fonts,
         &[

@@ -27,6 +27,7 @@ mod math_paint;
 mod math_raster;
 mod math_service;
 mod reference_link;
+mod ui_fonts;
 pub(crate) use gsdv_core::{agent, data, file_sink, workflow};
 mod outline;
 pub(crate) use gsdv_core::panel;

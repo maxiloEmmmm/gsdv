@@ -217,6 +217,7 @@ fn font_settings_round_trips_through_store() {
             system_path: Some("/tmp/agent-font.ttf".to_string()),
             fallback_system_name: Some("Agent Fallback".to_string()),
             fallback_system_path: Some("/tmp/agent-fallback.ttf".to_string()),
+            fallback_picked: false,
         },
         terminal: FontSurfaceSettings {
             family: FontFamilySetting::Monospace,
@@ -225,6 +226,7 @@ fn font_settings_round_trips_through_store() {
             system_path: None,
             fallback_system_name: None,
             fallback_system_path: None,
+            fallback_picked: false,
         },
         editor: FontSurfaceSettings {
             family: FontFamilySetting::System,
@@ -233,6 +235,7 @@ fn font_settings_round_trips_through_store() {
             system_path: Some("/tmp/demo-font.ttf".to_string()),
             fallback_system_name: None,
             fallback_system_path: None,
+            fallback_picked: false,
         },
     };
     save_font_settings(&settings).unwrap();

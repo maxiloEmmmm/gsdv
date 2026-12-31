@@ -2511,6 +2511,7 @@ fn font_surface_settings_editor(
             settings.system_path = None;
             settings.fallback_system_name = None;
             settings.fallback_system_path = None;
+            settings.fallback_picked = false;
         } else {
             ui.add_space(4.0);
             typography(
@@ -2566,6 +2567,7 @@ fn primary_font_picker(
                         settings.system_path = None;
                         settings.fallback_system_name = None;
                         settings.fallback_system_path = None;
+                        settings.fallback_picked = false;
                     }
                     filter.clear();
                     ui.close();
@@ -2729,6 +2731,7 @@ fn fallback_font_picker(
                     || settings.fallback_system_path.is_some();
                 settings.fallback_system_name = None;
                 settings.fallback_system_path = None;
+                settings.fallback_picked = false;
                 filter.clear();
                 ui.close();
                 return changed;
@@ -2742,6 +2745,7 @@ fn fallback_font_picker(
             ) {
                 settings.fallback_system_name = Some(font.name.clone());
                 settings.fallback_system_path = Some(font.path.to_string_lossy().into_owned());
+                settings.fallback_picked = true;
                 filter.clear();
                 ui.close();
                 return true;

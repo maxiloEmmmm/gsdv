@@ -205,7 +205,7 @@ fn paint_tile(
         tile.label.clone(),
         FontId::proportional(13.0),
         text,
-        TILE.x - 12.0,
+        TILE.x - 4.0,
     );
     job.halign = Align::Center;
     job.wrap.max_rows = 2;

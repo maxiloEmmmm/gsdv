@@ -1097,6 +1097,7 @@ impl eframe::App for GsdvGuiApp {
         if self.egui_ctx.is_none() {
             self.bind_egui_context(ctx);
         }
+        theme::follow_screen(ctx);
         // The renderer's texture limit arrives with frame input; at creation it is egui's 2048 default.
         self.ctl.local_images.max_side = Some(ctx.input(|i| i.max_texture_side));
         // Quitting (the window's close button, Cmd+Q, the Dock) with an unsaved document asks.

@@ -172,12 +172,13 @@ fn live_panel_docks_scrolls_sideways_and_toggles_without_reaching_the_agent() {
         strong_beside_plain(h, "TFM（TeX Font Metric）", "是一个文件")
     });
     rx.recv().expect("panel outcome").expect("panel send");
-    // gsdv installs egui-antd's COMPACT metrics: the stat value takes their 20-point Heading 3.
+    // gsdv installs egui-antd's compact metrics with 13-point text: the stat value takes their
+    // 22-point Heading 3.
     let stat = wait_for(&mut gui, "stat value", 20, |h| {
         Some(text_sizes(h, "8642")).filter(|sizes| !sizes.is_empty())
     });
     assert!(
-        stat.iter().all(|size| *size == 20.0),
+        stat.iter().all(|size| *size == 22.0),
         "stat value sizes {stat:?}"
     );
     assert!(

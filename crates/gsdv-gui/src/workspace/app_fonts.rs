@@ -151,6 +151,7 @@ pub(super) fn initial_font_settings(system_fonts: &[SystemFontEntry]) -> FontSet
             system_path: primary.map(|font| font.path.to_string_lossy().to_string()),
             fallback_system_name: fallback.map(|font| font.name.clone()),
             fallback_system_path: fallback.map(|font| font.path.to_string_lossy().to_string()),
+            fallback_picked: false,
         },
         agent: default_inherited_font_surface_settings(),
         terminal: default_inherited_font_surface_settings(),

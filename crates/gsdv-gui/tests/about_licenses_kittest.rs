@@ -68,7 +68,10 @@ fn scroll_to(harness: &mut Harness<'static, Gui>, needle: &str) -> Rect {
             wheel(h, center, 0.0, -120.0);
         }
         found
-    })
+    });
+    // The wheel goes on for a few frames: where it came to rest.
+    settle(harness, 30);
+    find_exact(harness, needle, 0.0..WINDOW.x).expect("still in sight")
 }
 
 /// Middle of the window, inside the centered About dialog. Example: `(780, 490)`.

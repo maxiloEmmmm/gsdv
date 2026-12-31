@@ -330,7 +330,7 @@ fn error_title_names_the_spec_file_or_inline_spec() {
 /// 指针停在图表内容区中间滚一次滚轮，返回（预览滚动距离，图表发出的命令）。
 fn wheel_over_chart(spec: &str, modifiers: egui::Modifiers) -> (f32, Vec<MarkdownChartCommand>) {
     let mut markdown = String::new();
-    for index in 0..10 {
+    for index in 0..8 {
         markdown.push_str(&format!("Paragraph {index}.\n\n"));
     }
     markdown.push_str(&format!("```chart\n{spec}\n```\n\n"));

@@ -272,6 +272,7 @@ fn effective_font_surface_settings_inherits_default_fallback() {
             system_path: Some("/tmp/primary.ttf".to_string()),
             fallback_system_name: Some("Fallback".to_string()),
             fallback_system_path: Some("/tmp/fallback.ttf".to_string()),
+            fallback_picked: false,
         },
         agent: data::FontSurfaceSettings {
             family: data::FontFamilySetting::System,
@@ -382,7 +383,7 @@ fn preferred_fallback_font_keeps_first_match_for_same_keyword() {
     assert_eq!(selected.name, "NotoSansCJK Large");
 }
 
-/// 验证 macOS 历史 fallback 字体优先于无关 Noto 字体。
+/// macOS 上选冬青黑体，不选无关的 Noto，也不选以前选的 Arial Unicode。
 #[test]
 fn preferred_fallback_font_includes_macos_history_names() {
     let fonts = vec![
@@ -408,7 +409,7 @@ fn preferred_fallback_font_includes_macos_history_names() {
 
     let selected = preferred_fallback_font(&fonts).unwrap();
 
-    assert_eq!(selected.name, "Arial Unicode");
+    assert_eq!(selected.name, "Hiragino Sans GB");
 }
 
 /// 验证 normalize 不覆盖已经明确选择的 system 字体。
@@ -487,6 +488,34 @@ fn normalize_font_settings_adds_missing_default_fallback() {
         settings.default_fonts.fallback_system_path.as_deref(),
         Some("/System/Library/Fonts/Supplemental/Arial Unicode.ttf")
     );
+}
+
+/// gsdv 自己选的旧 fallback 换成现在选的；用户在设置里挑的不动。
+#[test]
+fn normalize_font_settings_improves_only_its_own_fallback() {
+    let font = |name: &str, file: &str| SystemFontEntry {
+        name: name.to_string(),
+        path: PathBuf::from(format!("/usr/share/fonts/{file}")),
+        size_bytes: 1,
+        search_key: name.to_lowercase(),
+    };
+    let fonts = vec![
+        font("DroidSansFallbackFull", "DroidSansFallbackFull.ttf"),
+        font("NotoSansCJK Black", "NotoSansCJK-Black.ttc"),
+        font("NotoSansCJK Regular", "NotoSansCJK-Regular.ttc"),
+    ];
+    let after = |picked: bool, file: &str| {
+        let mut settings = initial_font_settings(&fonts);
+        settings.default_fonts.fallback_system_path = Some(format!("/usr/share/fonts/{file}"));
+        settings.default_fonts.fallback_picked = picked;
+        normalize_font_settings(&mut settings, &fonts);
+        settings.default_fonts.fallback_system_path.unwrap()
+    };
+    let (droid, noto) = ("DroidSansFallbackFull.ttf", "NotoSansCJK-Regular.ttc");
+    assert!(after(false, droid).ends_with(noto));
+    assert!(after(true, droid).ends_with(droid));
+    // Not what gsdv ever chose: the user's, from before it was written down who picked it.
+    assert!(after(false, "NotoSansCJK-Black.ttc").ends_with("NotoSansCJK-Black.ttc"));
 }
 
 /// 验证跨平台旧 fallback 路径不可用时会换成当前系统字体。

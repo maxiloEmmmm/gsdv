@@ -60,7 +60,12 @@ pub fn apply_runtime_font_definitions(ctx: &egui::Context, fonts: FontDefinition
     let first = |family: FontFamily| fonts.families.get(&family).and_then(|chain| chain.first());
     let synthetic = first(markdown_strong_font_family()) == first(markdown_body_font_family());
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique(SYNTHETIC_STRONG), synthetic));
-    ctx.set_fonts(fonts);
+    super::ui_fonts::apply(ctx, fonts);
+}
+
+/// The window may be on a screen of another density now; called once per frame.
+pub(super) fn follow_screen(ctx: &egui::Context) {
+    super::ui_fonts::follow_screen(ctx);
 }
 
 /// Where the context keeps whether strong text has no bold face.
@@ -118,6 +123,12 @@ fn build_font_definitions(
     let mut fonts = FontDefinitions::default();
     let mut registered_system_fonts = BTreeMap::new();
 
+    if let Some(latin) = super::ui_fonts::latin() {
+        // egui's own proportional font is a light one; it stays behind for what this one lacks.
+        fonts.font_data.insert("gsdv_ui".to_owned(), latin);
+        let family = fonts.families.entry(FontFamily::Proportional).or_default();
+        family.insert(0, "gsdv_ui".to_owned());
+    }
     register_builtin_ui_fallback(
         &mut fonts,
         ui_fallback_font_path,
@@ -143,6 +154,14 @@ fn build_font_definitions(
         terminal_fallback_font_path,
         &mut registered_system_fonts,
     );
+    // Code in Markdown stands among other text, not in cells.
+    let code = base_family_fonts(&fonts, terminal_system_font_family());
+    fonts
+        .families
+        .insert(markdown_monospace_font_family(), code);
+    for family in [agent_system_font_family(), terminal_system_font_family()] {
+        widen_chinese(&mut fonts, family, &registered_system_fonts);
+    }
     register_surface_font_family(
         &mut fonts,
         editor_system_font_family(),
@@ -164,7 +183,7 @@ fn build_font_definitions(
     );
     register_markdown_strong_family(
         &mut fonts,
-        terminal_system_font_family(),
+        markdown_monospace_font_family(),
         markdown_strong_monospace_font_family(),
         ("gsdv_bold_code", bold.code.as_ref()),
         bold.chinese.as_ref(),
@@ -274,6 +293,8 @@ fn register_system_font(
         return Some(existing_name.clone());
     }
     let font_data = FontData::from_blob(map_font_file(path)?, face_index);
+    // A variable font starts at its thinnest: Noto Sans CJK's file at weight 100.
+    let font_data = super::bold_fonts::at_weight(font_data, super::ui_fonts::REGULAR);
     let font_name = font_name.to_string();
     fonts
         .font_data
@@ -306,6 +327,35 @@ fn preferred_font_face_index(path: &Path) -> u32 {
         2
     } else {
         0
+    }
+}
+
+/// How much larger Chinese is drawn in a terminal than Latin letters. It takes two cells there, 1.2
+/// em of a usual code font, so at its own size every character has a gap of a fifth beside it.
+const CELLS_SCALE: f32 = 1.15;
+
+/// Put a larger copy of the fallback of `family` in its place, for a grid of cells. Example: [Hack,
+/// CJK] -> [Hack, CJK at 1.15].
+fn widen_chinese(
+    fonts: &mut FontDefinitions,
+    family: FontFamily,
+    system_fonts: &BTreeMap<(PathBuf, u32), String>,
+) {
+    let Some(chain) = fonts.families.get_mut(&family) else {
+        return;
+    };
+    // The first one is what the user chose for all text.
+    for name in chain.iter_mut().skip(1) {
+        let Some(data) = fonts.font_data.get(name) else {
+            continue;
+        };
+        if !system_fonts.values().any(|system| system == name) {
+            continue;
+        }
+        let mut data = (**data).clone();
+        data.tweak.scale *= CELLS_SCALE;
+        *name = format!("{name}_cells");
+        fonts.font_data.insert(name.clone(), Arc::new(data));
     }
 }
 
@@ -369,7 +419,7 @@ pub fn markdown_strong_monospace_font_family() -> FontFamily {
 }
 
 pub fn markdown_monospace_font_family() -> FontFamily {
-    terminal_system_font_family()
+    FontFamily::Name(MARKDOWN_MONO_FAMILY.into())
 }
 
 pub fn agent_system_font_family() -> FontFamily {
@@ -383,6 +433,13 @@ pub fn terminal_system_font_family() -> FontFamily {
 pub fn editor_system_font_family() -> FontFamily {
     FontFamily::Name(EDITOR_SYSTEM_FAMILY.into())
 }
+
+/// Sizes of the controls: Ant's compact ones with text a step larger, 12 points are too few on a
+/// screen of one pixel per point.
+const METRICS: egui_antd::ThemeMetrics = egui_antd::ThemeMetrics {
+    font_size: 13.0,
+    ..egui_antd::ThemeMetrics::COMPACT
+};
 
 pub fn set_mode(ctx: &egui::Context, mode: ThemeMode) {
     colors::set_mode(mode);
@@ -414,7 +471,7 @@ pub fn set_mode(ctx: &egui::Context, mode: ThemeMode) {
     };
     egui_antd::ConfigProvider::new(tokens).install(
         ctx,
-        egui_antd::ThemeMetrics::COMPACT,
+        METRICS,
         egui_antd::ComponentTokens::default(),
     );
 }
@@ -503,7 +560,7 @@ fn markdown_text_styles() -> BTreeMap<TextStyle, FontId> {
         ),
         (
             TextStyle::Small,
-            FontId::new(11.0, editor_system_font_family()),
+            FontId::new(12.0, editor_system_font_family()),
         ),
         (
             TextStyle::Monospace,
@@ -537,7 +594,7 @@ fn style(mode: ThemeMode) -> Style {
         ),
         (
             TextStyle::Small,
-            FontId::new(11.0, FontFamily::Proportional),
+            FontId::new(12.0, FontFamily::Proportional),
         ),
         (
             TextStyle::Monospace,
@@ -603,6 +660,7 @@ const MARKDOWN_STRONG_MONO_FAMILY: &str = "gsdv_markdown_strong_mono";
 const AGENT_SYSTEM_FAMILY: &str = "gsdv_agent_system";
 const TERMINAL_SYSTEM_FAMILY: &str = "gsdv_terminal_system";
 const EDITOR_SYSTEM_FAMILY: &str = "gsdv_editor_system";
+const MARKDOWN_MONO_FAMILY: &str = "gsdv_markdown_mono";
 const MARKDOWN_BODY_FAMILY: &str = "gsdv_markdown_body";
 
 /// Convert the shared sRGB token to an egui paint color, e.g. red → Color32::RED.
