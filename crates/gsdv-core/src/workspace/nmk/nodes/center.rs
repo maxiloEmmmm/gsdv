@@ -7,7 +7,7 @@ use crate::nmk_journal::NmkEvent;
 use crate::nmk_ledger::{AgentRole, at_or_below};
 use crate::nmk_model::NsTab;
 use crate::nmk_tree::Level;
-use crate::nmk_view::{Center, NmkAction, starts_open};
+use crate::nmk_view::{Center, DONE_KEY, NmkAction, starts_open};
 
 /// The tab that lists agents of `role`; a main dialogue has none. Example: N -> Some(NsTab::N).
 fn tab_of(role: AgentRole) -> Option<NsTab> {
@@ -215,8 +215,9 @@ impl WorkspaceRuntime {
     }
 
     /// Fold or unfold row `key` in `tab` of the NMK view of the workspace at `path` and remember it;
-    /// rows of documents that are gone are forgotten with it. Example: (/w, N, "shop#p1/t1") -> its
-    /// steps show, also after a restart.
+    /// rows of documents that are gone are forgotten with it. The box 「显示已完成」 ticked lists down to
+    /// the tasks: each closes, whatever was open before. Example: (/w, N, "shop#p1/t1") -> its steps
+    /// show, also after a restart.
     pub fn nmk_turn_fold(&mut self, path: &Path, tab: NsTab, key: &str) {
         let Some(index) = self.slot_index_by_path(path) else {
             return;
@@ -224,6 +225,19 @@ impl WorkspaceRuntime {
         let slot = &mut self.slots[index];
         let folds = &mut slot.data.nmk_settings.place.folds;
         folds.turn(tab, key);
+        if let Some(view) = &slot.nmk
+            && tab == NsTab::N
+            && key == DONE_KEY
+            && folds.n_open(DONE_KEY, false)
+        {
+            let tasks: std::collections::BTreeSet<&str> = view
+                .requirements
+                .iter()
+                .filter(|row| Level::of(row.kind) == Level::Task)
+                .map(|row| row.spec_id.as_str())
+                .collect();
+            folds.close_tasks(|key| tasks.contains(key));
+        }
         // Before the first load nothing is known to be gone.
         if let Some(view) = slot.nmk.as_ref().filter(|view| view.loads > 0) {
             folds.keep(|node| view.requirements.iter().any(|row| row.spec_id == node));

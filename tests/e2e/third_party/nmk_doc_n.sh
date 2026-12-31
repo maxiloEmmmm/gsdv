@@ -531,6 +531,31 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.check(inks == [[74, 222, 128], [151, 166, 184]], 'green while it runs, grey when parked', inks)
   # (An open document followed to its N.)
   t.click_text('[×]', offset: 1) if t.screen.include?('[Edit]')
+
+  # 「仅活跃」: only what runs, finished too, under the documents above it; nothing else, no other box.
+  running = t.ledger['agents'].select { |id, agent| agent.values_at('ns', 'role') == %w[main n] && t.pids(id).any? { |pid| t.alive?(pid) } }
+  only = /\[ \] Running N only \((\d+)\)/
+  t.check(t.find_text(only)[2][only, 1].to_i == running.size, 'it counts the N that run', [running, t.screen])
+  t.click_text(only, offset: 1)
+  t.find_text('[✓] Running N only')
+  legacy = t.find_text(/ ✓ legacy +● >_/)[1]
+  t.check(t.find_text(/ ✓ old +>_/)[1] < legacy, 'under its project, with nothing opened by hand', t.screen)
+  t.check(['ddddd1', 'xxxxx1', 'Show finished'].none? { |text| upper.().include?(text) } && upper.().scan('● >_').size == running.size,
+          'no step, no other box, one row per running N', t.screen)
+  t.check(!upper.().match?(/ x +(Active +)?○ >_/) || t.screen.include?('N · x'), 'x is parked: only while it is in the center', t.screen)
+  t.click_text('[✓] Running N only', offset: 1)
+  t.find_text('[✓] Show finished')
+  t.find_text(/✓ ddddd1/)
+
+  # Ticked anew, 「显示已完成」 lists down to the tasks, whatever was open before.
+  t.click_text('[✓] Show finished', offset: 1)
+  t.find_text(box)
+  t.click_text(box, offset: 1)
+  t.find_text(/▸ ✓ legacy/)
+  t.check(['ddddd1', 'xxxxx1'].none? { |title| upper.().include?(title) }, 'every task closed', t.screen)
+  t.unfold('✓ legacy')
+  t.find_text(/✓ ddddd1/)
+  puts 'ok 「仅活跃」 leaves the running N under their documents; 「显示已完成」 ticked closes every task'
   t.click_text('[✓] Show finished', offset: 1)
   t.find_text(box)
   t.check(!upper.().include?('legacy'), 'hidden again, also with an N', t.screen)

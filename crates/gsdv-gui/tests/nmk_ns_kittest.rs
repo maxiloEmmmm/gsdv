@@ -209,6 +209,21 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     assert_eq!(started, 1, "one N per document, started once");
     println!("PASS tab N: the text shows the document, >_ creates and opens its N");
 
+    // 「仅活跃」 leaves its row and the repository above it, open; unticked, the rest is back.
+    let only = find(&gui, "Running N only (").expect("the box");
+    click(&mut gui, only.center());
+    wait_for(&mut gui, "only what runs", 20, |h| {
+        find_exact(h, "nsws", 0.0..660.0)?;
+        find_exact(h, "work", 0.0..660.0)?;
+        find(h, "Show finished").is_none().then_some(())
+    });
+    assert!(find_exact(&gui, "docs/", 0.0..660.0).is_none());
+    shot(&mut gui, "gui-running-only");
+    let only = find(&gui, "Running N only (").expect("the box");
+    click(&mut gui, only.center());
+    settle(&mut gui, 5);
+    println!("PASS tab N: only the rows whose N runs");
+
     // Tab M with m1 opened, then tab N again: n2 is back in the center, its document beside it.
     let tab = find_exact(&gui, "M", 0.0..1560.0).expect("tab M");
     click(&mut gui, tab.center());

@@ -2,7 +2,8 @@
 //! talks about it, then the N of no document. Repositories and projects start open, tasks and
 //! `docs/` folders closed; what the user turned is in [`NmkFolds`]. A closed row says what is under
 //! it ([`Below`]). What is finished, and what no NS claimed, shows in its place only while the box on
-//! the first line is ticked, and so does, at the end, what the user took off ([`super::removed`]).
+//! the first line is ticked, and so does, at the end, what the user took off ([`super::removed`]). With
+//! the box 「仅活跃」 ticked only the rows whose N runs are left, under the documents above them.
 use super::removed::{Removed, removed};
 use super::title::node_title;
 use super::{DocKind, NRow, NmkView, NsView};
@@ -19,6 +20,9 @@ use std::path::PathBuf;
 /// Key of the box 「显示已完成」 (its label names removed and unclaimed rows when there are any), off at
 /// first; no spec ID has a space.
 pub const DONE_KEY: &str = "done documents";
+
+/// Key of the box 「仅活跃」, off at first; no spec ID has a space.
+pub const ACTIVE_KEY: &str = "active only";
 
 /// What tab N lists, picked once per view model.
 #[derive(Debug, Clone, Default)]
@@ -249,11 +253,39 @@ impl NmkView {
     /// on its rows to put one back, so it gets none of those.
     fn n_lines_folded(&self, ns: &NsView, folds: Folds<'_>, language: AppLanguage) -> Vec<NLine> {
         let tab = &ns.n_tab;
+        let ticked = folds.mark(ACTIVE_KEY, false);
+        let mut lines = Vec::new();
+        if ticked || !ns.n.is_empty() {
+            let runs = |id: &String| self.n_row(id).is_some_and(|n| n.live.running);
+            let rows = self
+                .tree
+                .iter()
+                .zip(&tab.all)
+                .filter(|(_, listed)| **listed);
+            let ids = rows
+                .filter_map(|(row, _)| row.n.as_ref())
+                .chain(&tab.others);
+            let count = ids.filter(|id| runs(id)).count();
+            lines.push(NLine {
+                text: i18n::text_with_arg(
+                    language,
+                    "Running N only ({count})",
+                    "{count}",
+                    count.to_string(),
+                ),
+                key: ACTIVE_KEY.to_owned(),
+                check: Some(ticked),
+                ..NLine::default()
+            });
+        }
+        if ticked {
+            lines.extend(self.active_lines(tab, folds, language));
+            return lines;
+        }
         let listed = match folds.lists(DONE_KEY, false) {
             true => &tab.all,
             false => &tab.open,
         };
-        let mut lines = Vec::new();
         let count = |listed: &[bool]| listed.iter().filter(|shown| **shown).count();
         let finished = count(&tab.all) - count(&tab.open);
         let removed = match folds {
@@ -321,6 +353,33 @@ impl NmkView {
             lines.extend(self.removed_lines(tab, folds, language));
         }
         lines
+    }
+
+    /// The lines with 「仅活跃」 ticked: each row whose N runs or is in the center, finished or not, under
+    /// the documents above it, all open and none to fold. Example: only the N of task 「导出」 runs ->
+    /// ["shop", "导出" ●], its steps and the other tasks left out.
+    fn active_lines(&self, tab: &NTab, folds: Folds<'_>, language: AppLanguage) -> Vec<NLine> {
+        let center = self.center.agent();
+        let wanted =
+            |id: &str| center == Some(id) || self.n_row(id).is_some_and(|n| n.live.running);
+        let mut listed = vec![false; self.tree.len()];
+        for (at, row) in self.tree.iter().enumerate() {
+            if !tab.all[at] || !row.n.as_deref().is_some_and(wanted) {
+                continue;
+            }
+            let mut up = Some(at);
+            while let Some(at) = up {
+                // A repository's only project shows through its repository.
+                listed[at] = tab.all[at];
+                up = self.tree[at].parent;
+            }
+        }
+        let rows = listed.iter().enumerate().filter(|(_, listed)| **listed);
+        let documents = rows.map(|(at, _)| self.document_line(tab, at, (None, folds), language));
+        let others = tab.others.iter().filter(|id| wanted(id));
+        documents
+            .chain(others.filter_map(|id| self.agent_line(id)))
+            .collect()
     }
 
     /// The line of N `id`, which has no document. Example: "n1" -> "n1 · ui"; gone -> None.

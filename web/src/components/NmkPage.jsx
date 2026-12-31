@@ -92,14 +92,46 @@ function visibleTreeRows(rows, isOpen) {
 /** Key of the box 「显示已完成」 of tab N among the turned rows (`DONE_KEY` of gsdv). */
 const DONE_KEY = "done documents";
 
+/** Key of the box 「仅活跃」 of tab N among the turned rows (`ACTIVE_KEY` of gsdv). */
+const ACTIVE_KEY = "active only";
+
+/**
+ * The lines of tab N with 「仅活跃」 ticked: its box, each row whose N runs or is `open`, and the
+ * documents above them; none folds.
+ *
+ * Example: [box, shop, 导出 (its N runs), its step, 退款] -> box, shop, 导出.
+ */
+function activeNLines(all, open) {
+  const kept = new Set();
+  const above = [];
+  for (const line of all) {
+    if (typeof line.check === "boolean") {
+      if (line.key === ACTIVE_KEY) {
+        kept.add(line);
+      }
+      continue;
+    }
+    above.length = Math.min(above.length, line.depth);
+    above[line.depth] = line;
+    if (line.n && (line.n.live.running || line.n.id === open)) {
+      above.forEach((row) => kept.add(row));
+    }
+  }
+  return all.filter((line) => kept.has(line)).map((row) => ({ row, folds: false, folded: false }));
+}
+
 /**
  * The lines of tab N that show: the finished ones only while its box is ticked, none under a closed
- * row. `turned` holds the rows the user turned from how gsdv starts them (`fold`).
+ * row. `turned` holds the rows the user turned from how gsdv starts them (`fold`), `open` is the agent
+ * whose page the user had open last.
  *
  * Example: ["显示已完成（1）", shop (open), 导出 (closed), its step, "✓ 退款" (done)], nothing turned ->
  * "显示已完成（1）", shop, 导出.
  */
-function visibleNLines(all, turned) {
+function visibleNLines(all, turned, open) {
+  if (turned.has(ACTIVE_KEY)) {
+    return activeNLines(all, open);
+  }
   const ticked = turned.has(DONE_KEY);
   const lines = all.filter((line) => ticked || !line.done);
   return visibleTreeRows(lines, (line) => Boolean(line.fold) !== turned.has(line.key));
@@ -324,14 +356,18 @@ export default defineComponent({
 
     /**
      * Folds or unfolds a row of `tab` ("n" or "documents"), or turns the box of tab N; this browser
-     * remembers it.
+     * remembers it. The box 「显示已完成」 ticked closes every task among `lines`: it lists down to them.
      *
      * Example: ("n", "shop#p1/t1") -> the steps of t1 show, also after a reload.
      */
-    function toggleRow(tab, key) {
+    function toggleRow(tab, key, lines = []) {
       const next = new Set(props.tab.folds[tab]);
       if (!next.delete(key)) {
         next.add(key);
+        if (key === DONE_KEY) {
+          const tasks = lines.filter((line) => line.node && !line.step && line.fold === false);
+          tasks.forEach((line) => next.delete(line.key));
+        }
       }
       props.tab.folds = { ...props.tab.folds, [tab]: next };
       const { n, documents } = props.tab.folds;
@@ -499,12 +535,12 @@ export default defineComponent({
     }
 
     /**
-     * Tab N: the main dialogue, the box 「显示已完成」, each document with its N's colored state glyph
+     * Tab N: the main dialogue, the boxes 「仅活跃」 and 「显示已完成」, each document with its N's colored state glyph
      * and `>_`, the other N. A closed row says how many steps to do are under it, what they are at and
      * the most urgent N.
      */
     function renderN(ns, statuses) {
-      const rows = visibleNLines(ns.n, props.tab.folds.n);
+      const rows = visibleNLines(ns.n, props.tab.folds.n, props.openAgent);
       return (
         <div class="nmk-page__tree">
           <div
@@ -525,8 +561,8 @@ export default defineComponent({
                 <label key={row.key} class="nmk-page__row nmk-page__row--parked">
                   <input
                     type="checkbox"
-                    checked={props.tab.folds.n.has(DONE_KEY)}
-                    onChange={() => toggleRow("n", row.key)}
+                    checked={props.tab.folds.n.has(row.key)}
+                    onChange={() => toggleRow("n", row.key, ns.n)}
                   />
                   <span class="nmk-page__row-title">{row.text}</span>
                 </label>

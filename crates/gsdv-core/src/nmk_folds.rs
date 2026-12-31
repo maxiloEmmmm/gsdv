@@ -2,10 +2,12 @@
 //! ([`super::NmkPlace`]). Each tab has its own set, and it holds only the rows turned from how
 //! their tab starts them ([`crate::nmk_view`] owns those starts), so a new task starts closed.
 use super::NsTab;
+use crate::nmk_view::{ACTIVE_KEY, DONE_KEY};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// The turned rows by fold key (a spec ID, "shop docs", the box 「显示已完成」). Example: task t1
+/// The turned rows by fold key (a spec ID, "shop docs", the boxes 「显示已完成」 and
+/// 「仅活跃」). Example: task t1
 /// opened in tab N, repository shop opened in 文档 -> {n: {"shop#p1/t1"}, documents: {"shop"}}.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -44,13 +46,19 @@ impl NmkFolds {
         }
     }
 
+    /// Close every row of tab N that starts closed and `task` knows. Example: tasks t1 and t2 opened, a
+    /// project closed -> both tasks closed, the project as it was.
+    pub fn close_tasks(&mut self, task: impl Fn(&str) -> bool) {
+        self.n.retain(|key| !task(key));
+    }
+
     /// Forget the rows of nodes that are gone; `exists` knows a spec ID. Example: "shop#p1/t1" and
     /// "shop docs", only shop left -> {"shop docs"}; the box stays.
     pub fn keep(&mut self, exists: impl Fn(&str) -> bool) {
         let kept = |key: &String| {
             // A `docs/` folder's key is its document's and " docs"; no spec ID has a space.
             let node = key.split(' ').next().unwrap_or(key);
-            key == crate::nmk_view::DONE_KEY || exists(node)
+            [ACTIVE_KEY, DONE_KEY].contains(&key.as_str()) || exists(node)
         };
         self.n.retain(kept);
         self.documents.retain(kept);
