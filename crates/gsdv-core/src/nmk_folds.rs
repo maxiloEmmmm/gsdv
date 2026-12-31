@@ -2,12 +2,12 @@
 //! ([`super::NmkPlace`]). Each tab has its own set, and it holds only the rows turned from how
 //! their tab starts them ([`crate::nmk_view`] owns those starts), so a new task starts closed.
 use super::NsTab;
-use crate::nmk_view::{ACTIVE_KEY, DONE_KEY};
+use crate::nmk_view::{ACTIVE_KEY, DONE_KEY, IDLE_KEY};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// The turned rows by fold key (a spec ID, "shop docs", the boxes 「显示已完成」 and
-/// 「仅活跃」). Example: task t1
+/// The turned rows by fold key (a spec ID, "shop docs", the boxes 「显示已完成」,
+/// 「仅活跃」 and 「仅未激活」). Example: task t1
 /// opened in tab N, repository shop opened in 文档 -> {n: {"shop#p1/t1"}, documents: {"shop"}}.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -33,7 +33,8 @@ impl NmkFolds {
         self.documents.contains(key)
     }
 
-    /// Turn row `key` of `tab` over: open to closed or back. M has no rows that fold. Example: (N,
+    /// Turn row `key` of `tab` over: open to closed or back. M has no rows that fold. Of
+    /// 「仅活跃」 and 「仅未激活」 the one ticked unticks the other. Example: (N,
     /// "shop") -> n: {"shop"}, closed; again -> {}, open as it starts.
     pub fn turn(&mut self, tab: NsTab, key: &str) {
         let turned = match tab {
@@ -41,9 +42,16 @@ impl NmkFolds {
             NsTab::Documents => &mut self.documents,
             NsTab::M => return,
         };
-        if !turned.remove(key) {
-            turned.insert(key.to_owned());
+        if turned.remove(key) {
+            return;
         }
+        turned.insert(key.to_owned());
+        // Each leaves its own rows only: one at a time.
+        match key {
+            ACTIVE_KEY => turned.remove(IDLE_KEY),
+            IDLE_KEY => turned.remove(ACTIVE_KEY),
+            _ => false,
+        };
     }
 
     /// Close every row of tab N that starts closed and `task` knows. Example: tasks t1 and t2 opened, a
@@ -58,7 +66,7 @@ impl NmkFolds {
         let kept = |key: &String| {
             // A `docs/` folder's key is its document's and " docs"; no spec ID has a space.
             let node = key.split(' ').next().unwrap_or(key);
-            [ACTIVE_KEY, DONE_KEY].contains(&key.as_str()) || exists(node)
+            [ACTIVE_KEY, DONE_KEY, IDLE_KEY].contains(&key.as_str()) || exists(node)
         };
         self.n.retain(kept);
         self.documents.retain(kept);

@@ -112,6 +112,7 @@ fn nmk_doc_tree_unfinished_folded_and_opens_docs() {
         "it is on another row:\n{}",
         screen(&gui)
     );
+    shot(&mut gui, "gui-tints");
     println!("PASS joint: the step's row says what it waits for");
     close(gui);
 }

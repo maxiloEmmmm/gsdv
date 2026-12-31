@@ -8,7 +8,7 @@ use super::*;
 use gsdv_core::ago::ago;
 use gsdv_core::nmk_model::NmkFolds;
 use gsdv_core::nmk_read::{Flight, Live};
-use gsdv_core::nmk_view::{DocKind, MenuEntry, NmkView, NsView, QuestionView, Shown};
+use gsdv_core::nmk_view::{DocKind, MenuEntry, NmkView, NsView, QuestionView, Shown, Tint};
 
 /// Width of the tab column in points, e.g. "Documents".
 const TAB_WIDTH: f32 = 84.0;
@@ -115,6 +115,8 @@ enum Line {
         selected: bool,
         /// Dimmed text at the right edge, e.g. "7 Developing"; empty shows none.
         trailing: String,
+        /// The words in it that say where the work is, with their color, e.g. ("Developing", blue).
+        word: Option<(String, egui::Color32)>,
         /// What a click on its `>_` does, e.g. Some(Agent("n3")) for the N of a document; None: it
         /// has no `>_`.
         open: Option<Hit>,
@@ -269,6 +271,22 @@ pub(super) fn live_icon(live: Live) -> egui_antd::OfficialIcon {
     egui_antd::OfficialIcon::find(name, style).expect("bundled Ant icon")
 }
 
+/// The color of the words that say where work is, readable on the page. Example: Dev -> primary.
+fn tint(tint: Tint) -> egui::Color32 {
+    let back = theme::bg();
+    let dark = u16::from(back.r()) + u16::from(back.g()) + u16::from(back.b()) < 384;
+    match (tint, dark) {
+        (Tint::Idle, true) => egui::Color32::from_rgb(0xC4, 0xB5, 0xFD),
+        (Tint::Idle, false) => egui::Color32::from_rgb(0x7C, 0x3A, 0xED),
+        (Tint::Wait, true) => egui::Color32::from_rgb(0x5E, 0xD6, 0xE0),
+        (Tint::Wait, false) => egui::Color32::from_rgb(0x0E, 0x74, 0x90),
+        (Tint::Need, _) => theme::warning(),
+        (Tint::Dev | Tint::Verify, _) => theme::primary(),
+        (Tint::Land, _) => theme::success(),
+        (Tint::Stuck, _) => theme::danger(),
+    }
+}
+
 /// The color of [`live_icon`]: amber at work or waiting for the user, red after a failed turn,
 /// green idle, grey not running. Example: idle -> success green.
 pub(super) fn live_color(live: Live) -> egui::Color32 {
@@ -338,6 +356,7 @@ fn n_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLanguage
                 selected: false,
                 key: row.key,
                 trailing: String::new(),
+                word: None,
                 open: None,
             });
             continue;
@@ -362,6 +381,12 @@ fn n_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLanguage
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
+        let progress = below.progress("Δ");
+        let word = match (below.tint, row.tint) {
+            (Some(color), _) => Some((progress, tint(color))),
+            (None, Some(color)) => row.state.clone().map(|state| (state, tint(color))),
+            (None, None) => None,
+        };
         let selected = row.shown == Some(Shown::Here);
         lines.push(Line::Node {
             text: row.text,
@@ -400,6 +425,7 @@ fn n_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLanguage
             },
             key: row.key,
             trailing,
+            word,
         });
         let Some(n) = &row.n else {
             continue;
@@ -452,6 +478,7 @@ fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
             hit: Hit::Agent(m.id.clone()),
             selected: model.center.agent() == Some(m.id.as_str()),
             trailing: i18n::text(language, state).to_owned(),
+            word: None,
             open: Some(Hit::Agent(m.id.clone())),
         });
         lines.extend(note_lines(ns, &m.id));
@@ -504,6 +531,7 @@ fn doc_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLangua
             hit,
             selected: false,
             trailing: String::new(),
+            word: None,
             open: None,
         };
         let at = match &doc.kind {
@@ -544,6 +572,7 @@ fn doc_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLangua
             } else {
                 String::new()
             },
+            word: None,
             open: None,
         });
     }
@@ -702,6 +731,7 @@ fn paint_lines(
                         hit: row_hit,
                         selected,
                         trailing,
+                        word,
                         open,
                     } => {
                         // Leaves carry an icon in the caret's slot so titles line up.
@@ -713,6 +743,7 @@ fn paint_lines(
                             icon: Some(*icon),
                             color: color(*tone),
                             trailing: (!trailing.is_empty()).then_some(trailing),
+                            trailing_color: word.as_ref().map(|(text, ink)| (text.as_str(), *ink)),
                             end: open.is_some().then(|| end(agent)),
                             ..Default::default()
                         };

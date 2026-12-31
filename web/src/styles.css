@@ -1992,6 +1992,32 @@ textarea {
   font-size: 12px;
 }
 
+/* Where the work of a row of tab N is (`Tint` of gsdv). */
+.nmk-page__tint--idle {
+  color: #c4b5fd;
+}
+
+.nmk-page__tint--need {
+  color: #fbbf24;
+}
+
+.nmk-page__tint--dev,
+.nmk-page__tint--verify {
+  color: #93c5fd;
+}
+
+.nmk-page__tint--land {
+  color: #4ade80;
+}
+
+.nmk-page__tint--wait {
+  color: #5ed6e0;
+}
+
+.nmk-page__tint--stuck {
+  color: #ff8a8d;
+}
+
 .nmk-page__pause {
   display: flex;
   flex-wrap: wrap;

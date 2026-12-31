@@ -187,10 +187,10 @@ begin
     unclaimed = [main, shop].map { |ns| ns['n'].find { |line| line['text'] == 'shop' }&.values_at('done', 'state') }
     t.check(unclaimed == [[true, 'Unclaimed']] * 2, 'the project nobody claimed is behind the box of both NS', unclaimed)
     finished = main['n'].select { |line| line['done'] }.map { |line| line['text'] }
-    t.check(finished.include?('✓ 已完成步骤') && main['n'].first(2).map { |line| line.values_at('key', 'check') } == [['active only', false], ['done documents', false]], 'the boxes first; the finished ones are marked', main['n'])
+    t.check(finished.include?('✓ 已完成步骤') && main['n'].select { |line| line.key?('check') && !line['check'].nil? }.map { |line| line.values_at('key', 'check') }.last(2) == [['active only', false], ['done documents', false]], 'the boxes first; the finished ones are marked', main['n'])
     starts = main['n'].select { |line| line['node'] && !line['done'] }.map { |line| line.values_at('text', 'fold', 'title') }
     t.check(starts.first(4) == [['workspace', true, 'repository · workspace'], ['app', true, 'project · app'], ['work', false, 'task · work'], ['未完成步骤', nil, 'step · 未完成步骤']] &&
-            main['n'].find { |line| line['text'] == 'work' }['below'] == {'steps' => 1, 'moving' => 0, 'state' => nil, 'live' => nil}, 'how the rows start, their titles, what a closed task says', main['n'])
+            main['n'].find { |line| line['text'] == 'work' }['below'] == {'steps' => 1, 'moving' => 0, 'state' => nil, 'tint' => nil, 'live' => nil}, 'how the rows start, their titles, what a closed task says', main['n'])
     n1 = main['n'].last['n']
     t.check(n1['live'] == {'running' => false, 'activity' => 'unknown', 'spinning' => false, 'unconnected' => false}, 'n1 parked', n1)
     t.check(main['m'].map { |m| [m['id'], m['ks'], m['live']['running']] } == [['m1', 0, false]], 'tab M of Main', main['m'])

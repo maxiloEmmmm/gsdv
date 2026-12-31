@@ -3,7 +3,8 @@
 //! `docs/` folders closed; what the user turned is in [`NmkFolds`]. A closed row says what is under
 //! it ([`Below`]). What is finished, and what no NS claimed, shows in its place only while the box on
 //! the first line is ticked, and so does, at the end, what the user took off ([`super::removed`]). With
-//! the box 「仅活跃」 ticked only the rows whose N runs are left, under the documents above them.
+//! the box 「仅活跃」 ticked only the rows whose N runs are left, under the documents above them; with
+//! 「仅未激活」 only the steps to do that the user has not begun, and one of the two is on at a time.
 use super::removed::{Removed, removed};
 use super::title::node_title;
 use super::{DocKind, NRow, NmkView, NsView};
@@ -24,6 +25,44 @@ pub const DONE_KEY: &str = "done documents";
 /// Key of the box 「仅活跃」, off at first; no spec ID has a space.
 pub const ACTIVE_KEY: &str = "active only";
 
+/// Key of the box 「仅未激活」, off at first; no spec ID has a space.
+pub const IDLE_KEY: &str = "idle only";
+
+/// The color of the words that say where work is, for every front end, e.g. Dev for "开发中".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tint {
+    /// The user has not begun it: "未激活".
+    Idle,
+    /// The user has to add something first, e.g. "缺验收 case".
+    Need,
+    /// A K works on it: "开发中".
+    Dev,
+    /// It is verified or being accepted.
+    Verify,
+    /// It lands.
+    Land,
+    /// It waits for other work or a K: "联合验收，等 接口".
+    Wait,
+    /// Held, or its last run failed.
+    Stuck,
+}
+
+impl Tint {
+    /// The one of a change's state; None once it is closed. Example: Developing -> Dev.
+    fn of(state: &ChangeState) -> Option<Self> {
+        Some(match state {
+            ChangeState::Inactive => Self::Idle,
+            ChangeState::Developing => Self::Dev,
+            ChangeState::Verifying | ChangeState::Accepting => Self::Verify,
+            ChangeState::Landing => Self::Land,
+            ChangeState::Queued | ChangeState::Waiting(_) => Self::Wait,
+            ChangeState::Held(_) | ChangeState::Failed(_) => Self::Stuck,
+            ChangeState::Landed | ChangeState::Cancelled => return None,
+        })
+    }
+}
+
 /// What tab N lists, picked once per view model.
 #[derive(Debug, Clone, Default)]
 pub struct NTab {
@@ -32,6 +71,8 @@ pub struct NTab {
     open: Vec<bool>,
     /// The same with the box on: the finished ones and those no NS claimed too.
     all: Vec<bool>,
+    /// Its steps to do that the user has not begun, or stopped.
+    idle: Vec<bool>,
     /// Its N of no document, e.g. ["n1"]: created by name, or their document is gone.
     pub others: Vec<String>,
     /// What the user took off it.
@@ -48,6 +89,8 @@ pub struct Below {
     pub moving: usize,
     /// Where the only moving one is, in words, e.g. "开发中"; None for none or several.
     pub state: Option<String>,
+    /// The color of that state; Dev for several.
+    pub tint: Option<Tint>,
     /// The most urgent of the N below, when its own N is at nothing as urgent: waiting for the
     /// user, then after a failed turn, then at work.
     pub live: Option<Live>,
@@ -113,6 +156,10 @@ pub struct NLine {
     /// the user began it, "" before a change is opened. On any row: "Removed" when it was taken off,
     /// "Unclaimed" when no NS has it.
     pub state: Option<String>,
+    /// The color of `state`; None leaves it as quiet as the rest.
+    pub tint: Option<Tint>,
+    /// It is a step to do that the user has not begun, or stopped.
+    pub idle: bool,
     /// What is under it, on a closed row; in [`NmkView::n_lines_all`] on each that folds.
     pub below: Option<Below>,
     /// The title over its agent without the ID, e.g. "step · 导出 CSV"; "" on a line without one.
@@ -198,6 +245,8 @@ impl NTab {
             shown
         };
         let (open, all) = (listed(false), listed(true));
+        let waits = |(row, open): (&Row, &bool)| *open && row.level == Level::Step && !row.active;
+        let idle = tree.iter().zip(&open).map(waits).collect();
         let mut others: Vec<String> = ledger
             .agents
             .iter()
@@ -213,6 +262,7 @@ impl NTab {
         Self {
             open,
             all,
+            idle,
             others,
             removed: removed(tree, ledger, ns),
         }
@@ -253,8 +303,22 @@ impl NmkView {
     /// on its rows to put one back, so it gets none of those.
     fn n_lines_folded(&self, ns: &NsView, folds: Folds<'_>, language: AppLanguage) -> Vec<NLine> {
         let tab = &ns.n_tab;
-        let ticked = folds.mark(ACTIVE_KEY, false);
+        let (ticked, idle) = (folds.mark(ACTIVE_KEY, false), folds.mark(IDLE_KEY, false));
+        let steps = tab.idle.iter().filter(|step| **step).count();
         let mut lines = Vec::new();
+        if idle || steps > 0 {
+            lines.push(NLine {
+                text: i18n::text_with_arg(
+                    language,
+                    "Inactive only ({count})",
+                    "{count}",
+                    steps.to_string(),
+                ),
+                key: IDLE_KEY.to_owned(),
+                check: Some(idle),
+                ..NLine::default()
+            });
+        }
         if ticked || !ns.n.is_empty() {
             let runs = |id: &String| self.n_row(id).is_some_and(|n| n.live.running);
             let rows = self
@@ -280,6 +344,17 @@ impl NmkView {
         }
         if ticked {
             lines.extend(self.active_lines(tab, folds, language));
+            return lines;
+        }
+        if idle {
+            let shown = self.with_above(&tab.all, &tab.idle);
+            // Only these count under a closed row, too.
+            let only = NTab {
+                open: shown.clone(),
+                all: shown,
+                ..NTab::default()
+            };
+            lines.extend(self.tree_lines(&only, &only.open, false, folds, language));
             return lines;
         }
         let listed = match folds.lists(DONE_KEY, false) {
@@ -313,18 +388,37 @@ impl NmkView {
                 ..NLine::default()
             });
         }
+        lines.extend(self.tree_lines(tab, listed, true, folds, language));
+        lines.extend(tab.others.iter().filter_map(|id| self.agent_line(id)));
+        if removed > 0 && folds.lists(DONE_KEY, false) {
+            lines.extend(self.removed_lines(tab, folds, language));
+        }
+        lines
+    }
+
+    /// The lines of the `listed` documents as `folds` has them, with their `docs/` folders when
+    /// `files`. Example: shop open, its task closed -> ["shop", "docs/", "导出" (closed)].
+    fn tree_lines(
+        &self,
+        tab: &NTab,
+        listed: &[bool],
+        files: bool,
+        folds: Folds<'_>,
+        language: AppLanguage,
+    ) -> Vec<NLine> {
+        let mut lines = Vec::new();
         let start = |at: usize| starts_open(self.tree[at].level);
         let rows = self.fold_rows(
             listed,
             |at| folds.lists(&self.tree[at].node, start(at)),
-            |at| self.has_files(at),
+            |at| files && self.has_files(at),
         );
         for (at, fold) in rows {
             let fold = fold.map(|_| folds.mark(&self.tree[at].node, start(at)));
             let line = self.document_line(tab, at, (fold, folds), language);
             let done = line.done;
             lines.push(line);
-            if fold.is_none() || !folds.lists(&self.tree[at].node, start(at)) {
+            if !files || fold.is_none() || !folds.lists(&self.tree[at].node, start(at)) {
                 continue;
             }
             let files = self.folder_lines(at, |key| folds.lists(key, false));
@@ -348,11 +442,21 @@ impl NmkView {
                 }
             }));
         }
-        lines.extend(tab.others.iter().filter_map(|id| self.agent_line(id)));
-        if removed > 0 && folds.lists(DONE_KEY, false) {
-            lines.extend(self.removed_lines(tab, folds, language));
-        }
         lines
+    }
+
+    /// The `wanted` rows and those above them that `listed` has. Example: step a1 alone -> [shop, 导出,
+    /// a1]; a repository's only project shows through its repository.
+    fn with_above(&self, listed: &[bool], wanted: &[bool]) -> Vec<bool> {
+        let mut shown = vec![false; self.tree.len()];
+        for at in (0..self.tree.len()).filter(|at| listed[*at] && wanted[*at]) {
+            let mut up = Some(at);
+            while let Some(at) = up {
+                shown[at] = listed[at];
+                up = self.tree[at].parent;
+            }
+        }
+        shown
     }
 
     /// The lines with 「仅活跃」 ticked: each row whose N runs or is in the center, finished or not, under
@@ -362,18 +466,9 @@ impl NmkView {
         let center = self.center.agent();
         let wanted =
             |id: &str| center == Some(id) || self.n_row(id).is_some_and(|n| n.live.running);
-        let mut listed = vec![false; self.tree.len()];
-        for (at, row) in self.tree.iter().enumerate() {
-            if !tab.all[at] || !row.n.as_deref().is_some_and(wanted) {
-                continue;
-            }
-            let mut up = Some(at);
-            while let Some(at) = up {
-                // A repository's only project shows through its repository.
-                listed[at] = tab.all[at];
-                up = self.tree[at].parent;
-            }
-        }
+        let runs = |row: &Row| row.n.as_deref().is_some_and(wanted);
+        let runs: Vec<bool> = self.tree.iter().map(runs).collect();
+        let listed = self.with_above(&tab.all, &runs);
         let rows = listed.iter().enumerate().filter(|(_, listed)| **listed);
         let documents = rows.map(|(at, _)| self.document_line(tab, at, (None, folds), language));
         let others = tab.others.iter().filter(|id| wanted(id));
@@ -418,6 +513,14 @@ impl NmkView {
             }
             None => i18n::text(language, "Inactive").to_owned(),
         });
+        let tint = match row.flights.last() {
+            _ if state.is_none() || unclaimed && row.flights.is_empty() => None,
+            Some(flight) => Tint::of(&flight.state),
+            None if done => None,
+            None if !row.active => Some(Tint::Idle),
+            None if row.no_case || row.no_joint_case => Some(Tint::Need),
+            None => row.joint.as_ref().map(|_| Tint::Wait),
+        };
         let state = state.map(|state| with_joint(row, state, language));
         let n = row.n.as_deref().and_then(|id| self.n_row(id)).cloned();
         // A front end that folds by itself needs it on every row it can close.
@@ -446,6 +549,8 @@ impl NmkView {
             node: true,
             step,
             state,
+            tint,
+            idle: tab.idle.get(at).copied().unwrap_or_default(),
             no_m: row.marks_no_m(fold) && !unclaimed,
             no_m_below: row.without_m > 0 && !unclaimed,
             n,
@@ -485,6 +590,10 @@ impl NmkView {
             if let Some(state) = last.filter(|state| **state != ChangeState::Inactive) {
                 below.moving += 1;
                 below.state = (below.moving == 1).then(|| state.text(language));
+                below.tint = match below.moving {
+                    1 => Tint::of(state),
+                    _ => Some(Tint::Dev),
+                };
             }
         }
         below

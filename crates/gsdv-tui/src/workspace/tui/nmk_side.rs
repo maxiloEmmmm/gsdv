@@ -11,7 +11,7 @@ use gsdv_core::data::WorkspaceActivity;
 use gsdv_core::nmk_model::NmkFolds;
 use gsdv_core::nmk_read::Flight;
 use gsdv_core::nmk_read::Live;
-use gsdv_core::nmk_view::{DocKind, NmkView, NsLines, NsView, QuestionView, Shown};
+use gsdv_core::nmk_view::{DocKind, NmkView, NsLines, NsView, QuestionView, Shown, Tint};
 
 /// Page background, e.g. behind every row.
 pub(super) const BG: (u8, u8, u8) = (11, 16, 22);
@@ -151,8 +151,10 @@ struct Line {
     shown: Option<Shown>,
     /// Steps to do under a closed row, dimmed left of `mark`, e.g. "7".
     steps: String,
-    /// Dimmed text at the right edge, e.g. "12 min ago", a step's "Developing".
+    /// Text at the right edge, e.g. "12 min ago", a step's "Developing".
     age: String,
+    /// Its color, e.g. blue for "Developing"; dimmed at first.
+    age_fg: (u8, u8, u8),
     /// Dimmed text right of `age`, the first to go when the title has no room, e.g. "Active".
     note: &'static str,
     /// Amber text left of `age`, the last to go when the title has no room, e.g. "No M".
@@ -181,6 +183,7 @@ impl Line {
             shown: None,
             steps: String::new(),
             age: String::new(),
+            age_fg: DIM,
             note: "",
             mark: "",
             menu: None,
@@ -223,6 +226,19 @@ pub(super) fn put(
     }
     let text = termframe::text::pad_to_width(text, row.width);
     styled_overlay_text(frame, row.y, row.x, &text, fg, bg, bold);
+}
+
+/// The color of the words that say where work is, readable on every row. Example: Dev -> blue.
+fn tint(tint: Tint) -> (u8, u8, u8) {
+    match tint {
+        Tint::Idle => (196, 181, 253),
+        Tint::Need => AMBER,
+        Tint::Dev => (96, 165, 250),
+        Tint::Verify => (147, 197, 253),
+        Tint::Land => GREEN,
+        Tint::Wait => (94, 214, 224),
+        Tint::Stuck => RED,
+    }
 }
 
 /// A process as a glyph: ◐ at work, ? waiting for the user, ! after a failed turn, ● running,
@@ -659,6 +675,7 @@ fn n_lines(
                 line.note = i18n::text(language, "Active");
             }
             let word = row.state.filter(|_| !row.no_m).unwrap_or_default();
+            line.age_fg = below.tint.or(row.tint).map_or(DIM, tint);
             line.age = [below.progress("↻"), word]
                 .into_iter()
                 .filter(|part| !part.is_empty())
@@ -993,7 +1010,7 @@ fn paint_lines(
         }
         let room = right.saturating_sub(x + line.keep);
         let words = fit_words(line, room);
-        for (text, fg) in words.iter().zip([DIM, DIM, AMBER, DIM]) {
+        for (text, fg) in words.iter().zip([DIM, line.age_fg, AMBER, DIM]) {
             if !text.is_empty() {
                 edge(&mut right, &format!(" {text}"), fg, frame);
             }

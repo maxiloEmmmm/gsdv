@@ -95,29 +95,57 @@ const DONE_KEY = "done documents";
 /** Key of the box 「仅活跃」 of tab N among the turned rows (`ACTIVE_KEY` of gsdv). */
 const ACTIVE_KEY = "active only";
 
+/** Key of the box 「仅未激活」 (`IDLE_KEY` of gsdv); of it and 「仅活跃」 one is on at a time. */
+const IDLE_KEY = "idle only";
+
 /**
- * The lines of tab N with 「仅活跃」 ticked: its box, each row whose N runs or is `open`, and the
- * documents above them; none folds.
+ * The lines `wanted` takes and the documents above them, without the boxes.
  *
- * Example: [box, shop, 导出 (its N runs), its step, 退款] -> box, shop, 导出.
+ * Example: ([shop, 导出, its step, 退款], line is the step) -> shop, 导出, its step.
  */
-function activeNLines(all, open) {
+function withAbove(all, wanted) {
   const kept = new Set();
   const above = [];
-  for (const line of all) {
-    if (typeof line.check === "boolean") {
-      if (line.key === ACTIVE_KEY) {
-        kept.add(line);
-      }
-      continue;
-    }
+  for (const line of all.filter((row) => typeof row.check !== "boolean")) {
     above.length = Math.min(above.length, line.depth);
     above[line.depth] = line;
-    if (line.n && (line.n.live.running || line.n.id === open)) {
+    if (wanted(line)) {
       above.forEach((row) => kept.add(row));
     }
   }
-  return all.filter((line) => kept.has(line)).map((row) => ({ row, folds: false, folded: false }));
+  return all.filter((line) => kept.has(line));
+}
+
+/**
+ * The lines of tab N with 「仅活跃」 ticked: each row whose N runs or is `open`, and the documents above
+ * them; none folds.
+ *
+ * Example: [box, shop, 导出 (its N runs), its step, 退款] -> shop, 导出.
+ */
+function activeNLines(all, open) {
+  const lines = withAbove(all, (line) => line.n && (line.n.live.running || line.n.id === open));
+  return lines.map((row) => ({ row, folds: false, folded: false }));
+}
+
+/**
+ * The lines of tab N with 「仅未激活」 ticked: the steps not begun and the documents above them, folded as
+ * ever; a closed row counts only these steps.
+ *
+ * Example: 导出 closed, 2 of its 5 steps not begun -> shop, 导出 2.
+ */
+function idleNLines(all, isOpen) {
+  const lines = withAbove(all, (line) => line.idle);
+  return visibleTreeRows(lines, isOpen).map((shown) => {
+    const { row, folded } = shown;
+    if (!folded) {
+      return shown;
+    }
+    const at = lines.indexOf(row);
+    const end = lines.findIndex((line, index) => index > at && line.depth <= row.depth);
+    const under = lines.slice(at + 1, end < 0 ? undefined : end);
+    const below = { steps: under.filter((line) => line.idle).length };
+    return { ...shown, row: { ...row, below } };
+  });
 }
 
 /**
@@ -129,12 +157,20 @@ function activeNLines(all, open) {
  * "显示已完成（1）", shop, 导出.
  */
 function visibleNLines(all, turned, open) {
-  if (turned.has(ACTIVE_KEY)) {
-    return activeNLines(all, open);
+  const isOpen = (line) => Boolean(line.fold) !== turned.has(line.key);
+  const boxes = all.filter((line) => line.key === ACTIVE_KEY || line.key === IDLE_KEY);
+  const box = (row) => ({ row, folds: false, folded: false });
+  // Without its box, which goes with the last such row, there is no way to untick it.
+  const on = (key) => turned.has(key) && boxes.some((line) => line.key === key);
+  if (on(ACTIVE_KEY)) {
+    return [...boxes.map(box), ...activeNLines(all, open)];
+  }
+  if (on(IDLE_KEY)) {
+    return [...boxes.map(box), ...idleNLines(all, isOpen)];
   }
   const ticked = turned.has(DONE_KEY);
   const lines = all.filter((line) => ticked || !line.done);
-  return visibleTreeRows(lines, (line) => Boolean(line.fold) !== turned.has(line.key));
+  return visibleTreeRows(lines, isOpen);
 }
 
 /**
@@ -364,6 +400,9 @@ export default defineComponent({
       const next = new Set(props.tab.folds[tab]);
       if (!next.delete(key)) {
         next.add(key);
+        if (key === ACTIVE_KEY || key === IDLE_KEY) {
+          next.delete(key === ACTIVE_KEY ? IDLE_KEY : ACTIVE_KEY);
+        }
         if (key === DONE_KEY) {
           const tasks = lines.filter((line) => line.node && !line.step && line.fold === false);
           tasks.forEach((line) => next.delete(line.key));
@@ -535,7 +574,7 @@ export default defineComponent({
     }
 
     /**
-     * Tab N: the main dialogue, the boxes 「仅活跃」 and 「显示已完成」, each document with its N's colored state glyph
+     * Tab N: the main dialogue, the boxes 「仅未激活」, 「仅活跃」 and 「显示已完成」, each document with its N's colored state glyph
      * and `>_`, the other N. A closed row says how many steps to do are under it, what they are at and
      * the most urgent N.
      */
@@ -604,12 +643,12 @@ export default defineComponent({
                 <span class="nmk-page__row-title">{row.text}</span>
                 {below?.steps > 0 ? <span class="nmk-page__muted">{below.steps}</span> : null}
                 {renderNoM(row, folded)}
-                {moving ? <span class="nmk-page__muted">{moving}</span> : null}
+                {moving ? <span class={["nmk-page__muted", `nmk-page__tint--${below.tint}`]}>{moving}</span> : null}
                 {row.active && !row.no_m ? (
                   <span class="nmk-page__muted">{t("Active")}</span>
                 ) : null}
                 {row.state && !row.no_m ? (
-                  <span class="nmk-page__muted">{row.state}</span>
+                  <span class={["nmk-page__muted", `nmk-page__tint--${row.tint}`]}>{row.state}</span>
                 ) : null}
                 {opens ? <span class="nmk-page__open">{">_"}</span> : null}
               </div>,

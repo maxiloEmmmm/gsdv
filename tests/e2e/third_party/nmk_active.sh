@@ -21,6 +21,7 @@ set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
 require File.expand_path('tests/e2e/fixtures/nmk_v2_docs.rb')
+require File.expand_path('tests/e2e/fixtures/sgr_cells.rb')
 
 TASK = 'workspace#p001/t001'
 LEDGER = {doc_active: {workspace: false}, doc_owner: {'workspace#p001' => 'm1'},
@@ -124,6 +125,29 @@ NmkV2Tui.run('active', LEDGER) do |t|
   t.check(t.find_text(/▸ export .*>_/)[2] !~ /Inactive/, 'closed', t.screen)
   t.unfold('export')
   t.find_text(/后来加的 +Inactive/)
+
+  # Where work is has a color of its own; 「仅未激活」 leaves the steps not begun under their documents.
+  ink = lambda do |title, word|
+    row = t.find_text(/#{title} .*#{word}/)[1]
+    SgrCells.word_inks(t.screen_inks.lines[row - 1], word)[:word].first
+  end
+  inks = [ink.('后来加的', 'Inactive'), ink.('失败重试', 'Developing')]
+  t.check(inks == [[196, 181, 253], [96, 165, 250]], 'violet before it is begun, blue while a K works on it', inks)
+  upper = -> { t.screen.split('Pending (').first }
+  box = /\[ \] Inactive only \((\d+)\)/
+  count = t.find_text(box)[2][box, 1].to_i
+  t.click_text(box, offset: 1)
+  t.find_text('[✓] Inactive only')
+  t.unfold('draft')
+  t.find_text(/只有想法 +Inactive/)
+  t.check(upper.().scan(/ Inactive +>_/).size == count, 'it counts them', [count, t.screen])
+  t.check(%w[失败重试 docs/].none? { |text| upper.().include?(text) }, 'what is begun does not show', t.screen)
+  t.click_text('[✓] Inactive only', offset: 1)
+  t.find_text(/失败重试 +Developing/)
+  t.find_text(/▾ draft/)
+  t.click_text(/▾ draft/)
+  puts 'ok 「仅未激活」 leaves the steps not begun; the states have their colors'
+
   x, y, = t.find_text(/ export +([●○◐] )?>_/)
   t.right_click(x + 2, y)
   t.click_text('Begin')
@@ -172,6 +196,20 @@ NmkV2Tui.run('active', LEDGER) do |t|
   t.check(t.ledger.dig('agents', n, 'sessions') == session, 'the same session', t.ledger.dig('agents', n))
   t.keys('F7')
   puts 'ok the menu takes a row off tab N and puts it back, its N in the same session'
+
+  # 「仅活跃」 and 「仅未激活」 take each other's place.
+  t.click_text(/\[ \] Inactive only/, offset: 1)
+  t.find_text('[✓] Inactive only')
+  t.click_text(/\[ \] Running N only \(1\)/, offset: 1)
+  t.find_text('[✓] Running N only (1)')
+  t.find_text(/\[ \] Inactive only/)
+  t.check(upper.().match?(/ draft +● >_/) && !upper.().include?('export'), 'only the running N', t.screen)
+  t.click_text(/\[ \] Inactive only/, offset: 1)
+  t.find_text('[✓] Inactive only')
+  t.find_text('[ ] Running N only (1)')
+  t.click_text('[✓] Inactive only', offset: 1)
+  t.find_text(/ export .*>_/)
+  puts 'ok one of the two boxes at a time'
 
   row = t.run('c-main', ['unlist', draft, TASK])
   t.check(row['status'].zero? && row['out'].include?("移除了 #{draft}「draft」") && row['out'].match?(/没移除 #{TASK}：.*c1：先说不做/), 'one of two', row)

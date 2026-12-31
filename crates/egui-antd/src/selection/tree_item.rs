@@ -19,6 +19,8 @@ pub struct TreeItemOptions<'a> {
     pub icon_color: Option<Color32>,
     /// Short secondary annotation aligned to the far edge.
     pub trailing: Option<&'a str>,
+    /// A part of `trailing` in a color of its own, e.g. ("Developing", blue) of "7 Developing".
+    pub trailing_color: Option<(&'a str, Color32)>,
     /// What stands behind `trailing`, in columns of its own.
     pub end: Option<TreeItemEnd<'a>>,
 }
@@ -109,11 +111,18 @@ pub fn tree_item_with_title(
         }
         // Shortened to what the title leaves; nothing at all rather than a letter or two.
         if let Some(trailing) = options.trailing.filter(|_| room > 24.0) {
-            let mut job = egui::text::LayoutJob::simple_singleline(
-                trailing.to_owned(),
-                metrics.font(Size::Small),
-                theme.secondary_text(),
-            );
+            let quiet = theme.secondary_text();
+            let (part, color) = options.trailing_color.unwrap_or(("", quiet));
+            let (before, after) = match trailing.split_once(part) {
+                Some((before, after)) if !part.is_empty() => (before, after),
+                _ => (trailing, ""),
+            };
+            let mut job = egui::text::LayoutJob::default();
+            let colored = &trailing[before.len()..trailing.len() - after.len()];
+            for (text, color) in [(before, quiet), (colored, color), (after, quiet)] {
+                let format = egui::TextFormat::simple(metrics.font(Size::Small), color);
+                job.append(text, 0.0, format);
+            }
             job.wrap = egui::text::TextWrapping::truncate_at_width(room);
             let text = painter.layout_job(job);
             let at = Align2::RIGHT_CENTER.anchor_size(pos2(right, rect.center().y), text.size());

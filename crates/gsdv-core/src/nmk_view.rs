@@ -30,7 +30,7 @@ mod title;
 pub use docs::{DocKind, DocLine};
 pub use menu::{AgentOp, MenuEntry, MenuOp};
 pub(crate) use n_tab::starts_open;
-pub use n_tab::{ACTIVE_KEY, Below, DONE_KEY, NLine, NTab, Shown};
+pub use n_tab::{ACTIVE_KEY, Below, DONE_KEY, IDLE_KEY, NLine, NTab, Shown, Tint};
 pub use ns_line::NsLines;
 pub use removed::Removed;
 pub use title::AgentTitle;
