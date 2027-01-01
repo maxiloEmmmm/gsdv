@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Verifies that TUI proxy settings persist and restart open Agent PTYs with the new environment.
+# Verifies that TUI proxy settings persist and restart open Agent PTYs with the new environment, and that
+# the switches for what Codex brings along show and change its own config.toml.
 # Example: bash tests/e2e/third_party/tui_proxy_settings.sh target/release/gsdv
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
@@ -28,7 +29,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$test_home/bin" "$workspace"
+mkdir -p "$test_home/bin" "$test_home/.codex" "$workspace"
+codex_config="$test_home/.codex/config.toml"
+printf '%s\n' '# mine' '[features]' 'hooks = true # keep' '' '[[skills.config]]' 'name = "openai-docs"' 'enabled = false' >"$codex_config"
+chmod 600 "$codex_config"
 cat >"$test_home/bin/codex" <<'SH'
 #!/bin/sh
 printf 'all_proxy=%s|http_proxy=%s|https_proxy=%s|no_proxy=%s\n' \
@@ -81,7 +85,8 @@ for _ in $(seq 1 200); do
   sleep 0.02
 done
 pane="$(tmux_capture "$socket_name" "$target")"
-for label in 'Network Proxy' 'Enable proxy' 'Proxy URL' 'Mirror protocol' 'Additional no_proxy' 'Web password'; do
+for label in 'Network Proxy' 'Enable proxy' 'Proxy URL' 'Mirror protocol' 'Additional no_proxy' 'Web password' \
+  'Codex extras' 'for new chats' 'Plugins ' 'openai-docs' 'skill-creator' 'skill-installer' 'imagegen '; do
   grep -F "$label" <<<"$pane" >/dev/null || {
     printf 'FAIL: proxy form is missing %s\n%s\n' "$label" "$pane" >&2
     exit 1
@@ -130,6 +135,35 @@ jq -e '
 last_env="$(tail -n 1 "$env_log")"
 [[ "$last_env" == 'all_proxy=socks5://127.0.0.1:7891|http_proxy=http://127.0.0.1:7891|https_proxy=http://127.0.0.1:7891|no_proxy=192.168.0.0/16,127.0.0.1/8,.internal,10.0.0.0/8' ]] || {
   printf 'FAIL: restarted Agent received wrong proxy environment\n%s\n' "$last_env" >&2
+  exit 1
+}
+
+[[ "$(head -3 "$codex_config")" == $'# mine\n[features]\nhooks = true # keep' ]] && ! grep -F plugins "$codex_config" >/dev/null || {
+  echo 'FAIL: saving the proxy alone changed the configuration of Codex' >&2
+  exit 1
+}
+
+# The second button turns everything off but the images.
+tui_quick_action "$socket_name" "$target" Settings
+for _ in $(seq 1 200); do
+  pane="$(tmux_capture "$socket_name" "$target")"
+  grep -F '[Save, imagegen only]' <<<"$pane" >/dev/null && break
+  sleep 0.02
+done
+printf '%s\n' "$pane"
+read -r row column < <(awk '{ at = index($0, "[Save, imagegen only]"); if (at) print NR, at + 3 }' <<<"$pane")
+tmux -L "$socket_name" send-keys -t "$target" -l "$(printf '\033[<0;%d;%dM' "$column" "$row")"
+tmux -L "$socket_name" send-keys -t "$target" -l "$(printf '\033[<0;%d;%dm' "$column" "$row")"
+for _ in $(seq 1 200); do
+  grep -F 'plugins = false' "$codex_config" >/dev/null && break
+  sleep 0.02
+done
+cat "$codex_config"
+[[ "$(head -4 "$codex_config")" == $'# mine\n[features]\nhooks = true # keep\nplugins = false' ]] \
+  && [[ "$(grep -c 'enabled = false' "$codex_config")" == 3 ]] \
+  && ! grep -F imagegen "$codex_config" >/dev/null \
+  && [[ "$(ls -l "$codex_config" | cut -c1-10)" == '-rw-------' ]] || {
+  echo 'FAIL: the configuration of Codex is not what was asked for' >&2
   exit 1
 }
 

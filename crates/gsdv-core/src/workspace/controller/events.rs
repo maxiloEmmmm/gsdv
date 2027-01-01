@@ -14,6 +14,10 @@ pub enum AppEvent {
     /// The store file could not be read at start: it is kept as is and nothing is saved this
     /// session, e.g. "~/.gsdv/store: unknown variant `merged` … at line 3 column 20".
     StoreUnreadable(String),
+    /// Turn what Codex brings along on or off, asked for in Settings of either front end.
+    SetCodexExtras(crate::codex_extras::CodexExtras),
+    /// What Codex's config.toml says about it now, read or just written; Err names the file and why.
+    CodexExtras(Result<crate::codex_extras::CodexExtras, String>),
     /// Change the desktop layout in drain, e.g. choose Spotlight from the rail.
     SetSpotlight(bool),
     /// Reorder the Spotlight list in drain, as a leader change can navigate to another workspace.

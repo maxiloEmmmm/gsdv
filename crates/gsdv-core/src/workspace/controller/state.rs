@@ -51,6 +51,11 @@ pub struct WorkspaceController {
     /// Codex `[model_providers.<name>]` names of ~/.codex/config.toml loaded before rendering,
     /// offered by the TUI provider menu next to the built-in `openai`. Example: ["acme"].
     pub codex_provider_names: Vec<String>,
+    /// What Codex's config.toml says about its plugins and built-in skills, as last read; None before
+    /// Settings was open. Written only by `AppEvent::CodexExtras`.
+    pub codex_extras: Option<Result<crate::codex_extras::CodexExtras, String>>,
+    /// That file is being read or written: nothing else starts on it, and Settings waits.
+    pub codex_extras_busy: bool,
     /// View seen by the last view-change file check: the route and a key of what is shown
     /// inside it (NMK selection, the frontend's own view); a different view queues a check.
     pub file_check_route: Option<(AppRoute, u64)>,
@@ -171,6 +176,8 @@ impl WorkspaceController {
             default_agent_kind: agent_launch.kind,
             claude_provider_names: crate::claude_provider::names(),
             codex_provider_names: crate::data::load_codex_model_provider_names(),
+            codex_extras: None,
+            codex_extras_busy: false,
             file_check_route: None,
             pending_runtime_settings_save: false,
             pending_language_settings_save: false,

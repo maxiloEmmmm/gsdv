@@ -656,6 +656,8 @@ pub(super) enum TuiAppAction {
         mirror_proxy_protocol: bool,
         /// The web page's password, e.g. "0000", or "" for none; a change restarts its server.
         web_password: String,
+        /// What of Codex's own stays on; None when its file could not be read.
+        codex: Option<gsdv_core::codex_extras::CodexExtras>,
     },
     /// Add one Agent quick reply to the shared list. Example: "go" -> `[.., "go"]`.
     AddQuickReply(String),
@@ -1149,7 +1151,12 @@ impl WorkspaceApp {
                 no_proxy,
                 mirror_proxy_protocol,
                 web_password,
+                codex,
             } => {
+                let codex = codex.filter(|want| self.ctl.codex_extras != Some(Ok(*want)));
+                if let Some(want) = codex {
+                    self.ctl.start_codex_extras(Some(want));
+                }
                 let before = self.ctl.runtime_settings.remote_server_settings();
                 self.ctl.runtime_settings.remote_server_password = web_password.trim().to_owned();
                 if self.ctl.runtime_settings.remote_server_settings() != before {
@@ -1389,6 +1396,16 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                         browser.selected_file = Some(path);
                     }
                     self.tui.dirty = true;
+                }
+            }
+            AppEvent::Workspace(event @ WorkspaceEvent::CodexExtras(_)) => {
+                self.app.handle_app_event(AppEvent::Workspace(event));
+                if std::mem::take(&mut self.tui.settings_waiting) {
+                    let form = network_settings_form(self.app);
+                    self.app.open_tui_layer(TuiLayer::Form(form));
+                    self.tui.dirty = true;
+                } else if let Some(Err(error)) = &self.app.ctl.codex_extras {
+                    self.app.ctl.push_toast(error.clone(), ToastLevel::Error);
                 }
             }
             AppEvent::TuiDirectory(event) => self.tui.directory_event(event, self.app),
@@ -2189,6 +2206,8 @@ struct TuiState {
     workflow_browser: WorkflowBrowser,
     /// TUI Column View 目录浏览状态。
     directory_browser: DirectoryBrowser,
+    /// Settings was asked for and opens when Codex's file has been read.
+    settings_waiting: bool,
     /// Dir 与 Workflow 共用的 Markdown 编辑工作台集合。
     markdown_workbenches: MarkdownWorkbenches,
     /// 保存成功后才允许执行的 Markdown 导航。
@@ -2253,6 +2272,7 @@ impl TuiState {
             helix_primary_mouse_down: false,
             workflow_browser: WorkflowBrowser::default(),
             directory_browser: DirectoryBrowser::default(),
+            settings_waiting: false,
             markdown_workbenches: MarkdownWorkbenches::default(),
             pending_markdown_navigation: None,
             quit_requested: false,
@@ -4686,8 +4706,9 @@ impl TuiState {
             }
             HitAction::PomodoroMenu => self.open_pomodoro_menu(x, y, app),
             HitAction::OpenSettings => {
-                app.open_tui_layer(TuiLayer::Form(network_settings_form(app)));
-                self.dirty = true;
+                // Opens when Codex's file has been read.
+                app.ctl.start_codex_extras(None);
+                self.settings_waiting = true;
             }
             HitAction::OpenWorkflow => {
                 app.set_tui_page(Page::Workflow);
@@ -7590,6 +7611,7 @@ fn submit_form(
             no_proxy: form_text(form, 3),
             // Field 4 is the heading.
             web_password: form_text(form, 5),
+            codex: settings::codex_extras(form, second),
         }),
         FormSubmit::WorkflowAddProject { index, spec_path } => {
             let request = WorkflowMutationRequest::AddProject {

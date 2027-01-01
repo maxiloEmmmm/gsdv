@@ -650,6 +650,18 @@ fn chinese_text(source: &'static str) -> &'static str {
         }
         "Listen address" => "监听地址",
         "Port" => "端口",
+        "Codex extras" => "Codex 自带的东西",
+        "Plugins" => "插件",
+        "Plugins (pages, sites, pets, sound, video…)" => "插件（网页、建站、宠物、声音、视频…）",
+        "openai-docs (OpenAI documentation)" => "openai-docs（查 OpenAI 文档）",
+        "skill-creator (write skills)" => "skill-creator（写技能）",
+        "skill-installer (install skills)" => "skill-installer（装技能）",
+        "imagegen (generate images)" => "imagegen（生成图片）",
+        "imagegen only" => "只留 imagegen",
+        "[Save, imagegen only]" => "[保存，只留 imagegen]",
+        "Edits Codex's config.toml, for new chats." => {
+            "改的是 Codex 的 config.toml，新开的对话生效。"
+        }
         "Web page" => "网页",
         "empty: no login" => "留空不用登录",
         "Web password" => "网页密码",
@@ -1630,6 +1642,20 @@ fn japanese_text(source: &'static str) -> &'static str {
         }
         "Listen address" => "待ち受けアドレス",
         "Port" => "ポート",
+        "Codex extras" => "Codex 付属の機能",
+        "Plugins" => "プラグイン",
+        "Plugins (pages, sites, pets, sound, video…)" => {
+            "プラグイン（ページ、サイト、ペット、音声、動画…）"
+        }
+        "openai-docs (OpenAI documentation)" => "openai-docs（OpenAI ドキュメント）",
+        "skill-creator (write skills)" => "skill-creator（スキル作成）",
+        "skill-installer (install skills)" => "skill-installer（スキル導入）",
+        "imagegen (generate images)" => "imagegen（画像生成）",
+        "imagegen only" => "imagegen だけ残す",
+        "[Save, imagegen only]" => "[保存、imagegen だけ残す]",
+        "Edits Codex's config.toml, for new chats." => {
+            "Codex の config.toml を変更します。新しい会話から有効です。"
+        }
         "Web page" => "Web ページ",
         "empty: no login" => "空ならログイン不要",
         "Web password" => "Web パスワード",

@@ -230,6 +230,21 @@ impl WorkspaceController {
                 .await;
         });
     }
+    /// Read Codex's own switches in the background, or write them first; one at a time, the answer is
+    /// `AppEvent::CodexExtras`. Example: Settings opens -> None; "imagegen only" -> Some(ONLY_IMAGEGEN).
+    pub fn start_codex_extras(&mut self, want: Option<crate::codex_extras::CodexExtras>) {
+        use crate::codex_extras::{load, save};
+        if std::mem::replace(&mut self.codex_extras_busy, true) {
+            return;
+        }
+        let events = self.events.clone();
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let result = crate::task::spawn_blocking(move || want.map_or_else(load, save))
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()));
+            let _ = events.send(AppEvent::CodexExtras(result));
+        });
+    }
     /// Dispatches network settings persistence away from update.
     pub fn spawn_network_settings_save(&self, settings: NetworkSettings) {
         crate::task::spawn_on(&self.workspace.background_runtime, async move {

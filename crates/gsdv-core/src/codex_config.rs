@@ -36,11 +36,16 @@ fn user_instructions(launch: &AgentLaunchConfig) -> Result<Option<String>, Strin
     if let Some(value) = launch.codex_launch_value("developer_instructions") {
         return Ok(Some(value));
     }
-    let Some(path) = config_path(std::env::var_os("CODEX_HOME"), crate::home::home_dir()) else {
+    let Some(path) = user_config_path() else {
         return Ok(None);
     };
     let profile = profile_arg(&launch.coder_args).or(launch.codex_launch_value("profile"));
     read_instructions(&path, profile.as_deref())
+}
+
+/// The config file of the user's Codex. Example: -> Some("/home/u/.codex/config.toml").
+pub(crate) fn user_config_path() -> Option<PathBuf> {
+    config_path(std::env::var_os("CODEX_HOME"), crate::home::home_dir())
 }
 
 /// Codex config file: `$CODEX_HOME/config.toml`, else `~/.codex/config.toml`.

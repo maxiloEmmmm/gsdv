@@ -11,6 +11,8 @@ doctest = false
 similar = "2.7"
 # Reads the user's Codex config.toml (codex_config). 0.8 is already built for gsdv-typst; only `parse` is needed.
 toml = { version = "0.8", default-features = false, features = ["parse"] }
+# Edits single keys of that file and leaves the rest as written (codex_extras); the version toml 0.8 uses.
+toml_edit = "0.22"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 axum = { version = "0.8.9", features = ["ws"] }
 uiloop = { path = "../uiloop" }

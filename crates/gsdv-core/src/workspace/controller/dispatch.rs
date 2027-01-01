@@ -524,6 +524,12 @@ impl WorkspaceController {
             AppEvent::Nmk(event) => self.workspace.handle(event),
             AppEvent::NmkPresentation(event) => self.apply_nmk_presentation(event),
             AppEvent::WorkspaceStoreSaved(result) => self.workspace_store_saved(result),
+            AppEvent::SetCodexExtras(want) => self.start_codex_extras(Some(want)),
+            AppEvent::CodexExtras(result) => {
+                self.codex_extras_busy = false;
+                self.codex_extras = Some(result);
+                self.mark_render_dirty();
+            }
             AppEvent::StoreUnreadable(reason) => {
                 self.store_unreadable = Some(reason);
                 self.mark_render_dirty();

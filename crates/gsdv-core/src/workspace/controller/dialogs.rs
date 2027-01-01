@@ -17,6 +17,7 @@ impl WorkspaceController {
         let is_settings = matches!(dialog, Some(AppDialog::Settings));
         if is_settings && !was_settings {
             self.network_settings_dialog_baseline = Some(self.workspace.network_settings.clone());
+            self.start_codex_extras(None);
         } else if was_settings && !is_settings {
             self.network_settings_dialog_baseline = None;
         }

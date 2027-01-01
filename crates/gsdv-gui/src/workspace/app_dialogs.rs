@@ -6,6 +6,7 @@
 use super::app_dialog_forms::*;
 use super::*;
 use egui_antd::{TextKind, typography};
+use gsdv_core::codex_extras::{CodexExtra, CodexExtras};
 use gsdv_core::nmk_view::NmkAction;
 pub(super) use gsdv_core::workspace::model::dialog::{DialogAction, DialogCommand};
 
@@ -984,6 +985,15 @@ impl GsdvGuiApp {
                                 {
                                     self.ctl.pending_remote_server_restart = true;
                                 }
+                            }
+                            ui.add_space(6.0);
+                            if let Some(want) = codex_extras_editor(
+                                ui,
+                                self.ctl.codex_extras.as_ref(),
+                                self.ctl.codex_extras_busy,
+                                language,
+                            ) {
+                                self.ctl.queue_app_event(WorkspaceEvent::SetCodexExtras(want));
                             }
                             ui.add_space(6.0);
                             if font_settings_editor(
@@ -2059,6 +2069,45 @@ fn agent_model_provider_picker(
         response.mark_changed();
     }
     response
+}
+
+/// What Codex brings along, a box each, and a button that leaves only images. Returns what the user asks
+/// for; the boxes show Codex's file. Example: plugins on, its box clicked -> the same with plugins off.
+fn codex_extras_editor(
+    ui: &mut Ui,
+    now: Option<&Result<CodexExtras, String>>,
+    busy: bool,
+    language: AppLanguage,
+) -> Option<CodexExtras> {
+    let tr = |key| i18n::text(language, key);
+    typography(ui, TextKind::Strong, tr("Codex extras"));
+    ui.add_space(4.0);
+    let now = match now? {
+        Ok(now) => *now,
+        Err(error) => {
+            typography(ui, TextKind::Warning, error);
+            return None;
+        }
+    };
+    let mut want = now;
+    ui.add_enabled_ui(!busy, |ui| {
+        for extra in CodexExtra::ALL {
+            let mut on = now.is_on(extra);
+            if egui_antd::checkbox(ui, tr(extra.label()), &mut on).changed() {
+                want = want.with(extra, on);
+            }
+        }
+        ui.add_space(4.0);
+        if secondary_action(ui, tr("imagegen only")).clicked() {
+            want = CodexExtras::ONLY_IMAGEGEN;
+        }
+    });
+    typography(
+        ui,
+        TextKind::Secondary,
+        tr("Edits Codex's config.toml, for new chats."),
+    );
+    (want != now).then_some(want)
 }
 
 /// 绘制运行时设置，适用于重绘、Agent 与番茄钟行为。

@@ -5,6 +5,7 @@ pub mod ago;
 pub mod board;
 pub mod claude_provider;
 pub mod codex_config;
+pub mod codex_extras;
 pub mod data;
 pub mod file_log;
 pub mod file_sink;
