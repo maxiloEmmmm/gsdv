@@ -69,7 +69,7 @@ NmkV2Tui.run('tui-nmk-agents', LEDGER) do |t|
   form = lambda do |role|
     t.keys('F7')
     t.nmk_menu('Role settings')
-    t.click_text(/Main +[▸>›]/, offset: 1)
+    t.click_text(/Main +Global defaults/, offset: 1)
     t.click_text(role == 'M' ? /M: (codex|claude) ·/ : %r{Main dialogue / N: (codex|claude) ·}, offset: 1)
     t.find_text('empty inherits')
   end
@@ -247,7 +247,7 @@ NmkV2Tui.run('tui-nmk-agents', LEDGER) do |t|
   talk = %w[c-main n1].to_h { |id| [id, last_session.call(id)['thread']] }
   t.saved('both sessions') { |l| talk.all? { |id, thread| l.dig('agents', id, 'sessions', 'codex') == thread } }
   t.keys('F7')
-  t.click_text(/d1 m1 question 1/, offset: 1)
+  t.click_text(/d1 (in talk )?m1 question 1/, offset: 1)
   t.wait_for('d1 pasted into c-main') { t.rows('c-main', '.inputs').any? { |row| row['text'].include?('这是待确认 d1') } }
   t.codex_record(talk['n1'], [t.said('user', '导出要不要带表头')])
   form.call('N')
