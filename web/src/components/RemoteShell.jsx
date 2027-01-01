@@ -1865,7 +1865,7 @@ export default defineComponent({
           kind: "nmk-page",
           title: "NMK",
           workspaceId: workspace.workspace_id,
-          // The NS whose tabs show and which tab (n, m, documents), kept across tab switches.
+          // The NS whose tabs show and which tab (n, m, documents, machines), kept across tab switches.
           selectedNs: null,
           nsTab: "n",
           // The rows the user turned from how their list starts them, kept by this browser.

@@ -116,6 +116,10 @@ impl NmkTui {
                 .workspace
                 .nmk_remember_tab(&path, &self.side.ns, self.side.tab);
         }
+        // While it shows it is read again each second.
+        if self.model.is_some() && self.side.tab == nmk_side::Tab::Machines {
+            self.side.machines = app.ctl.workspace.nmk_look_at_machines(&path);
+        }
         let center = self
             .model
             .as_ref()

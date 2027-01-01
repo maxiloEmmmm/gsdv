@@ -332,6 +332,19 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
   - 机器登记在 `<工作区>/.gsdv/machines.json`；租约是「机器 + 资源」，资源模式为 shared / exclusive，`*` 表示整台机器。
   - 租约存在 `.gsdv/leases.json`，永不过期，也没有排队。
   - `gsdv lease list|acquire|take|release` 经 hook socket 交给运行中的 gsdv。K 用 `gsdv lease --as kNN …`，持有人是 `<工作区目录名>/<M>/<kNN>`。
+- **`lease-list` 的输出**（工作区自己的 `Makefile` 也按它写；「机器」标签读它，`nmk_machines.rs`）：标准输出只有一个 JSON，机器按要显示的顺序排：
+
+  ```json
+  {"machines": [
+    {"machine": "lab1", "address": "10.0.0.5", "usage": "Linux",
+     "leases": [{"info": {"holder": "ws/m1/k4", "purpose": "验证上传"}, "since": "2027-01-01T08:00:00+08:00",
+                 "claims": {"svc-a": "exclusive", "svc-b": "shared"}}]}]}
+  ```
+
+  - 必须有：`machines`，每台的 `machine`，每个租约的 `info.holder` 和 `claims`（资源名 → `exclusive` / `shared`，`*` 是整台）。没有租约时 `leases` 是空数组。其余没有就不显示。
+  - 也认这几种写法：机器名 `name`，说明 `description`，`"disabled": true` 表示停用；持有人直接写在租约的 `holder`；租约用 `resources` 代替 `claims`，每个资源各带时间：`{"svc-a": {"mode": "exclusive", "since": "…"}}`。
+  - 要在 1 秒左右返回、只读、不改任何东西；失败时退出码非零，原因写在标准错误的第一行。
+- **「机器」标签**（`workspace/nmk/machines.rs`）：只在有人看着它时读，从上一次开始算每秒一次，上一次没返回不发下一次，10 秒没返回就结束它；离开标签（Web 上还有切走浏览器页）就不再读。记的是 gsdv 的租约就直接读 gsdv 的，不起进程。
 - gsdv 不部署、不核对测试机：K 占用机器、部署自己的分支、测试、释放，然后用 `--on 机器 --evidence 文件` 交付。
 
 ## 命令

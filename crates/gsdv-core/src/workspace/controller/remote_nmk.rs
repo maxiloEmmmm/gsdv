@@ -50,6 +50,7 @@ impl WorkspaceController {
         let result = match request {
             NmkApiRequest::Snapshot(workspace_id) => self.remote_nmk_snapshot(&workspace_id),
             NmkApiRequest::Overview(workspace_id) => self.remote_nmk_overview(&workspace_id),
+            NmkApiRequest::Machines(workspace_id) => self.remote_nmk_machines(&workspace_id),
             NmkApiRequest::Action(action) => return self.remote_nmk_action(action, reply),
             NmkApiRequest::Input(input) => self.remote_nmk_input(input),
             NmkApiRequest::Key(target, key) => self.remote_nmk_key(&target, key),
@@ -171,6 +172,20 @@ impl WorkspaceController {
         let path = self.workspace.slots[index].data.path.clone();
         let overview = self.workspace.nmk_overview_model(&path, self.app_language);
         Ok(RemoteApiPayload::Nmk(NmkApiPayload::Overview(overview)))
+    }
+
+    /// The test machines of a workspace as last read; asking again within a second keeps them fresh.
+    /// Example: "abc" the first time -> Waiting, soon after lab1 and lab2.
+    fn remote_nmk_machines(
+        &mut self,
+        workspace_id: &str,
+    ) -> Result<RemoteApiPayload, RemoteApiError> {
+        let index = self
+            .remote_nmk_workspace(workspace_id)
+            .ok_or_else(remote_nmk_not_found)?;
+        let path = self.workspace.slots[index].data.path.clone();
+        let machines = self.workspace.nmk_look_at_machines(&path);
+        Ok(RemoteApiPayload::Nmk(NmkApiPayload::Machines(machines)))
     }
 
     /// A click of the page, applied by the NMK runtime right here in the drain (the shared

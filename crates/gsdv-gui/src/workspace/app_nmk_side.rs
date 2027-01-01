@@ -1,21 +1,22 @@
 //! The left part of the desktop NMK view (docs/nmk-v2.md §7): the NS as tabs
-//! ([`app_nmk_ns_tabs`](super::app_nmk_ns_tabs)), the shown NS's tabs N / M / 文档 side by side, the
+//! ([`app_nmk_ns_tabs`](super::app_nmk_ns_tabs)), the shown NS's tabs N / M / 文档 / 机器 side by side, the
 //! filters of tab N as chips and the tab's rows, and below the global 待确认 list grouped by NS and the
 //! document change feed. It says what the rows are ([`super::app_nmk_rows`] paints them) and reports
 //! what is clicked ([`Hit`]); the view applies it.
 use super::app_nmk::NmkGui;
-use super::app_nmk_keys::{Row, Rows, mark};
+use super::app_nmk_keys::{Row, Rows, TABS, mark};
 use super::app_nmk_rows::{Chip, Item, Lead, Line, Tag, Tone, chips, list, outlined};
 use super::*;
 use gsdv_core::ago::ago;
+use gsdv_core::nmk_machines::{MachineLine, Machines, Taken};
 use gsdv_core::nmk_model::NmkFolds;
 use gsdv_core::nmk_read::{Flight, Live};
 use gsdv_core::nmk_view::{
     ACTIVE_KEY, DocKind, IDLE_KEY, MenuEntry, NmkView, NsView, QuestionView, Shown, Tint,
 };
 
-/// Height of the bar with the tabs N / M / 文档 in points.
-const TABS: f32 = 30.0;
+/// Height of the bar with the tabs N / M / 文档 / 机器 in points.
+const TABS_HEIGHT: f32 = 22.0;
 
 pub(super) use gsdv_core::nmk_model::NsTab as Tab;
 
@@ -78,16 +79,16 @@ pub(super) fn side(
     let whole = ui.available_height();
     let top = ui.cursor().top();
     super::app_nmk_ns_tabs::ns_tabs(ui, model, state, language, hit);
-    ui.add_space(8.0);
+    ui.add_space(4.0);
     tabs(ui, state, language, hit);
-    ui.add_space(8.0);
+    ui.add_space(4.0);
     let mut rows = Vec::new();
     if state.tab == Tab::N
         && let Some(ns) = model.ns(&state.ns)
     {
         let filters = filters(model, ns, folds, language);
         chips(ui, &filters, &state.keys, &mut rows, hit);
-        ui.add_space(8.0);
+        ui.add_space(4.0);
     }
     // The lists under the NS keep their share of the whole height.
     let used = ui.cursor().top() - top;
@@ -96,14 +97,14 @@ pub(super) fn side(
     StripBuilder::new(ui)
         .clip(true)
         .size(Size::exact(upper))
-        .size(Size::exact(13.0))
+        .size(Size::exact(7.0))
         .size(Size::remainder())
         .vertical(|mut strip| {
             strip.cell(|ui| tab_rows(ui, model, (state, folds), rows, language, hit));
             strip.cell(|ui| {
                 let rule = ui.max_rect();
                 let line = Stroke::new(1.0, theme::border());
-                ui.painter().hline(rule.x_range(), rule.top() + 4.0, line);
+                ui.painter().hline(rule.x_range(), rule.top() + 3.0, line);
             });
             strip.cell(|ui| {
                 let lines = bottom_lines(model, language);
@@ -124,17 +125,16 @@ fn age(at: Option<u64>, language: AppLanguage) -> String {
 }
 
 /// The tabs of the shown NS, side by side on one ground as wide as the lists, the chosen one raised.
-/// Example: tab M on -> "N", ["M"], "Documents".
+/// Example: tab M on -> "N", ["M"], "Documents", "Machines".
 fn tabs(ui: &mut Ui, state: &NmkGui, language: AppLanguage, hit: &mut Option<Hit>) {
-    let size = egui::vec2(ui.available_width() - 8.0, TABS);
+    let size = egui::vec2(ui.available_width() - 8.0, TABS_HEIGHT);
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(bar, 7.0, theme::surface());
-    let all = [Tab::N, Tab::M, Tab::Documents];
-    let width = bar.width() / all.len() as f32;
-    for (at, tab) in all.into_iter().enumerate() {
+    ui.painter().rect_filled(bar, 5.0, theme::surface());
+    let width = bar.width() / TABS.len() as f32;
+    for (at, tab) in TABS.into_iter().enumerate() {
         let left = bar.left() + width * at as f32;
-        let rect = Rect::from_min_size(egui::pos2(left, bar.top()), egui::vec2(width, TABS));
-        let rect = rect.shrink(3.0);
+        let rect = Rect::from_min_size(egui::pos2(left, bar.top()), egui::vec2(width, TABS_HEIGHT));
+        let rect = rect.shrink(2.0);
         let name = tab_name(tab, language);
         let on = state.tab == tab;
         let id = ui.scope_id().with(("nmk-tab", name));
@@ -145,16 +145,16 @@ fn tabs(ui: &mut Ui, state: &NmkGui, language: AppLanguage, hit: &mut Option<Hit
                 let edge = Stroke::new(1.0, theme::primary_border());
                 let ground = theme::primary_soft();
                 let inside = egui::StrokeKind::Inside;
-                ui.painter().rect(rect, 5.0, ground, edge, inside);
+                ui.painter().rect(rect, 4.0, ground, edge, inside);
                 theme::primary()
             }
             false if response.hovered() => {
-                ui.painter().rect_filled(rect, 5.0, theme::hover());
+                ui.painter().rect_filled(rect, 4.0, theme::hover());
                 theme::text()
             }
             false => theme::muted(),
         };
-        let font = egui::FontId::proportional(13.0);
+        let font = egui::FontId::proportional(12.0);
         let center = egui::Align2::CENTER_CENTER;
         ui.painter().text(rect.center(), center, name, font, ink);
         if state.keys.on(&Hit::Tab(tab)) {
@@ -208,6 +208,7 @@ fn tab_rows(
         Tab::N => n_lines(model, ns, folds, language),
         Tab::M => m_lines(model, ns, language),
         Tab::Documents => doc_lines(model, ns, folds, language),
+        Tab::Machines => machine_lines(&state.machines, folds, language),
     });
     // The open agent's row comes into view once: then the wheel is the user's.
     let center = model.center.agent();
@@ -233,6 +234,7 @@ fn tab_name(tab: Tab, language: AppLanguage) -> &'static str {
         Tab::N => "N",
         Tab::M => "M",
         Tab::Documents => i18n::text(language, "Documents"),
+        Tab::Machines => i18n::text(language, "Machines"),
     }
 }
 
@@ -501,6 +503,43 @@ fn doc_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLangua
         lines.push(Line::Item(Box::new(item)));
     }
     lines
+}
+
+/// 机器: each machine with how much of it is taken and who holds something there, what for and since
+/// when; an opened one says where it is and what each holds. Example: ["lab1" [Free], "lab2" [Partly in
+/// use], "m1 / k4" "c12 upload" "12 min ago"].
+fn machine_lines(machines: &Machines, folds: &NmkFolds, language: AppLanguage) -> Vec<Line> {
+    let color = |taken| match taken {
+        Taken::Free => theme::success(),
+        Taken::Partly => theme::warning(),
+        Taken::Whole => theme::danger(),
+        Taken::Off => theme::muted(),
+    };
+    let lines = gsdv_core::nmk_machines::lines(machines, folds, language);
+    let lines = lines.into_iter().map(|line| match line {
+        MachineLine::Say(text, problem) => match problem {
+            true => Line::Text(text, Tone::Warn),
+            false => Line::Text(text, Tone::Muted),
+        },
+        MachineLine::Machine(machine, open) => {
+            let hit = Hit::Fold(machine.name.clone());
+            let mut item = Item::new(machine.name.clone(), Some(hit));
+            item.key.clone_from(&machine.name);
+            item.fold = Some(open);
+            let state = machine.taken.text(language);
+            item.tags.push(Tag::new(state, color(machine.taken)));
+            Line::Item(Box::new(item))
+        }
+        MachineLine::Holder(holder) => {
+            let mut item = Item::new(holder.what.clone(), None);
+            item.before.clone_from(&holder.who);
+            item.depth = 1;
+            item.tags.push(Tag::quiet(age(holder.since, language)));
+            Line::Item(Box::new(item))
+        }
+        MachineLine::About(text) | MachineLine::Claims(text) => Line::Under(text),
+    });
+    lines.collect()
 }
 
 /// A 待确认 row, its age at the right edge. Example: "d1 m1:k13" "只导出 CSV 吗？" "12 min ago"; one that is

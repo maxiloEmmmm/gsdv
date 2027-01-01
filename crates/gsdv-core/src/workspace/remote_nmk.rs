@@ -1,5 +1,5 @@
 //! The NMK page of the remote Web UI (docs/nmk-v2.md §7): the overview page, the NS tabs with their
-//! tabs N / M / 文档, the global 待确认 list grouped by NS, the workspace pause, and each NMK agent's
+//! tabs N / M / 文档 / 机器, the global 待确认 list grouped by NS, the workspace pause, and each NMK agent's
 //! conversation, input and Live Panels, addressed by NMK agent id (`c-main`, `n1`, `m1`; K never).
 //!
 //! Handlers here only parse requests and forward them through the remote request -> drain path
@@ -17,6 +17,7 @@ use super::remote_board::{BoardFeed, PageBoard};
 use super::terminal_host::TerminalRemoteKey;
 use crate::data::{AppLanguage, WorkspaceActivity};
 use crate::nmk_ledger::EnvironmentPause;
+use crate::nmk_machines::Machines;
 use crate::nmk_overview::Overview;
 use crate::nmk_read::{Flight, Live, MRow};
 use crate::nmk_tree::Level;
@@ -110,6 +111,8 @@ pub enum NmkApiRequest {
     Snapshot(String),
     /// The overview page of a workspace, by workspace id; the first one has its journal read.
     Overview(String),
+    /// The test machines of a workspace, by workspace id; asking keeps them fresh.
+    Machines(String),
     /// An action of an NS tab or the 待确认 list, e.g. a click on d155.
     Action(NmkWebAction),
     /// Text for an agent; an agent without a process is started first.
@@ -135,6 +138,8 @@ pub enum NmkApiPayload {
     Snapshot(NmkSnapshot),
     /// The overview page's model; None until the workspace's NMK view exists.
     Overview(Option<Arc<Overview>>),
+    /// The test machines as last read.
+    Machines(Arc<Machines>),
     /// An action was carried out; for one that opened a document's N, that N, e.g. Some("n3").
     Done(Option<String>),
     /// The agent's activity and panels with the state they were read at and the workspace they are in;
@@ -524,6 +529,7 @@ pub(super) fn nmk_routes() -> Router<RemoteApiState> {
         .route("/api/nmk/ws", get(nmk_snapshot_ws_handler))
         .route("/api/nmk/overview", get(nmk_overview_handler))
         .route("/api/nmk/overview/ws", get(nmk_overview_ws_handler))
+        .route("/api/nmk/machines/ws", get(nmk_machines_ws_handler))
         .route("/api/nmk/action", post(nmk_action_handler))
         .route("/api/nmk/agent/input", post(nmk_agent_input_handler))
         .route("/api/nmk/agent/image", post(nmk_agent_image_handler))
@@ -558,7 +564,10 @@ pub(super) fn nmk_payload_response(payload: NmkApiPayload) -> axum::response::Re
         NmkApiPayload::Done(agent) => {
             Json(serde_json::json!({"ok": true, "agent": agent})).into_response()
         }
-        NmkApiPayload::Panels(_) | NmkApiPayload::PanelImage(_) | NmkApiPayload::Look(_) => {
+        NmkApiPayload::Machines(_)
+        | NmkApiPayload::Panels(_)
+        | NmkApiPayload::PanelImage(_)
+        | NmkApiPayload::Look(_) => {
             remote_error_response(remote_internal_error("not an answer of this route"))
         }
     }
@@ -678,6 +687,30 @@ async fn nmk_overview_ws_handler(
             let json = overview_json(Some(&overview));
             *sent = Some((overview, json.clone()));
             Some(json)
+        })
+    })
+}
+
+/// Handles `GET /api/nmk/machines/ws`: the test machines, then again each time they changed; gsdv reads
+/// them about each second while such a socket is open.
+///
+/// Example: m1/k4 leases lab1 -> one more frame with its holder.
+async fn nmk_machines_ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<RemoteApiState>,
+    query: Result<Query<NmkWorkspaceQuery>, QueryRejection>,
+) -> axum::response::Response {
+    let query = match query_payload(query) {
+        Ok(query) => query,
+        Err(response) => return response,
+    };
+    let request = RemoteApiRequest::Nmk(NmkApiRequest::Machines(query.workspace_id));
+    ws.on_upgrade(|socket| {
+        stream_changed_snapshots(socket, state, request, |result| match result {
+            RemoteApiResult::Ok(RemoteApiPayload::Nmk(NmkApiPayload::Machines(machines))) => {
+                serde_json::to_string(&*machines).ok()
+            }
+            _ => None,
         })
     })
 }

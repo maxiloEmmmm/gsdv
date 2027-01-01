@@ -18,6 +18,9 @@ pub struct NmkFolds {
     /// Those of 文档.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     documents: BTreeSet<String>,
+    /// The machines opened in 机器, by name.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    machines: BTreeSet<String>,
 }
 
 impl NmkFolds {
@@ -33,6 +36,12 @@ impl NmkFolds {
         self.documents.contains(key)
     }
 
+    /// Whether what is under the machine `name` shows all; it starts closed. Example: "lab1" opened in
+    /// 机器 -> true.
+    pub fn machine_open(&self, name: &str) -> bool {
+        self.machines.contains(name)
+    }
+
     /// Turn row `key` of `tab` over: open to closed or back. M has no rows that fold. Of
     /// 「仅活跃」 and 「仅未激活」 the one ticked unticks the other. Example: (N,
     /// "shop") -> n: {"shop"}, closed; again -> {}, open as it starts.
@@ -40,6 +49,7 @@ impl NmkFolds {
         let turned = match tab {
             NsTab::N => &mut self.n,
             NsTab::Documents => &mut self.documents,
+            NsTab::Machines => &mut self.machines,
             NsTab::M => return,
         };
         if turned.remove(key) {

@@ -397,7 +397,7 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
         wheel(&mut gui, release.center(), 0.0, 40.0);
     }
     let main = wait_for(&mut gui, "Main in reach", 20, |h| {
-        find_exact(h, "Main", 200.0..660.0)
+        find_exact(h, "Main", 185.0..660.0)
     });
     click(&mut gui, main.center());
     let n1 = wait_for(&mut gui, "n1's row", 60, |h| {

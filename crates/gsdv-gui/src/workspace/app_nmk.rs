@@ -87,6 +87,8 @@ pub(super) struct NmkGui {
     pub(super) keys: super::app_nmk_keys::Keys,
     /// The shown tab, e.g. Tab::M.
     pub(super) tab: Tab,
+    /// The machines as last read, while the tab 「机器」 shows.
+    pub(super) machines: Arc<gsdv_core::nmk_machines::Machines>,
     /// The agent whose row has been scrolled into view since the center shows it, e.g. "n3".
     pub(super) revealed: Option<String>,
     /// The overview page: tab, window, selection.
@@ -189,6 +191,10 @@ impl GsdvGuiApp {
         self.ctl
             .workspace
             .nmk_remember_tab(&path, &self.nmk.ns, self.nmk.tab);
+        // While it shows it is read again each second.
+        if self.nmk.tab == Tab::Machines {
+            self.nmk.machines = self.ctl.workspace.nmk_look_at_machines(&path);
+        }
         let before = (self.nmk.ns.clone(), self.nmk.tab);
         let mut hit = None;
         let id = ui.make_persistent_id("nmk-view");
@@ -247,6 +253,7 @@ impl GsdvGuiApp {
         // By a click or a key: the agent last opened of the tab shows again, its row in view.
         if self.nmk.ns == before.0 && self.nmk.tab != before.1 {
             self.nmk.revealed = None;
+            ui.ctx().request_repaint();
             let (ns, tab) = (&self.nmk.ns, self.nmk.tab);
             if let Some(id) = self.ctl.workspace.nmk_come_back(&path, ns, tab) {
                 self.nmk_act(&path, NmkAction::ReturnTo(id));

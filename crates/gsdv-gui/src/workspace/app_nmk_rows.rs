@@ -11,27 +11,27 @@ use egui_antd::{IconColors, IconStyle, OfficialIcon};
 use gsdv_core::nmk_read::Live;
 
 /// Height of a row in points.
-const ROW: f32 = 28.0;
+const ROW: f32 = 22.0;
 /// Indent of one level of a tree.
-const INDENT: f32 = 16.0;
+const INDENT: f32 = 12.0;
 /// Space at both ends inside a row.
-const PAD: f32 = 6.0;
+const PAD: f32 = 4.0;
 /// The place of a caret or an icon before the title.
-const SLOT: f32 = 20.0;
+const SLOT: f32 = 16.0;
 /// Size of the icons.
-const ICON: f32 = 14.0;
+const ICON: f32 = 12.0;
 /// Width of the button that opens an agent, from the row's right end.
-const BUTTON: f32 = 30.0;
+const BUTTON: f32 = 24.0;
 /// Text size of a title.
-const TITLE: f32 = 13.0;
+const TITLE: f32 = 12.0;
 /// Text size of everything beside it.
-const SMALL: f32 = 12.0;
+const SMALL: f32 = 11.0;
 /// How much lower the small text is centered, to stand on the line of the title.
-const DROP: f32 = 1.0;
+const DROP: f32 = 0.5;
 /// Height of a tag.
-const TAG: f32 = 18.0;
+const TAG: f32 = 15.0;
 /// Points of a title that the tags leave, about seven Chinese characters.
-const TITLE_KEEP: f32 = 96.0;
+const TITLE_KEEP: f32 = 88.0;
 /// A tag narrower than this says nothing and is left out.
 const TAG_LEAST: f32 = 34.0;
 
@@ -170,6 +170,8 @@ pub(super) enum Line {
     Group(String),
     /// A sentence without a click, wrapped, e.g. "没有待确认".
     Text(String, Tone),
+    /// More about the row above, quiet and wrapped, e.g. "独占：svc-a、svc-b".
+    Under(String),
     /// A row.
     Item(Box<Item>),
 }
@@ -208,7 +210,7 @@ pub(super) fn badge(
     from_right: bool,
     ground: Color32,
 ) -> f32 {
-    let width = (text.size().x + 10.0).max(TAG);
+    let width = (text.size().x + 8.0).max(TAG);
     let left = if from_right { x - width } else { x };
     let rect = Rect::from_min_size(pos2(left, y - TAG / 2.0), vec2(width, TAG));
     ui.painter().rect_filled(rect, TAG / 2.0, ground);
@@ -252,13 +254,13 @@ pub(super) fn chips(
         return;
     }
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
         for chip in chips {
             let color = |quiet: Color32| if chip.on { theme::primary() } else { quiet };
             let name = line(ui, chip.name, SMALL, color(theme::text()), 200.0);
             let count = chip.count.to_string();
             let count = line(ui, &count, SMALL, color(theme::muted()), 80.0);
-            let size = vec2(name.size().x + count.size().x + 5.0 + 18.0, 24.0);
+            let size = vec2(name.size().x + count.size().x + 4.0 + 14.0, 18.0);
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
             response.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::CheckBox, true, chip.on, &chip.tip)
@@ -275,8 +277,8 @@ pub(super) fn chips(
                 Stroke::new(1.0, edge),
                 egui::StrokeKind::Inside,
             );
-            let end = put(ui.painter(), name, rect.left() + 9.0, rect.center().y);
-            put(ui.painter(), count, end + 5.0, rect.center().y);
+            let end = put(ui.painter(), name, rect.left() + 7.0, rect.center().y);
+            put(ui.painter(), count, end + 4.0, rect.center().y);
             if keys.on(&chip.hit) {
                 let around = rect.expand(2.0);
                 let frame = Stroke::new(1.5, theme::primary());
@@ -327,7 +329,8 @@ pub(super) fn list(
                         waits,
                     } => section(ui, title, *count, *waits, at > 0),
                     Line::Group(name) => group(ui, name),
-                    Line::Text(text, tone) => sentence(ui, text, *tone),
+                    Line::Text(text, tone) => sentence(ui, text, *tone, 0.0),
+                    Line::Under(text) => sentence(ui, text, Tone::Muted, SLOT + INDENT),
                     Line::Item(item) => {
                         let response = row(ui, item, keys, hit);
                         if reveal && item.has_center() {
@@ -352,9 +355,9 @@ pub(super) fn list(
 /// A section's header: its name in bold with the count behind it, set off from what is above.
 fn section(ui: &mut Ui, title: &str, count: usize, waits: bool, set_off: bool) {
     if set_off {
-        ui.add_space(8.0);
+        ui.add_space(4.0);
         let width = ui.available_width();
-        let (rule, _) = ui.allocate_exact_size(vec2(width, 9.0), Sense::hover());
+        let (rule, _) = ui.allocate_exact_size(vec2(width, 5.0), Sense::hover());
         ui.painter().hline(
             rule.x_range(),
             rule.top(),
@@ -375,28 +378,28 @@ fn section(ui: &mut Ui, title: &str, count: usize, waits: bool, set_off: bool) {
             false => theme::primary(),
         };
         let text = line(ui, &count.to_string(), SMALL, color, 60.0);
-        badge(ui, text, (end + 8.0, rect.center().y), false, faint(color));
+        badge(ui, text, (end + 6.0, rect.center().y), false, faint(color));
     }
 }
 
 /// A name over a group of rows. Example: "会员中心" over its two questions.
 fn group(ui: &mut Ui, name: &str) {
-    let size = vec2(ui.available_width(), 22.0);
+    let size = vec2(ui.available_width(), 18.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let text = line(ui, name, SMALL, theme::muted(), rect.width() - 2.0 * PAD);
     put(ui.painter(), text, rect.left() + PAD, rect.center().y);
 }
 
-/// A wrapped sentence under a row or in an empty section.
-fn sentence(ui: &mut Ui, text: &str, tone: Tone) {
-    let width = (ui.available_width() - 2.0 * PAD - SLOT).max(40.0);
+/// A wrapped sentence under a row or in an empty section, `indent` points from the left.
+fn sentence(ui: &mut Ui, text: &str, tone: Tone, indent: f32) {
+    let width = (ui.available_width() - 2.0 * PAD - SLOT - indent).max(40.0);
     let font = FontId::proportional(SMALL);
     let text = ui
         .painter()
         .layout(text.trim().to_owned(), font, tone.ink(), width);
-    let size = vec2(ui.available_width(), text.size().y + 8.0);
+    let size = vec2(ui.available_width(), text.size().y + 4.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let at = rect.min + vec2(PAD, 4.0);
+    let at = rect.min + vec2(PAD + indent, 2.0);
     ui.painter().galley(at, text, tone.ink());
 }
 
@@ -483,17 +486,17 @@ fn ground(
         false => None,
     };
     if let Some(fill) = fill {
-        ui.painter().rect_filled(rect, 6.0, fill);
+        ui.painter().rect_filled(rect, 4.0, fill);
     }
     if item.has_center() {
-        let bar = Rect::from_min_size(rect.min + vec2(0.0, 5.0), vec2(3.0, rect.height() - 10.0));
+        let bar = Rect::from_min_size(rect.min + vec2(0.0, 4.0), vec2(3.0, rect.height() - 8.0));
         ui.painter().rect_filled(bar, 1.5, theme::primary());
     }
     if let (true, Some(button)) = (over, button) {
-        let place = Rect::from_center_size(button.rect.center(), vec2(24.0, 22.0));
+        let place = Rect::from_center_size(button.rect.center(), vec2(20.0, 18.0));
         let ground = faint(theme::primary());
         ui.painter()
-            .rect_filled(place, CornerRadius::same(5), ground);
+            .rect_filled(place, CornerRadius::same(4), ground);
     }
 }
 
@@ -505,15 +508,15 @@ fn content(ui: &Ui, rect: Rect, item: &Item, button: Option<&egui::Response>) ->
     match (item.fold, item.lead) {
         (Some(open), _) => {
             let name = if open { "down" } else { "right" };
-            icon(ui, outlined(name), at, 10.0, theme::muted());
+            icon(ui, outlined(name), at, 9.0, theme::muted());
         }
         (None, Lead::Icon(shape, color)) => icon(ui, shape, at, ICON, color),
         (None, Lead::Dot(Some(color))) => {
-            ui.painter().circle_filled(at, 3.5, color);
+            ui.painter().circle_filled(at, 3.0, color);
         }
         (None, Lead::Dot(None)) => {
             let ring = Stroke::new(1.25, theme::muted().gamma_multiply(0.8));
-            ui.painter().circle_stroke(at, 3.0, ring);
+            ui.painter().circle_stroke(at, 2.75, ring);
         }
         (None, Lead::Empty) => {}
     }
@@ -537,16 +540,16 @@ fn content(ui: &Ui, rect: Rect, item: &Item, button: Option<&egui::Response>) ->
         );
         right = button.rect.left();
         if let Some(live) = item.agent {
-            let at = pos2(right - 7.0, y);
+            let at = pos2(right - 6.0, y);
             icon(ui, live_icon(live), at, ICON - 1.0, live_color(live));
         }
         // The place of the state stays free without one, so that the tags end in one column.
-        right -= 20.0;
+        right -= 16.0;
     }
     if !item.before.is_empty() {
         let room = (right - left) * 0.5;
         let text = line(ui, &item.before, SMALL, theme::muted(), room);
-        left = put(ui.painter(), text, left, y + DROP) + 8.0;
+        left = put(ui.painter(), text, left, y + DROP) + 6.0;
     }
     let ink = item.tone.ink();
     let whole = line(ui, &item.title, TITLE, ink, f32::INFINITY);
@@ -555,11 +558,11 @@ fn content(ui: &Ui, rect: Rect, item: &Item, button: Option<&egui::Response>) ->
     for (text, color) in tags.into_iter().rev() {
         right = match color {
             Some(color) => {
-                let width = text.size().x + 12.0;
+                let width = text.size().x + 8.0;
                 let place =
                     Rect::from_min_size(pos2(right - width, y - TAG / 2.0), vec2(width, TAG));
                 ui.painter().rect_filled(place, 4.0, faint(color));
-                put(ui.painter(), text, place.left() + 6.0, y);
+                put(ui.painter(), text, place.left() + 4.0, y);
                 place.left() - 4.0
             }
             None => {
@@ -586,7 +589,7 @@ fn fit(ui: &Ui, tags: &[Tag], room: f32) -> (Vec<(Arc<egui::Galley>, Option<Colo
     let mut shown = Vec::new();
     let mut cut = false;
     for tag in tags.iter().rev() {
-        let around = if tag.color.is_some() { 16.0 } else { 8.0 };
+        let around = if tag.color.is_some() { 12.0 } else { 8.0 };
         let ink = tag.color.unwrap_or(theme::muted());
         let mut text = line(ui, &tag.text, SMALL, ink, f32::INFINITY);
         if text.size().x + around > room {

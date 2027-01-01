@@ -50,9 +50,13 @@ fn arrows_walk_the_tab_bar_and_the_rows() {
     };
     wait_for(&mut gui, "the folded tree of 文档", 20, |h| root(h));
     assert!(m1(&gui).is_none());
-    // The last tab stays.
-    press(&mut gui, &[Key::ArrowRight]);
-    assert!(root(&gui).is_some(), "past the last tab:\n{}", screen(&gui));
+    // The last tab, 机器, stays.
+    press(&mut gui, &[Key::ArrowRight, Key::ArrowRight]);
+    wait_for(&mut gui, "tab 机器", 20, |h| {
+        find(h, "这个工作区只在本机测试")
+    });
+    press(&mut gui, &[Key::ArrowLeft]);
+    wait_for(&mut gui, "文档 again", 20, |h| root(h));
 
     // Into the rows: Right unfolds, Left folds, then goes back to the bar and changes the tab.
     press(&mut gui, &[Key::ArrowDown, Key::ArrowRight]);

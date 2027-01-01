@@ -12,21 +12,21 @@ use egui_antd::{IconColors, IconStyle, OfficialIcon};
 use gsdv_core::nmk_view::{NmkView, NsLines, NsView};
 
 /// Height of a tab in points.
-const HEIGHT: f32 = 34.0;
+const HEIGHT: f32 = 24.0;
 /// Space between two tabs, and between two rows of them.
 const GAP: f32 = 4.0;
 /// Space left and right inside a tab.
-const PAD: f32 = 10.0;
+const PAD: f32 = 7.0;
 /// Width of the state icon with its gap.
-const ICON: f32 = 20.0;
+const ICON: f32 = 16.0;
 /// Width kept at the right end for the counts of hidden NS.
-const MORE: f32 = 44.0;
+const MORE: f32 = 36.0;
 /// Text size of a name.
-const NAME: f32 = 14.0;
+const NAME: f32 = 12.0;
 /// Text size of the counts.
-const COUNTS: f32 = 12.0;
+const COUNTS: f32 = 11.0;
 /// Points of the wheel that scroll one row of tabs.
-const WHEEL: f32 = 40.0;
+const WHEEL: f32 = 28.0;
 
 /// The texts of a tab: the name, then each count with its icon and color.
 #[derive(Clone)]
@@ -38,17 +38,17 @@ struct Texts {
 }
 
 impl Texts {
-    /// Width of a count's badge: its icon and its text. Example: a question mark and "2" -> 33.
+    /// Width of a count's badge: its icon and its text. Example: a question mark and "2" -> 27.
     fn badge(icon: Option<&str>, text: &egui::Galley) -> f32 {
-        let icon = if icon.is_some() { 14.0 } else { 0.0 };
-        text.size().x + 12.0 + icon
+        let icon = if icon.is_some() { 12.0 } else { 0.0 };
+        text.size().x + 8.0 + icon
     }
 
     /// Width of the tab.
     fn width(&self) -> f32 {
         let counts = self.counts.iter();
         let counts: f32 = counts
-            .map(|(icon, text, _)| Self::badge(*icon, text) + 5.0)
+            .map(|(icon, text, _)| Self::badge(*icon, text) + 4.0)
             .sum();
         2.0 * PAD + ICON + self.name.size().x + counts
     }
@@ -175,22 +175,22 @@ fn tab(
     };
     let edge = Stroke::new(1.0, edge);
     ui.painter()
-        .rect(rect, 6.0, ground, edge, egui::StrokeKind::Inside);
+        .rect(rect, 4.0, ground, edge, egui::StrokeKind::Inside);
     let left = rect.left() + PAD;
     let y = rect.center().y;
-    let icon = Rect::from_center_size(pos2(left + 7.0, y), vec2(14.0, 14.0));
+    let icon = Rect::from_center_size(pos2(left + 6.0, y), vec2(12.0, 12.0));
     let ink = IconColors::solid(live_color(ns.main_live));
     live_icon(ns.main_live).paint(ui, icon, ink);
     let mut at = put(ui.painter(), texts.name.clone(), left + ICON, y);
     for (icon, text, color) in &texts.counts {
-        at += 5.0;
-        let ground = Rect::from_min_size(pos2(at, y - 9.0), vec2(Texts::badge(*icon, text), 18.0));
-        ui.painter().rect_filled(ground, 9.0, faint(*color));
-        let mut start = at + 6.0;
+        at += 4.0;
+        let ground = Rect::from_min_size(pos2(at, y - 7.5), vec2(Texts::badge(*icon, text), 15.0));
+        ui.painter().rect_filled(ground, 7.5, faint(*color));
+        let mut start = at + 4.0;
         if let Some(icon) = icon {
-            let place = Rect::from_center_size(pos2(start + 5.0, y), vec2(11.0, 11.0));
+            let place = Rect::from_center_size(pos2(start + 5.0, y), vec2(10.0, 10.0));
             outlined(icon).paint(ui, place, IconColors::solid(*color));
-            start += 14.0;
+            start += 12.0;
         }
         put(ui.painter(), text.clone(), start, y);
         at = ground.right();
@@ -213,7 +213,7 @@ fn more(ui: &mut Ui, rect: Rect, icon: &str, count: usize) -> egui::Response {
     let label = count.to_string();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     let center = rect.center();
-    let at = Rect::from_center_size(center - vec2(9.0, 0.0), vec2(12.0, 12.0));
+    let at = Rect::from_center_size(center - vec2(9.0, 0.0), vec2(10.0, 10.0));
     if let Some(icon) = OfficialIcon::find(icon, IconStyle::Outlined) {
         icon.paint(ui, at, IconColors::solid(theme::primary()));
     }

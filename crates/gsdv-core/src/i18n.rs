@@ -121,6 +121,19 @@ fn chinese_text(source: &'static str) -> &'static str {
         "{asked} to confirm · {open} under way" => "待确认 {asked} · 在途变更 {open}",
         "Pending ({count})" => "待确认（{count}）",
         "Documents" => "文档",
+        "Machines" => "机器",
+        "Free" => "空闲",
+        "Partly in use" => "占了一部分",
+        "Whole machine in use" => "整台占用",
+        "Out of use" => "停用",
+        "Reading the machines..." => "正在读取机器…",
+        "This workspace tests on this computer only" => "这个工作区只在本机测试，没有测试机",
+        "How tests use machines is not settled yet" => "测试机怎么用还没定",
+        "No machines registered" => "还没有登记机器",
+        "Exclusive: {names}" => "独占：{names}",
+        "Shared: {names}" => "共用：{names}",
+        "the whole machine" => "整台机器",
+        ", " => "、",
         "Confirm resume" => "确认恢复",
         "NMK paused by {detail}" => "NMK 已暂停（{detail}）",
         "Stalled" => "停摆",
@@ -1095,6 +1108,23 @@ fn japanese_text(source: &'static str) -> &'static str {
         "{asked} to confirm · {open} under way" => "確認待ち {asked} · 進行中の変更 {open}",
         "Pending ({count})" => "確認待ち（{count}）",
         "Documents" => "ドキュメント",
+        "Machines" => "マシン",
+        "Free" => "空き",
+        "Partly in use" => "一部使用中",
+        "Whole machine in use" => "全体を使用中",
+        "Out of use" => "停止中",
+        "Reading the machines..." => "マシンを読み込み中…",
+        "This workspace tests on this computer only" => {
+            "このワークスペースはこのコンピューターだけでテストします"
+        }
+        "How tests use machines is not settled yet" => {
+            "テスト用マシンの使い方はまだ決まっていません"
+        }
+        "No machines registered" => "登録されたマシンはありません",
+        "Exclusive: {names}" => "占有：{names}",
+        "Shared: {names}" => "共有：{names}",
+        "the whole machine" => "マシン全体",
+        ", " => "、",
         "Confirm resume" => "再開を確認",
         "NMK paused by {detail}" => "NMK 一時停止中（{detail}）",
         "Stalled" => "停滞",

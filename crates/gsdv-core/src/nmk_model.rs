@@ -378,6 +378,8 @@ pub enum NsTab {
     M,
     /// 文档: its unfinished document tree.
     Documents,
+    /// 机器: the workspace's test machines, the same under every NS.
+    Machines,
 }
 
 /// Where the user was in the NMK view, so that gsdv opens there again. Example: {ns: "shop", tab:
@@ -400,7 +402,7 @@ pub struct NmkPlace {
     /// column is 8); None follows the window.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub side_width: Option<u16>,
-    /// The rows the user folded or unfolded in tab N and 文档.
+    /// The rows the user folded or unfolded in tab N, 文档 and 机器.
     pub folds: NmkFolds,
 }
 

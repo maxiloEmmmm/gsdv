@@ -65,6 +65,19 @@ pub enum Setup {
     Local,
 }
 
+/// Where the machines of a workspace and who holds them are told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// By the `lease-list` of the workspace's own Makefile.
+    Own,
+    /// By gsdv's lease set.
+    Gsdv,
+    /// Nowhere: it tests on this computer only.
+    Local,
+    /// Nothing is chosen yet.
+    Unsettled,
+}
+
 impl Gate {
     /// Whether every agent may start. Example: Passed -> true; Discussing -> false.
     pub fn passed(self) -> bool {
@@ -126,6 +139,26 @@ pub fn sync(workspace: &Path) -> std::io::Result<Check> {
     };
     write_line(&agents, &doc, line)?;
     Ok(Check::Passed)
+}
+
+/// Who tells the machines of `workspace`, as recorded, else as its Makefile has it; it only reads.
+/// Example: [`OWN_LINE`] -> Own; [`GSDV_SEPARATE_LINE`] -> Gsdv; an empty root -> Unsettled.
+pub fn source(workspace: &Path) -> std::io::Result<Source> {
+    let doc = read_or_empty(&workspace.join("AGENTS.md"))?;
+    let local = &LOCAL_LINE[LINE_PREFIX.len()..];
+    if let Some(value) = recorded(&doc).filter(|value| *value != LEGACY_PROVIDING) {
+        return Ok(match value {
+            _ if value.starts_with("gsdv") => Source::Gsdv,
+            _ if value.starts_with(local) => Source::Local,
+            _ => Source::Own,
+        });
+    }
+    let makefile = read_or_empty(&workspace.join("Makefile"))?;
+    Ok(match own_targets(&makefile).len() == TARGETS.len() {
+        true => Source::Own,
+        false if has_include(&makefile) => Source::Gsdv,
+        false => Source::Unsettled,
+    })
 }
 
 /// Record the user's choice (`gsdv lease setup`): gsdv's set writes lease.mk and the include,

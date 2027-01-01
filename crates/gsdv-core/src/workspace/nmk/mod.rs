@@ -32,6 +32,7 @@ mod ledger;
 mod line;
 mod listing;
 mod load_check;
+mod machines;
 mod mail_archive;
 mod node_n;
 mod nodes;
@@ -69,6 +70,7 @@ mod workspace_env;
 mod worktree;
 pub use cmd::{Look, Texts, What};
 pub use lease::{LeaseEvent, LeaseSlot};
+pub use machines::MachineEvent;
 pub use nodes::{NmkInput, RoleChoice, StopM, WorkspaceNodes};
 pub use spec_agent::{TOKEN_ENV as SPEC_TOKEN_ENV, spec_token};
 pub use workspace_env::{EnvDone, EnvState};
@@ -128,6 +130,8 @@ pub enum RuntimeEvent {
     TerminalEvent(PathBuf, String, u128, TerminalRuntimeEvent),
     /// A `gsdv lease` call, or the files it needed read off the drain.
     Lease(Box<lease::LeaseEvent>),
+    /// The machines of a workspace for the tab 「机器」: their next look is due or has ended.
+    Machines(PathBuf, machines::MachineEvent),
     /// A job of the workspace's lease gate files finished: (workspace, outcome).
     WorkspaceEnv(PathBuf, workspace_env::EnvDone),
     /// A background job of the verification and landing line finished (worktree, `result`
@@ -371,6 +375,7 @@ impl WorkspaceRuntime {
                 TerminalRuntimeEventKind::Output | TerminalRuntimeEventKind::Repaint => {}
             },
             RuntimeEvent::Lease(event) => self.nmk_lease(*event),
+            RuntimeEvent::Machines(path, event) => self.nmk_machines(&path, event),
             RuntimeEvent::WorkspaceEnv(path, done) => self.workspace_env_done(&path, done),
             RuntimeEvent::Line(done) => self.nmk_line_done(*done),
             RuntimeEvent::Spec(event) => self.nmk_spec_event(event),

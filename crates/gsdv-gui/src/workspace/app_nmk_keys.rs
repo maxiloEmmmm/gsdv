@@ -10,7 +10,7 @@ use egui::{EventFilter, Key, Modifiers};
 use gsdv_core::nmk_view::{NmkView, NsView};
 
 /// The tabs from left to right.
-const TABS: [Tab; 3] = [Tab::N, Tab::M, Tab::Documents];
+pub(super) const TABS: [Tab; 4] = [Tab::N, Tab::M, Tab::Documents, Tab::Machines];
 
 /// One clickable row as last painted, e.g. {hit: Doc("shop#p1"), fold: Some(("shop#p1", true))}.
 pub(super) struct Row {

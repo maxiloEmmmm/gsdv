@@ -13,6 +13,8 @@
 #           each phase, the failed case on its verification and its landing; the step nobody started
 #           in the first column; once m1 and m2 ask, the overview socket pushes their rows first,
 #           with the question a click answers, and each tab's count.
+# machines  /api/nmk/machines/ws: the workspace's own `make lease-list` runs about each second while the
+#           socket is open, not before nor after; a frame only when something changed.
 # input     /api/nmk/agent/input to the stopped m1 (agent page) starts it; the text plus Enter
 #           reach its terminal; m2 likewise.
 # pending   m1 and m2 ask; the socket pushes the 待确认 list grouped by NS (Main d1, Shop d2).
@@ -248,6 +250,38 @@ begin
     t.check(message(looks) == overview, 'the socket sends the same page')
     t.check(%w[c-main c-shop n1 n2 m1 m2].all? { |id| t.pids(id).empty? } && t.ledger == ledger, 'the overview started or wrote something')
     puts 'ok overview: c1 dev, verify (failed), dev, you, dev, verify, land; the next step; nothing started'
+
+    # machines: read only while a socket asks.
+    local = socket("/api/nmk/machines/ws?#{query}")
+    t.check(message(local)['state'] == 'waiting' && message(local) == {'state' => 'local'}, 'a workspace without machines')
+    local.close
+    lab = ->(name, *leases) { {name: name, address: '10.0.0.5', description: '', disabled: false, leases: leases} }
+    held = {holder: 'workspace/m1/k1', info: {purpose: 'upload'}, resources: {'svc-a' => {mode: 'shared', since: '2020-01-01T00:00:00Z'}}}
+    list = ->(*rows) { File.write("#{t.run_dir}/next.json", {machines: rows}.to_json); File.rename("#{t.run_dir}/next.json", "#{t.run_dir}/list.json") }
+    runs = -> { (File.readlines("#{t.run_dir}/runs") rescue []).size }
+    agents = File.join(t.workspace, 'AGENTS.md')
+    before = [agents, File.join(t.workspace, 'Makefile')].to_h { |path| [path, (File.read(path) rescue nil)] }
+    File.write(agents, "## gsdv\n\n测试机租约：工作区 Makefile（自带）\n")
+    File.write(before.keys.last, "lease-acquire lease-release lease-take:\n\t@true\nlease-list:\n\t@echo x >> #{t.run_dir}/runs\n\t@cat #{t.run_dir}/list.json\n")
+    list.call(lab.call('lab1'), lab.call('lab2', held))
+    labs = socket("/api/nmk/machines/ws?#{query}")
+    seen = message(labs)
+    seen = message(labs) until seen['state'] == 'listed'
+    t.check(seen['machines'].map { |one| one.values_at('name', 'taken') } == [%w[lab1 free], %w[lab2 partly]], 'the machines', seen)
+    t.check(seen['machines'][1]['holders'] == [{'who' => 'm1 / k1', 'what' => 'upload', 'since' => 1_577_836_800_000, 'exclusive' => [], 'shared' => ['svc-a']}],
+            'who holds lab2', seen)
+    from = runs.call
+    sleep 3
+    t.check((2..4).cover?(runs.call - from), 'about one look a second', runs.call - from)
+    list.call(lab.call('lab1'), lab.call('lab2'))
+    t.check(message(labs)['machines'].all? { |one| one['taken'] == 'free' }, 'lab2 let go')
+    Process.kill('TERM', labs.pid)
+    sleep 1.5
+    from = runs.call
+    sleep 2.5
+    t.check(runs.call == from, 'read after the page left', runs.call - from)
+    before.each { |path, text| text ? File.write(path, text) : File.delete(path) }
+    puts 'ok machines: read each second while the page shows them, then no more'
 
     # input: the agent page's text starts the stopped M and reaches its terminal.
     %w[m1 m2].each do |m|
@@ -509,7 +543,7 @@ begin
     index = fetch('/')
     scripts = index.scan(%r{src="(/assets/[^"]+\.js)"}).flatten
     bundle = scripts.map { |path| fetch(path) }.join
-    %w[/api/nmk/action nmk-page__ns-line nmk-page__note /api/nmk/overview/ws nmk-overview__now-lane /api/nmk/ws 确认恢复 这张图画不出来 没画出来 resume_pause new_ns open_node].each do |part|
+    %w[/api/nmk/action nmk-page__ns-line nmk-page__note /api/nmk/overview/ws /api/nmk/machines/ws nmk-overview__now-lane /api/nmk/ws 确认恢复 这张图画不出来 没画出来 resume_pause new_ns open_node].each do |part|
       t.check(bundle.include?(part), "the bundle has #{part}", scripts)
     end
     puts "ok bundle: #{scripts.join(', ')}"

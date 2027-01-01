@@ -4,8 +4,8 @@
 # ledger, the journal and the fake agents' `.inputs`; the screen only proves that the view renders
 # (docs/nmk-v2.md §10.14):
 #   1. the NS as tabs on one line with their counts under the names, the shown NS's tabs N / M /
-#      Documents and their rows;
-#   2. a click on an NS tab starts its main dialogue and shows it in the center;
+#      Documents / Machines and their rows;
+#   2. a click on an NS tab shows its main dialogue in the center, Enter starts it;
 #   3. the Documents tab's tree shows only unfinished nodes, folded until unfolded; a click on a
 #      node shows its document in the center;
 #   4. with the document's editor focused, opening N `>_` and typing reaches the N's input, not
@@ -88,9 +88,12 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.find_text('K 0 · Unread 0')
   puts 'ok NS tabs with counts, tabs N / M / Documents'
 
-  # 2. A click on the NS starts its main dialogue and shows it.
+  # 2. A click on the NS shows its main dialogue, Enter starts it.
   before = t.pids('c-main').size
   t.open_ns('main')
+  t.find_text('Enter starts it')
+  t.check(t.pids('c-main').size == before, 'a click starts nothing')
+  t.keys('Enter')
   t.wait_for('c-main started') { t.pids('c-main').size > before }
   t.check(t.events('start').any? { |row| row['agent'] == 'c-main' }, 'journal: c-main started', t.events('start'))
   t.find_text('Main dialogue (c-main)')

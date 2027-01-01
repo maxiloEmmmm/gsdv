@@ -102,6 +102,8 @@ pub struct WorkspaceNodes {
     /// The load and ledger revision the role files were compared with last. Written only by
     /// `nodes/role_file.rs`.
     pub(super) roles_at: Option<(u64, u64)>,
+    /// The looks at the test machines while the tab 「机器」 shows. Written only by `machines.rs`.
+    pub(super) machines: super::machines::MachineWatch,
     /// The looks at the `docs/` folders. Written only by `probe.rs`.
     pub(super) docs: super::probe::DocsWatch,
     /// When expired evidence was last swept, e.g. Some(20 min ago); written only by

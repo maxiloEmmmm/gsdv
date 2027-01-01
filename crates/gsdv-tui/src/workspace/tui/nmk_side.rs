@@ -1,5 +1,5 @@
 //! The left part of the TUI NMK view (docs/nmk-v2.md §7): the workspace pause with 「确认恢复」, the
-//! NS as horizontal tabs, the shown NS's vertical tabs N / M / 文档 with the tab's rows, and below
+//! NS as horizontal tabs, the shown NS's vertical tabs N / M / 文档 / 机器 with the tab's rows, and below
 //! the global 待确认 list grouped by NS and the document change feed. Painting only: it returns what
 //! each part does when clicked ([`Hit`]); the view applies it. The keyboard's way through it is
 //! [`nmk_paging`].
@@ -8,6 +8,7 @@ use super::nmk_paging::Rows;
 use super::*;
 use gsdv_core::ago::ago;
 use gsdv_core::data::WorkspaceActivity;
+use gsdv_core::nmk_machines::{MachineLine, Machines, Taken};
 use gsdv_core::nmk_model::NmkFolds;
 use gsdv_core::nmk_read::Flight;
 use gsdv_core::nmk_read::Live;
@@ -49,7 +50,7 @@ const CURSOR: &str = "›";
 const HIDES: &str = "▎";
 
 /// The tabs of an NS, top first.
-pub(super) const TABS: [Tab; 3] = [Tab::N, Tab::M, Tab::Documents];
+pub(super) const TABS: [Tab; 4] = [Tab::N, Tab::M, Tab::Documents, Tab::Machines];
 
 pub(super) use gsdv_core::nmk_model::NsTab as Tab;
 
@@ -107,6 +108,8 @@ pub(super) struct Side {
     pub ns_scroll: usize,
     /// The shown tab.
     pub tab: Tab,
+    /// The machines as last read, while the tab 「机器」 shows.
+    pub machines: Arc<Machines>,
     /// The agent whose row has been scrolled into view since the center shows it, e.g. "n3".
     pub revealed: Option<String>,
     /// First shown line of the tab's rows.
@@ -434,6 +437,7 @@ fn draw_top(
         Tab::N => n_lines(model, ns, folds, width, language),
         Tab::M => m_lines(model, ns, width, language),
         Tab::Documents => doc_lines(model, ns, folds, language),
+        Tab::Machines => machine_lines(&side.machines, folds, width, language),
     });
     // The open agent's row, once: then the wheel is the user's.
     let center = model.center.agent();
@@ -502,6 +506,7 @@ fn names_of(tab: Tab, language: AppLanguage) -> &'static str {
         Tab::N => "N",
         Tab::M => "M",
         Tab::Documents => i18n::text(language, "Documents"),
+        Tab::Machines => i18n::text(language, "Machines"),
     }
 }
 
@@ -813,6 +818,50 @@ fn doc_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLangua
         lines.push(line);
     }
     lines
+}
+
+/// 机器: each machine with how much of it is taken and who holds something there, what for and since
+/// when; an opened one says where it is and what each holds. Example: ["▸ lab1   ● Free", "▸ lab2
+///  ◐ Partly in use", "    m1 / k4  c12 upload   12 min ago"].
+fn machine_lines(
+    machines: &Machines,
+    folds: &NmkFolds,
+    width: u16,
+    language: AppLanguage,
+) -> Vec<Line> {
+    let wrapped = |text: &str, indent: usize, fg| -> Vec<Line> {
+        let room = width.saturating_sub(indent as u16);
+        let parts = termframe::text::wrap_display_text(text, room).into_iter();
+        let line = |part: String| Line::plain(format!("{:indent$}{part}", ""), fg, false);
+        parts.map(line).collect()
+    };
+    let lines = gsdv_core::nmk_machines::lines(machines, folds, language);
+    let lines = lines.into_iter().flat_map(|line| match line {
+        MachineLine::Say(text, problem) => wrapped(&text, 1, if problem { AMBER } else { DIM }),
+        MachineLine::Machine(machine, open) => {
+            let text = format!("{} {}", if open { "▾" } else { "▸" }, machine.name);
+            let name = termframe::text::display_width(&text) as u16;
+            let mut line = Line::hit(text, FG, Hit::Fold(machine.name.clone()));
+            line.fold = Some((0, machine.name.clone(), open));
+            line.keep = name;
+            let taken = machine.taken;
+            line.age = format!("{} {}", taken.glyph(), taken.text(language));
+            line.age_fg = match taken {
+                Taken::Free => GREEN,
+                Taken::Partly => AMBER,
+                Taken::Whole => RED,
+                Taken::Off => DIM,
+            };
+            vec![line]
+        }
+        MachineLine::Holder(holder) => {
+            let text = format!("    {}  {}", holder.who, holder.what);
+            vec![Line::plain(text.trim_end(), FG, false).since(holder.since, language)]
+        }
+        MachineLine::About(text) => wrapped(&text, 4, DIM),
+        MachineLine::Claims(text) => wrapped(&text, 6, DIM),
+    });
+    lines.collect()
 }
 
 /// A 待确认 row, its age at the right edge. Example: "  d1 m1:k13

@@ -1,5 +1,6 @@
 import { defineComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { t } from "../i18n.js";
+import NmkMachines from "./NmkMachines.jsx";
 import NmkOverview from "./NmkOverview.jsx";
 
 const NMK_RECONNECT_BASE_DELAY_MS = 500;
@@ -204,9 +205,9 @@ function lineStands(lines, { row, folded }, open) {
 const foldsKey = (workspaceId) => `gsdv.nmk.folds:${workspaceId}`;
 
 /**
- * The rows this browser turned in a workspace's tab N and 文档, each a set of its own.
+ * The rows this browser turned in a workspace's tab N, 文档 and 机器, each a set of its own.
  *
- * Example: nothing kept -> { n: Set {}, documents: Set {} }.
+ * Example: nothing kept -> { n: Set {}, documents: Set {}, machines: Set {} }.
  */
 export function keptFolds(workspaceId) {
   let kept = {};
@@ -216,13 +217,13 @@ export function keptFolds(workspaceId) {
     // Without storage every row is as it starts.
   }
   const set = (keys) => new Set(Array.isArray(keys) ? keys : []);
-  return { n: set(kept.n), documents: set(kept.documents) };
+  return { n: set(kept.n), documents: set(kept.documents), machines: set(kept.machines) };
 }
 
 /**
  * The NMK page of one workspace (docs/nmk-v2.md §7): the halt banner, the NS as tabs with 「+ NS」
  * and 「概览」 (the overview page, beside the lists) at the end of their line, the shown NS's tabs
- * N / M / 文档, and the global 待确认 list grouped by NS.
+ * N / M / 文档 / 机器, and the global 待确认 list grouped by NS.
  *
  * Props: `tab` holds per-page view state (selected NS and tab, turned rows, the overview's
  * tab, window and selection, the + NS form) so it survives switching tabs; `openAgent` is the agent
@@ -391,7 +392,7 @@ export default defineComponent({
     }
 
     /**
-     * Folds or unfolds a row of `tab` ("n" or "documents"), or turns the box of tab N; this browser
+     * Folds or unfolds a row of `tab` ("n", "documents" or "machines"), or turns the box of tab N; this browser
      * remembers it. The box 「显示已完成」 ticked closes every task among `lines`: it lists down to them.
      *
      * Example: ("n", "shop#p1/t1") -> the steps of t1 show, also after a reload.
@@ -409,11 +410,11 @@ export default defineComponent({
         }
       }
       props.tab.folds = { ...props.tab.folds, [tab]: next };
-      const { n, documents } = props.tab.folds;
+      const kept = Object.entries(props.tab.folds).map(([name, keys]) => [name, [...keys]]);
       try {
         window.localStorage.setItem(
           foldsKey(props.tab.workspaceId),
-          JSON.stringify({ n: [...n], documents: [...documents] }),
+          JSON.stringify(Object.fromEntries(kept)),
         );
       } catch (_error) {
         // Without storage the folds last as long as the page.
@@ -777,13 +778,36 @@ export default defineComponent({
     }
 
     /**
-     * The selected NS's tabs N / M / 文档.
+     * What a tab of the selected NS shows; the machines are the same under every NS.
+     */
+    function renderTab(key, ns, statuses) {
+      switch (key) {
+        case "m":
+          return renderM(ns, statuses);
+        case "documents":
+          return renderDocuments(ns);
+        case "machines":
+          return (
+            <NmkMachines
+              workspaceId={props.tab.workspaceId}
+              opened={props.tab.folds.machines}
+              onTurn={(name) => toggleRow("machines", name)}
+            />
+          );
+        default:
+          return renderN(ns, statuses);
+      }
+    }
+
+    /**
+     * The selected NS's tabs N / M / 文档 / 机器.
      */
     function renderNsTabs(ns, statuses) {
       const tabs = [
         ["n", "N"],
         ["m", "M"],
         ["documents", t("Documents")],
+        ["machines", t("Machines")],
       ];
       const current = props.tab.nsTab ?? "n";
       return (
@@ -806,11 +830,7 @@ export default defineComponent({
           </div>
           <div class="nmk-page__tab-body" role="tabpanel">
             {renderNotes(ns.main)}
-            {current === "n"
-              ? renderN(ns, statuses)
-              : current === "m"
-                ? renderM(ns, statuses)
-                : renderDocuments(ns)}
+            {renderTab(current, ns, statuses)}
           </div>
         </div>
       );

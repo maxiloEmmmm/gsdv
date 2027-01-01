@@ -31,6 +31,7 @@ pub mod nmk_integration;
 pub mod nmk_journal;
 pub mod nmk_keys;
 pub mod nmk_ledger;
+pub mod nmk_machines;
 pub mod nmk_model;
 pub mod nmk_note_guard;
 pub mod nmk_nudge;
