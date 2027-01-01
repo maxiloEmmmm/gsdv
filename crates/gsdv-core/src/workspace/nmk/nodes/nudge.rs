@@ -11,17 +11,9 @@
 //! A failed transport changes nothing: the next check sends by the same rules, [`mail_after`]
 //! after the failure at the earliest.
 use super::*;
+use crate::nmk_guard::seconds;
 use crate::nmk_nudge::Address;
 use std::time::{Duration, Instant};
-
-/// Seconds from environment variable `name`, else `default`, e.g. ("GSDV_NMK_MAIL_NUDGE_SECS",
-/// 30) unset -> 30 s.
-fn seconds(name: &str, default: u64) -> Duration {
-    let set = std::env::var(name)
-        .ok()
-        .and_then(|value| value.trim().parse().ok());
-    Duration::from_secs(set.unwrap_or(default))
-}
 
 /// How long mail stays unread before its M is nudged: 30 s, or `GSDV_NMK_MAIL_NUDGE_SECS`.
 fn mail_after() -> Duration {

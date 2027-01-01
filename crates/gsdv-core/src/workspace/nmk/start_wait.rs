@@ -126,7 +126,7 @@ impl WorkspaceRuntime {
 
     /// Whether the first lease check, which follows the first load of the documents, is still to
     /// come. Example: right after the NMK view opened -> true.
-    fn nmk_gate_unchecked(&self, index: usize) -> bool {
+    pub(super) fn nmk_gate_unchecked(&self, index: usize) -> bool {
         self.slots[index].nmk.as_ref().is_some_and(|view| {
             view.engine() == EngineStage::Ready && view.lease_gate == Gate::Unchecked
         })

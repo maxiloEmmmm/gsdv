@@ -71,6 +71,8 @@ class NmkScene
     agents = @ms.to_h { |m| [m, {ns: 'main', role: 'm', label: "#{m}-label"}] }
     File.write(@ledger_path, JSON.pretty_generate(doc_active: {workspace: true}, agents: agents, serials: {m: @ms.size}))
     @env = {'PATH' => @bin + File::PATH_SEPARATOR + ENV.fetch('PATH'), 'NMK_FIXTURE_DIR' => @peers,
+            # gsdv clicks no item by itself, however old a seeded one is (nmk_pending_auto.sh).
+            'GSDV_NMK_PENDING_CLICK_SECS' => '9999999999',
             'GSDV_NMK_TICK_MS' => '200', 'GSDV_NMK_MAIL_NUDGE_SECS' => '1', 'GSDV_STORE_PATH' => @store, 'TMPDIR' => @run_dir, 'HOME' => @home,
             'GSDV_BIN' => nil, 'GSDV_HOOK_ENDPOINT' => nil, 'GSDV_AGENT_ID' => nil, 'GSDV_NMK_PROC' => nil,
             'CODEX_THREAD_ID' => nil, 'GIT_CONFIG_NOSYSTEM' => '1'}

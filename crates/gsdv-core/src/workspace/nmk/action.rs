@@ -12,13 +12,15 @@ use crate::nmk_ledger::main_agent_id;
 use crate::nmk_view::{Center, Named, NmkAction};
 
 /// Who sent an action: the desktop shows its result in the center; the Web page keeps its own
-/// page in the browser, so its actions never write the desktop's center.
+/// page in the browser, so its actions never write the desktop's center; nor do gsdv's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Origin {
     /// The TUI or GUI of this gsdv.
     Desktop,
     /// The remote Web page.
     Web,
+    /// gsdv itself, for a 待确认 item left lying (`click_due.rs`).
+    Auto,
     /// No click: a main dialogue's `m start`, text from the Web page for a stopped agent, or the
     /// restart for saved settings.
     Command,
@@ -30,6 +32,7 @@ impl Origin {
         match self {
             Self::Desktop => "desktop",
             Self::Web => "web",
+            Self::Auto => "auto",
             Self::Command => "command",
         }
     }
@@ -188,7 +191,7 @@ impl WorkspaceRuntime {
                 self.nmk_start(index, id)?;
                 self.nmk_tell_opened(index, id, &before);
             }
-            Origin::Web => {
+            Origin::Web | Origin::Auto => {
                 self.launch_nmk_agent(index, id, Some(origin))?;
                 self.mark_render_dirty();
             }

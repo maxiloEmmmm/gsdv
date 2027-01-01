@@ -92,6 +92,8 @@ pub struct WorkspaceNodes {
     /// Starts waiting for the lease or identity check, e.g. the click on NS shop; written only by
     /// `start_wait.rs`.
     pub(super) held: super::start_wait::HeldStarts,
+    /// gsdv's own clicks on 待确认 items left lying; written only by `click_due.rs`.
+    pub(super) clicks: super::click_due::AutoClicks,
     /// The target branches of open changes against their remotes; written only by `remote.rs`.
     pub(super) remotes: super::remote::RemoteWatch,
     /// The looks at the spec branches' local heads; written only by `probe.rs`.
@@ -169,6 +171,13 @@ pub struct LiveNode {
     active_at: std::time::Instant,
     /// The background launch; dropped (aborted) with the process.
     launch: tokio::task::JoinHandle<()>,
+}
+
+impl LiveNode {
+    /// How long ago a turn of it began or ended, the user typed into it or it was launched, e.g. 3 min.
+    pub(super) fn unused_for(&self) -> std::time::Duration {
+        self.active_at.elapsed()
+    }
 }
 
 impl Drop for LiveNode {

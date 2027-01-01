@@ -55,6 +55,8 @@ impl Sandbox {
             std::env::set_var("PATH", path);
             std::env::set_var("LANG", "en_US.UTF-8");
             std::env::set_var("TERM", "xterm-256color");
+            // gsdv clicks no seeded 待确认 item by itself, however old it is.
+            std::env::set_var("GSDV_NMK_PENDING_CLICK_SECS", "9999999999");
             std::env::remove_var("GSDV_PANEL_SCOPE");
             std::env::remove_var("GSDV_HOOK_ENDPOINT");
             // Without it the hook socket lives under TMPDIR on Linux too (see `hook_endpoint`).

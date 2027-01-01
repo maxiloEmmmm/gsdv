@@ -77,6 +77,9 @@ with one case each, M / K flows), `nmk_v2_nav.rb` (NS tabs, tabs, `>_`, the righ
 ### nmk_pending_flow.sh — 待确认 items go to the agent that answers them (§6)
 - `sh tests/e2e/third_party/nmk_pending_flow.sh` — (single case) a click on an item opens its step's N, created when there is none, with every item of the step in one line, each once per session; a new item alone; the N answers its own only; an item about no document goes to the main dialogue; items of several steps of one task go to the task's N at once, those in talk at a step's N too, which still answers its own
 
+### nmk_pending_auto.sh — 待确认 items left lying are clicked by gsdv (§6)
+- `sh tests/e2e/third_party/nmk_pending_auto.sh` — (single case, 5 and 10 minutes are 5 and 12 s) no N runs: both N and the main dialogue start, each with all its items, the center stays; running ones get a new item 12 s after their last turn or key, never in a turn; what gsdv or a click gave is not given again, nor after a restart; a refused or failed start is tried every 5 s and told once
+
 ### nmk_commands.sh — what the user agrees to in a conversation, and document routing (§1, §6, §11; pitfalls 33, 36)
 - `sh tests/e2e/third_party/nmk_commands.sh` — (single case) `m|n|ns new`, `bind`, `unbind` take effect at once, nothing in 待确认, each role its own; an NS and an M renamed (IDs stay, a name stands for its NS), an NS removed and brought back by its name, refused with an open change; a document no NS claimed only in `docs --all`; assign and routing (step inherits its task's M, step-level assign overrides, an N bound to one M sends its step there; steps without an M: the write's reply tells the main dialogue or N what to ask); `m stop` with open changes needs `--force`; a plain agent's `spec add-step` raises one item, its `spec submit` with several M is told to ask the user
 

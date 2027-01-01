@@ -266,8 +266,9 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
   - 主对话和 N 从不提：用户就在它们面前，在对话里问，同意了命令立即生效。旧台账里主对话提的（提议、确认停 M）读入时丢掉。
 - 每一项属于一个 NS：M、K 的问题在 M 的 NS；「指定 M」在文档所属的 NS。界面左下的待确认是全局列表，按 NS 分组。
 - **归谁谈**（`Ledger::answerer`）：谁派的活，问题回到谁；后来别的 N 又派了，那之后的问题回到它。谁派的记在台账的 `dispatched`（节点 → 整个范围的一次、只算它自己的一次，各是 `by` 和 `at`），只由 `Ledger::dispatch`（`nmk_ledger/dispatch.rs`）写：N 或主对话的 `activate`、`assign` 算整个范围，它们写已经在做的文档算那一份自己（写 task 的说明不接走下面的 step）；用户在菜单里点、直接提交、gsdv 自己写的、`answer` 都不算。一个节点取自己的和上面整个范围的里最晚的一次。问题提出时记下当时派活的（`Question::dispatcher`），没答之前不变；旧台账里没记的用现在的。没有这个 agent 时（用户在菜单里点的「开始做」、旧台账、它或它的文档已经没了），依次是：正在谈这一项的，从 task 往上最近的、已经有的 N，这个 step 自己的 N，新建 task 的 N（挂在 project、仓库上的就是那份文档的 N）。说不上是哪份文档的，或文档已经不在规格里又没有 N 认识它的，归它那个 NS 的主对话。能提交答案的是它、这份文档或上面文档的 N，和那个 NS 的主对话。
-- **打开就带入**（`workspace/nmk/pending.rs`）：用户点一项，打开的是负责它的 agent（文档还没有 N 就当场建）；直接打开那个 N 或主对话也一样。打开时，归它的、它这个会话还没收到过的各项写进一个文件（`say/<agent>-<第一项>-<最后一项>.md`：每项的全文、提交它的命令，后面是 `assets/nmk-rules/questions.md`），对话里只有一行「Read this first: …」：为它启动的进程，这一行就是启动命令带的第一条输入（和它自己的第一条输入合成一行，写着两个文件）；已经在跑或正在启动的，由 gsdv 键入（见下）。收到过哪些记在台账的 `Agent::told`，换新会话就清空；一项同一时刻只记在一个 agent 上（`note_told`），转给另一个时原来那个就不再有，文件里写明它刚才在哪谈。gsdv 自己拉起 agent 时不带。
+- **打开就带入**（`workspace/nmk/pending.rs`）：用户点一项，打开的是负责它的 agent（文档还没有 N 就当场建）；直接打开那个 N 或主对话也一样。打开时，归它的、它这个会话还没收到过的各项写进一个文件（`say/<agent>-<第一项>-<最后一项>.md`：每项的全文、提交它的命令，后面是 `assets/nmk-rules/questions.md`），对话里只有一行「Read this first: …」：为它启动的进程，这一行就是启动命令带的第一条输入（和它自己的第一条输入合成一行，写着两个文件）；已经在跑或正在启动的，由 gsdv 键入（见下）。收到过哪些记在台账的 `Agent::told`，换新会话就清空；一项同一时刻只记在一个 agent 上（`note_told`），转给另一个时原来那个就不再有，文件里写明它刚才在哪谈。gsdv 自己拉起 agent 时不带（代点除外，见下）。
 - **往对话里键入**（`workspace/nmk/nodes/dialogue.rs`，待确认那一行、快捷回复、Web 上发的消息都走这里；M 的「看看 inbox」不键入，走 `codex queue` / inbox socket）：用户自己按的键，CLI 一开始读键就送过去，它启动时弹的对话框也能答。gsdv 提交的一行等 CLI 真的到了输入框再写：终端开了括号粘贴，并且它自己报过状态（OSC 7501：Claude 读到终端的回答才报；Codex 第一帧就报，所以还要看到输入框）。恢复长会话的 CLI 会早几秒就开始读键，那时文字和回车一起到，回车会被当成文字。先写文字，屏幕上出现了再按回车；3 秒内没有开始一轮就再按一次（用户在输入框里打过字就不按），还没有就弹提示。从不报状态的 CLI 等 10 秒。待确认的项在那一轮开始后才算收到（`told`）；启动失败的不算，下次打开再给。
+- **放久了 gsdv 代点**（`workspace/nmk/click_due.rs`，每个 tick 看一次）：一项提出满 5 分钟（`GSDV_NMK_PENDING_CLICK_SECS`），归它谈的 agent（N 或主对话）还没收到、也不在路上，gsdv 就替用户点它一下，和用户点一样启动、带入，只是中间区和键盘焦点不动。那个 agent 没在跑：直接点。在跑：不在一轮里（CLI 正开着问题也算在一轮里），而且最后一次使用（用户在它的终端里按键，一轮开始或结束，启动）已过去 10 分钟（`GSDV_NMK_PENDING_UNUSED_SECS`）才点。每个 agent 点一次，它的各项一起带入；几个 agent 同时到点，各点各的。没点成的（被拒、启动失败）过 5 分钟再点，被拒的提示只弹第一次。租约检查有结果之前不点。用户停掉的 N、主对话，有到点的项时也会这样启动。流水里这种点击的 `origin` 是 `auto`。
 - **问什么**（各角色的规则，gsdv 不检查）：架构由 task 的 N 在拆 step、开工前整份拿给用户，同意后写进 task 说明的 `## 架构`；M、K 的 `ask` 只用于架构或契约得改、范围外、别的仓库、随产品带上的引擎或程序、要维护的 fork、外部服务、不能反悔、只有用户有的机器和权限、文档互相矛盾，一次一件事。业务行为和边界写成 case，模块里面怎么做、用什么库由 K 定，共用的库由 N 定并写进约定。
 - **问和收**：agent 先筛一遍：文档里有的、用户说过的直接 `answer`；剩下的按 gsdv-ask-me 在自己的问题 panel 里一轮一轮问；一项没有下一轮了就当场 `answer`，不等用户说 done；用户说先放着的不提交。
 - **答**：这个 NS 的主对话，或者那份文档（及上面各级文档）的 N 能答，别的被拒。
@@ -280,7 +281,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 
 ## 生命周期
 
-- **主对话** 只由用户启动，之后一直运行，不因空闲停掉。点 NS（`NmkAction::OpenNs`）和 gsdv 重启后恢复中间区（`nmk_restore_center`，N 也一样；M 照旧恢复）只显示不启动（`nmk_look_at`），中间写着 `NmkView::stopped_line` 那一行；Enter、点那一行、右键「启动」、点归它的待确认、Web 上发消息才启动并 resume。新建 NS 时启动它的主对话。
+- **主对话** 只由用户启动（放久了的待确认由 gsdv 代点，也算），之后一直运行，不因空闲停掉。点 NS（`NmkAction::OpenNs`）和 gsdv 重启后恢复中间区（`nmk_restore_center`，N 也一样；M 照旧恢复）只显示不启动（`nmk_look_at`），中间写着 `NmkView::stopped_line` 那一行；Enter、点那一行、右键「启动」、点归它的待确认、Web 上发消息才启动并 resume。新建 NS 时启动它的主对话。
 - **换 NS**（`nodes/center.rs`）：每个 NS 中间最近显示过的 agent 记在工作区的 `NmkPlace::opened`，主对话、N、M 各至多一个，最近的在前，只由 `nmk_show` 写。切到另一个 NS（`nmk_back_to_ns`）取第一个，切回 N、M 标签（`nmk_come_back`）取那一种的，都走 `NmkAction::ReturnTo`：在跑的、或被 gsdv 因空闲停掉的 N 照打开处理（`nmk_comes_back_running`），其他只显示；没有、已经不在、移出列表的用 `OpenNs` 显示主对话。点已经选中的 NS 总是 `OpenNs`。Web 页的选择在浏览器里，不经过这里。
 - **N** 用时才跑：N 标签里点行尾的 `>_` 打开。不在中间显示、空闲超过 20 分钟（`GSDV_NMK_PARK_AFTER_SECS`）就停掉进程；会话保留，下次打开时 resume（`nodes/lifecycle.rs`）。
 - **M** 由台账决定，每次台账变化后对一次（`nmk_reconcile`）：
@@ -386,6 +387,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 | 读命令与限流、目标分支落后远端 | `nmk_reads.sh` |
 | 网址读和命令一致、不标已读、不记流水、没有写 | `nmk_get.sh` |
 | 待确认点击流程 | `nmk_pending_flow.sh` |
+| 待确认放久了 gsdv 代点：没在跑、在跑、在一轮里、用户在打字、被拒和启动失败 | `nmk_pending_auto.sh` |
 | 直接命令（`m\|n\|ns new`、`rename`、`ns remove`、`bind`、`assign`、`m stop --force`）、文档路由、没人认领的文档、普通 agent 交 step | `nmk_commands.sh` |
 | 一份文档的 N、从新仓库到开工不点待确认、「指定 M」那一项的来去、旧台账、只有一个 project 的仓库的显示 | `nmk_doc_n.sh` |
 | spec 写入、`spec docs`、`fact`、`amend`、`spec drop`、直接提交删 step、锁残留 | `nmk_spec.sh`、`nmk_spec_sections.sh` |

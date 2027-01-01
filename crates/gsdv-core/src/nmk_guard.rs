@@ -16,6 +16,15 @@ pub fn tick_interval() -> Duration {
     Duration::from_millis(ms)
 }
 
+/// Seconds from environment variable `name`, else `default`, e.g. ("GSDV_NMK_MAIL_NUDGE_SECS",
+/// 30) unset -> 30 s.
+pub fn seconds(name: &str, default: u64) -> Duration {
+    let set = std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse().ok());
+    Duration::from_secs(set.unwrap_or(default))
+}
+
 /// Own one `caffeinate` child while any NMK agent is busy, e.g. busy -> spawn, idle -> kill.
 /// The UI only flips the watch value; spawning and killing happen on the runtime.
 pub async fn hold_awake(mut busy: watch::Receiver<bool>) {

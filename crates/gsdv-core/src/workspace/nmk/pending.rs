@@ -172,7 +172,7 @@ impl WorkspaceRuntime {
 
     /// The ledger with the loaded documents, None before the first load. Example: right after start ->
     /// (ledger, None).
-    fn nmk_ledger_and_loaded(
+    pub(super) fn nmk_ledger_and_loaded(
         &self,
         index: usize,
     ) -> Result<(&Ledger, Option<&[NmkRequirement]>), String> {

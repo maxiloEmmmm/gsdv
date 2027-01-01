@@ -15,6 +15,7 @@ mod amend;
 mod branch;
 mod cancel;
 mod case_ids;
+mod click_due;
 mod cmd;
 mod doc_route;
 mod doc_save;

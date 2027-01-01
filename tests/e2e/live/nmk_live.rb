@@ -128,7 +128,8 @@ class NmkLive
     FileUtils.mkdir_p(File.join(home, 'skills'))
     FileUtils.cp_r(Dir.glob(File.expand_path('../../../assets/skills/gsdv-*', __dir__)), File.join(home, 'skills'))
     pin_models
-    env = scrubbed.merge('GSDV_STORE_PATH' => @store, 'CODEX_HOME' => home, 'TMPDIR' => File.join(@dir, 'tmp'))
+    env = scrubbed.merge('GSDV_STORE_PATH' => @store, 'CODEX_HOME' => home, 'TMPDIR' => File.join(@dir, 'tmp'),
+                         'GSDV_NMK_PENDING_CLICK_SECS' => '9999999999')
                   .merge(extra.to_h { |pair| pair.split('=', 2) })
     system(env, 'tmux', '-L', @socket, '-f', '/dev/null', 'new-session', '-d', '-s', 'live', '-x', '200', '-y', '55',
            '-c', @workspace, binary, 'tui', '--fps', '10') || abort('cannot start the TUI')
