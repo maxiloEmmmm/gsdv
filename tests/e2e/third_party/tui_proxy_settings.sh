@@ -81,21 +81,20 @@ for _ in $(seq 1 200); do
   sleep 0.02
 done
 pane="$(tmux_capture "$socket_name" "$target")"
-for label in 'Network Proxy' 'Enable proxy' 'Proxy URL' 'Mirror protocol' 'Additional no_proxy' 'Web user name' 'Web password'; do
+for label in 'Network Proxy' 'Enable proxy' 'Proxy URL' 'Mirror protocol' 'Additional no_proxy' 'Web password'; do
   grep -F "$label" <<<"$pane" >/dev/null || {
     printf 'FAIL: proxy form is missing %s\n%s\n' "$label" "$pane" >&2
     exit 1
   }
 done
 
-# Enable proxy, fill both text values, enable protocol mirroring, add a digit to the web password, then
-# submit.
+# Enable proxy, fill both text values, enable protocol mirroring, set a web password, then submit.
 tmux -L "$socket_name" send-keys -t "$target" Right
 tmux -L "$socket_name" send-keys -t "$target" Tab
 tmux -L "$socket_name" send-keys -t "$target" -l 'socks5://127.0.0.1:7891'
 tmux -L "$socket_name" send-keys -t "$target" Tab Right Tab
 tmux -L "$socket_name" send-keys -t "$target" -l '.internal,10.0.0.0/8'
-tmux -L "$socket_name" send-keys -t "$target" Tab Tab 9
+tmux -L "$socket_name" send-keys -t "$target" Tab 0000
 tmux -L "$socket_name" send-keys -t "$target" Enter
 
 for _ in $(seq 1 400); do
@@ -105,8 +104,7 @@ for _ in $(seq 1 400); do
       .network_settings.proxy == "socks5://127.0.0.1:7891" and
       .network_settings.no_proxy == ".internal,10.0.0.0/8" and
       .network_settings.mirror_proxy_protocol == true and
-      .runtime_settings.remote_server_user == "admin" and
-      .runtime_settings.remote_server_password == "1231239"
+      .runtime_settings.remote_server_password == "0000"
     ' "$store" >/dev/null 2>&1; then
     break
   fi
@@ -118,8 +116,7 @@ jq -e '
   .network_settings.proxy == "socks5://127.0.0.1:7891" and
   .network_settings.no_proxy == ".internal,10.0.0.0/8" and
   .network_settings.mirror_proxy_protocol == true and
-  .runtime_settings.remote_server_user == "admin" and
-  .runtime_settings.remote_server_password == "1231239"
+  .runtime_settings.remote_server_password == "0000"
 ' "$store" >/dev/null || {
   echo 'FAIL: TUI settings were not persisted' >&2
   jq '.network_settings, .runtime_settings' "$store" >&2 || true

@@ -142,12 +142,12 @@ app_pid="$!"
 
 # Waits for the isolated remote server before reporting states.
 for _ in $(seq 1 160); do
-  if curl --user admin:123123 --fail --silent "http://127.0.0.1:$remote_port/api/workspace" >/dev/null 2>&1; then
+  if curl --fail --silent "http://127.0.0.1:$remote_port/api/workspace" >/dev/null 2>&1; then
     break
   fi
   sleep 0.05
 done
-curl --user admin:123123 --fail --silent "http://127.0.0.1:$remote_port/api/workspace" >/dev/null
+curl --fail --silent "http://127.0.0.1:$remote_port/api/workspace" >/dev/null
 
 # Makes the stub Codex report one state. Example: report working.
 report() {
@@ -159,7 +159,7 @@ report() {
 wait_activity() {
   local expected="$1"
   for _ in $(seq 1 80); do
-    if curl --user admin:123123 --fail --silent "http://127.0.0.1:$remote_port/api/workspace" | jq -e \
+    if curl --fail --silent "http://127.0.0.1:$remote_port/api/workspace" | jq -e \
       --arg expected "$expected" \
       '[.workspaces[].rows[].cols[].agents[] | select(.agent_id == "fixture-agent")][0]
        | .in_spotlight == true and .spotlight_level == 2 and .activity == $expected' >/dev/null; then
@@ -179,11 +179,11 @@ wait_activity error
 report done
 wait_activity idle
 
-curl --user admin:123123 --fail --silent \
+curl --fail --silent \
   -H 'content-type: application/json' \
   -d '{"enabled":true}' \
   "http://127.0.0.1:$remote_port/api/spotlight/rank-mode" | jq -e '.ok == true' >/dev/null
-curl --user admin:123123 --fail --silent "http://127.0.0.1:$remote_port/api/workspace" | jq -e \
+curl --fail --silent "http://127.0.0.1:$remote_port/api/workspace" | jq -e \
   '.spotlight_rank_mode == true
    and ([.workspaces[].rows[].cols[].agents[] | select(.agent_id == "fixture-agent")][0]
         | .stopped_order == 0)' >/dev/null

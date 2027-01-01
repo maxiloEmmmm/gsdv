@@ -1,5 +1,5 @@
-// The login of the page: HTTP Basic's "user:password" in base64, kept in this browser and sent as a
-// cookie, because a page can add no header to a WebSocket or an image.
+// The password of the page, when gsdv has one: HTTP Basic's ":password" in base64, kept in this browser
+// and sent as a cookie, because a page can add no header to a WebSocket or an image.
 import { ref } from "vue";
 
 const KEY = "gsdv.auth";
@@ -9,12 +9,12 @@ const COOKIE = "gsdv_auth";
 export const login = ref("asking");
 
 /**
- * "user:password" as base64 of its UTF-8 bytes.
+ * ":password" as base64 of its UTF-8 bytes.
  *
- * Example: ("admin", "123123") -> "YWRtaW46MTIzMTIz".
+ * Example: "0000" -> "OjAwMDA=".
  */
-function token(user, password) {
-  const bytes = new TextEncoder().encode(`${user}:${password}`);
+function token(password) {
+  const bytes = new TextEncoder().encode(`:${password}`);
   return btoa(String.fromCharCode(...bytes));
 }
 
@@ -63,12 +63,12 @@ export async function startLogin() {
 }
 
 /**
- * Tries a login and keeps it when it is right.
+ * Tries a password and keeps it when it is right.
  *
- * Example: ("admin", "wrong") -> false, nothing kept.
+ * Example: "wrong" -> false, nothing kept.
  */
-export async function tryLogin(user, password) {
-  const value = token(user, password);
+export async function tryLogin(password) {
+  const value = token(password);
   carry(value);
   if (!(await checkLogin())) {
     carry("");

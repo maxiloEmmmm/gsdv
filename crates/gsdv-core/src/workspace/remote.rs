@@ -355,7 +355,7 @@ pub fn spawn_remote_server_listener(
         let address = settings.bind_address();
         match TcpListener::bind(&address).await {
             Ok(listener) => {
-                let login = Login::new(&settings.user, &settings.password);
+                let login = Login::new(&settings.password);
                 run_remote_server_listener(
                     event_tx, clipboard, generation, address, listener, login,
                 )

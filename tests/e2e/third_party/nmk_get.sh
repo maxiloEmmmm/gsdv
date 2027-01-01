@@ -92,6 +92,9 @@ NmkV2Tui.run('nmk-get', LEDGER) do |t|
   t.wait_for('NS Shop is the shown one') { ask.('/nmk/changes').last == ask.('/nmk/changes?ns=shop').last }
   t.tab('main', 'M')
   t.wait_for('NS Main again') { ask.('/nmk/changes').last.to_json.include?('"c1"') }
+  # No password set, as at first: the rest is open, too.
+  open = Net::HTTP.get_response(URI("http://127.0.0.1:#{port}/api/workspace"))
+  t.check(open.code == '200', 'no login without a password', open.code)
   _, index = ask.('/nmk')
   t.check(index['pages'].size == 14, 'the list', index)
   index['pages'].each do |page|

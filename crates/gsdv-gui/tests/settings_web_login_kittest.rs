@@ -1,5 +1,5 @@
-//! GUI E2E: the web page's user name and password in Settings: the defaults show, a typed password is
-//! stored, the server takes it at once and drops who was connected with the old one.
+//! GUI E2E: the web password in Settings: none at first, so the page needs no login; one typed there is
+//! stored, the server asks for it at once and drops who was connected without it.
 
 // Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH.
 #![cfg(unix)]
@@ -26,9 +26,9 @@ fn status(port: u16, login: &str) -> Option<u16> {
     std::str::from_utf8(&head[9..]).ok()?.parse().ok()
 }
 
-/// Example: "7" typed behind "123123" -> the store has "1231237", the old password gets 401.
+/// Example: nothing set -> everyone gets in; "0000" typed -> the store has it, nobody without it does.
 #[test]
-fn the_web_password_is_changed_in_settings() {
+fn a_web_password_is_set_in_settings() {
     let sandbox = Sandbox::new("weblogin");
     sandbox.stub("codex", "#!/bin/sh\nexec cat\n");
     let port = {
@@ -46,13 +46,18 @@ fn the_web_password_is_changed_in_settings() {
     let settings = wait_for(&mut gui, "Settings in the rail", 30, |h| {
         find_exact(h, "Settings", 0.0..400.0)
     });
-    // A page connected with the old password.
+    // No password, no login. (Basic ":x" and ":0000".)
+    let (wrong, right) = ("Ong=", "OjAwMDA=");
+    wait_for(&mut gui, "open at first", 20, |_| {
+        (status(port, wrong) == Some(400)).then_some(())
+    });
+    // A page connected without one.
     let mut page = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the server listens");
     page.set_read_timeout(Some(std::time::Duration::from_secs(5)))
         .unwrap();
     click(&mut gui, settings.center());
-    let field = wait_for(&mut gui, "the default password", 30, |h| {
-        let found = find_exact(h, "123123", 0.0..WINDOW.x);
+    let field = wait_for(&mut gui, "the empty password", 30, |h| {
+        let found = find_exact(h, "empty: no login", 0.0..WINDOW.x);
         if found.is_none() {
             wheel(h, (WINDOW / 2.0).to_pos2(), 0.0, -80.0);
         }
@@ -60,22 +65,20 @@ fn the_web_password_is_changed_in_settings() {
     });
     // The wheel goes on for a few frames.
     settle(&mut gui, 30);
-    let field = find_exact(&gui, "123123", field.left() - 1.0..WINDOW.x).expect("still in sight");
-    assert!(find_exact(&gui, "admin", 0.0..WINDOW.x).is_some());
+    let field =
+        find_exact(&gui, "empty: no login", field.left() - 1.0..WINDOW.x).expect("still in sight");
     shot(&mut gui, "settings_web_login");
-    // Behind its last digit.
-    click(&mut gui, egui::pos2(field.right() + 12.0, field.center().y));
+    click(&mut gui, field.center());
     settle(&mut gui, 3);
-    type_text(&mut gui, "7");
+    type_text(&mut gui, "0000");
     wait_for(&mut gui, "the store has it", 20, |_| {
         let store = sandbox.read_store();
-        (store["runtime_settings"]["remote_server_password"] == "1231237").then_some(())
+        (store["runtime_settings"]["remote_server_password"] == "0000").then_some(())
     });
-    // "admin:1231237", then the old one.
-    wait_for(&mut gui, "the server takes the new one", 20, |_| {
-        (status(port, "YWRtaW46MTIzMTIzNw==") == Some(400)).then_some(())
+    wait_for(&mut gui, "the server asks for it", 20, |_| {
+        (status(port, wrong) == Some(401)).then_some(())
     });
-    assert_eq!(status(port, "YWRtaW46MTIzMTIz"), Some(401));
+    assert_eq!(status(port, right), Some(400));
     let left = page.read(&mut [0; 1]);
     assert_eq!(left.expect("ended, not waiting"), 0, "the old page is off");
     println!("PASS settings: the web password is stored and used at once");

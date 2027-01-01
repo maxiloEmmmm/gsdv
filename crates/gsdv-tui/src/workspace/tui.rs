@@ -654,9 +654,8 @@ pub(super) enum TuiAppAction {
         no_proxy: String,
         /// 是否同时生成 HTTP(S) 与 SOCKS 代理环境变量。
         mirror_proxy_protocol: bool,
-        /// The web page's user name and password, e.g. ("admin", "123123"); a change restarts its
-        /// server.
-        web_login: (String, String),
+        /// The web page's password, e.g. "0000", or "" for none; a change restarts its server.
+        web_password: String,
     },
     /// Add one Agent quick reply to the shared list. Example: "go" -> `[.., "go"]`.
     AddQuickReply(String),
@@ -1149,10 +1148,10 @@ impl WorkspaceApp {
                 proxy,
                 no_proxy,
                 mirror_proxy_protocol,
-                web_login: (user, password),
+                web_password,
             } => {
                 let before = self.ctl.runtime_settings.remote_server_settings();
-                self.ctl.runtime_settings.set_remote_login(&user, &password);
+                self.ctl.runtime_settings.remote_server_password = web_password.trim().to_owned();
                 if self.ctl.runtime_settings.remote_server_settings() != before {
                     self.ctl.pending_runtime_settings_save = true;
                     self.ctl.restart_remote_server(true);
@@ -7590,7 +7589,7 @@ fn submit_form(
             mirror_proxy_protocol: form_choice(form, 2) == 1,
             no_proxy: form_text(form, 3),
             // Field 4 is the heading.
-            web_login: (form_text(form, 5), form_text(form, 6)),
+            web_password: form_text(form, 5),
         }),
         FormSubmit::WorkflowAddProject { index, spec_path } => {
             let request = WorkflowMutationRequest::AddProject {

@@ -91,8 +91,8 @@ LEDGER = {ns: {shop: {label: 'Shop'}},
           branches: {repos: {'' => 'main'}}, serials: {n: 2, m: 2, change: 1}}
 
 @sockets = []
-# The login of the page as shipped, for HTTP Basic.
-@login = {'Authorization' => "Basic #{['admin:123123'].pack('m0')}"}
+# The password the run sets, for HTTP Basic.
+@login = {'Authorization' => "Basic #{[':0000'].pack('m0')}"}
 
 # GET a remote API path; parsed JSON on 200, nil otherwise. Example: get('/api/workspace').
 def get(path)
@@ -165,7 +165,7 @@ begin
     settings[:ns][:shop] = settings[:ns][:main]
     File.write(store, JSON.generate(active: 0,
                                     runtime_settings: {remote_server_enabled: true, remote_server_host: '127.0.0.1',
-                                                       remote_server_port: @port},
+                                                       remote_server_port: @port, remote_server_password: '0000'},
                                     workspaces: [{path: t.workspace, agent_kind: 'codex', nmk_settings: settings}]))
     t.start
     t.baseline
@@ -182,8 +182,8 @@ begin
     cookie = ->(user) { {'Cookie' => "x=1; gsdv_auth=#{[user].pack('m0')}"} }
     paths = ["/api/workspace", "/api/nmk?workspace_id=#{@id}", '/api/workspace/ws']
     t.check(paths.map(&code) == %w[401] * 3, 'the API asks for the login', paths.map(&code))
-    t.check(code.('/api/workspace', cookie.('admin:123123')) == '200' && code.('/api/workspace', cookie.('admin:123124')) == '401' &&
-            code.('/api/workspace', {'Authorization' => "Basic #{['root:123123'].pack('m0')}"}) == '401', 'the cookie; a wrong password, a wrong name')
+    t.check(code.('/api/workspace', cookie.(':0000')) == '200' && code.('/api/workspace', cookie.(':0001')) == '401' &&
+            code.('/api/workspace', {'Authorization' => "Basic #{['any:0000'].pack('m0')}"}) == '200', 'the cookie; a wrong password; any name')
     t.check([code.('/'), code.('/nmk'), code.('/nmk/status')] == %w[200] * 3, 'open: the page, the reads', [code.('/'), code.('/nmk'), code.('/nmk/status')])
     denied = post('/api/agent/input', {}).first
     t.check(Net::HTTP.post(URI("http://127.0.0.1:#{@port}/api/agent/input"), '{}').code == '401' && denied != 401, 'nothing to be done without it', denied)

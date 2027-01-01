@@ -34,13 +34,10 @@ def png
     chunk.('IDAT', Zlib::Deflate.deflate(rows.b)) + chunk.('IEND', '')
 end
 
-# The login as shipped, for HTTP Basic.
-LOGIN = {'Authorization' => "Basic #{['admin:123123'].pack('m0')}"}.freeze
-
 # POST JSON to the remote API. Example: post('/api/agent/image', {...}) -> Net::HTTPResponse.
 def post(path, body)
   Net::HTTP.start('127.0.0.1', @port) do |http|
-    http.post(path, JSON.generate(body), LOGIN.merge('Content-Type' => 'application/json'))
+    http.post(path, JSON.generate(body), 'Content-Type' => 'application/json')
   end
 end
 
@@ -70,7 +67,7 @@ Dir.mktmpdir('gsdv-gui-rimg', '/tmp') do |tmp|
   gui = Process.spawn(env, binary, chdir: tmp, out: log, err: [:child, :out], unsetenv_others: true)
   begin
     listing = wait_for('remote workspace listing') do
-      body = Net::HTTP.get(URI("http://127.0.0.1:#{@port}/api/workspace"), LOGIN) rescue nil
+      body = Net::HTTP.get(URI("http://127.0.0.1:#{@port}/api/workspace")) rescue nil
       body && JSON.parse(body)['workspaces']&.first
     end
     agent = listing.dig('rows', 0, 'cols', 0, 'agents', 0) || abort("no agent in #{listing}")
