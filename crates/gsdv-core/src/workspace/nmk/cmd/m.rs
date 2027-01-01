@@ -618,8 +618,8 @@ fn block(
 }
 
 /// `continue C`: redo once what gsdv held on the change (a refused landing, a failed
-/// worktree); a landing may wait for `tests` to pass first. Example: c84's landing held by
-/// uncommitted edits -> tried again.
+/// worktree), or end its waits when nothing else is held; a landing may wait for `tests` to pass
+/// first. Example: c84's landing held by uncommitted edits -> tried again.
 fn resume(rt: &mut WorkspaceRuntime, caller: &Caller, change: &str, tests: Vec<Ran>) -> Handled {
     let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
     own_change(ledger, caller, change)?;

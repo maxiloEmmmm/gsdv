@@ -623,7 +623,7 @@ M:
   return C ROUND FEEDBACK                  or back to its K
   block C REASON --wait ID…
   block C --hold land --wait ID…
-  continue C [--run TEST [--machine M]]…   go on with what gsdv holds; a landing after these passed
+  continue C [--run TEST [--machine M]]…   go on with what gsdv holds, or wait no longer; a landing after these passed
   halt REASON
 K (always with --as kNN):
   inbox

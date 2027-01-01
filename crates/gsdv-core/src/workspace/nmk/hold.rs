@@ -256,9 +256,10 @@ impl WorkspaceRuntime {
     }
 
     /// M's `continue C`: redo once every hold of the change that waits for nothing (gsdv's own:
-    /// a refused landing, a failed worktree). A landing is tried again, once `tests` passed; held
-    /// work is released (a worktree is built again when its K asks). Example: c84's landing held
-    /// -> tried again.
+    /// a refused landing, a failed worktree). Without such a hold, the waits of `block` and
+    /// `depend` end now: what they waited for is not needed any more. A landing is tried again,
+    /// once `tests` passed; held work is released (a worktree is built again when its K asks).
+    /// Example: c84's landing held -> tried again; c8's work waiting for c7 -> "不再等 c7".
     pub(super) fn nmk_continue(
         &mut self,
         index: usize,
@@ -270,16 +271,22 @@ impl WorkspaceRuntime {
             .changes
             .get(change)
             .ok_or_else(|| format!("no change {change}"))?;
+        let own = record.blocks.iter().any(|block| block.waits_for.is_empty());
         let held: Vec<(BlockedAction, String)> = record
             .blocks
             .iter()
-            .filter(|block| block.waits_for.is_empty())
-            .map(|block| (block.action.clone(), block.reason.clone()))
+            .filter(|block| !own || block.waits_for.is_empty())
+            .map(|block| {
+                let ids: Vec<&str> = block.waits_for.iter().map(|wait| wait.id()).collect();
+                let why = match ids.is_empty() {
+                    true => block.reason.clone(),
+                    false => format!("不再等 {}", ids.join("、")),
+                };
+                (block.action.clone(), why)
+            })
             .collect();
         if held.is_empty() {
-            return Err(format!(
-                "{change} has nothing held that waits for you: holds waiting for changes or questions go on by themselves"
-            ));
+            return Err(format!("{change} has nothing held"));
         }
         let lands = held
             .iter()

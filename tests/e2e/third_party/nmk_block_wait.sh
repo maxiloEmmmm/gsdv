@@ -4,7 +4,7 @@
 #   1. `block C REASON --wait c --wait d` holds the K's work: its `result` is refused naming
 #      both; one done -> still held; both done -> one DependencyMet mail, the K delivers;
 #   2. a second `block` replaces the targets; refused: the change itself, a landed change, a
-#      change of another M, an unknown ID, and a wait that would close a circle through other holds
+#      change of another M, an unknown ID; `continue` ends waits not needed any more; refused too: a wait that would close a circle through other holds
 #      (`depend` as well) or through a step's 前置, naming the circle;
 #   3. `block C --hold land --wait c`: accepted but not landed until c lands, then it lands;
 #   4. a hold survives a gsdv restart and is released by a landing after it;
@@ -78,6 +78,13 @@ begin
   end
   row = scene.run('m1', ['block', other, 'x', '--wait', e])
   check.(row['status'] == 1 && row['err'].include?('m2'), 'another M\'s change refused', row)
+  # Not needed any more: M ends the waits of a `depend` and of a `block` at once, the K delivers.
+  scene.json('m1', ['depend', e, '--change', h], as: 'k7')
+  scene.json('m1', ['block', h, '--hold', 'land', '--wait', d])
+  scene.wait_for('both waits saved') { blocks.(h).size == 2 }
+  row = scene.run('m1', ['continue', h])
+  check.(row['status'].zero? && row['out'].include?("不再等 #{e}") && row['out'].include?("不再等 #{d}"), 'continue ends the waits', row)
+  scene.wait_for('nothing held') { blocks.(h).empty? }
   puts 'ok block: a second block replaces the targets; itself, landed, unknown, other M refused'
   ring = %w[sj0010 sk0011 sl0012 sm0013 sn0014].map { |step| scene.json('m1', ['start', scene.node(step)])['change'] }
   r1, r2, r3, nu, xi = ring

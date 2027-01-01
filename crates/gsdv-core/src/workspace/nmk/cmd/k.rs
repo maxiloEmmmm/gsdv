@@ -259,7 +259,7 @@ fn depend(
         .unwrap_or_default();
     Ok(Out {
         text: format!(
-            "{change} 的工作在等 {}：都完成后 gsdv 在 {change} 上给你一封信（M 看到一行叫醒）。先做不依赖它的部分；没别的可做就告诉 M 后停下。",
+            "{change} 的工作在等 {}：都完成后 gsdv 在 {change} 上给你一封信（M 看到一行叫醒）。先做不依赖它的部分；没别的可做就告诉 M 后停下。后来不用等了，告诉 M 撤掉（`continue {change}`）。",
             waits.join("、")
         ),
         json: json!({"change": change, "held": k, "waits_for": waits}),
