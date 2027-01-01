@@ -56,17 +56,13 @@ fn a_web_password_is_set_in_settings() {
     page.set_read_timeout(Some(std::time::Duration::from_secs(5)))
         .unwrap();
     click(&mut gui, settings.center());
-    let field = wait_for(&mut gui, "the empty password", 30, |h| {
-        let found = find_exact(h, "empty: no login", 0.0..WINDOW.x);
-        if found.is_none() {
-            wheel(h, (WINDOW / 2.0).to_pos2(), 0.0, -80.0);
-        }
-        found
+    let tab = wait_for(&mut gui, "the page's tab", 30, |h| {
+        find_exact(h, "Remote server", 0.0..WINDOW.x)
     });
-    // The wheel goes on for a few frames.
-    settle(&mut gui, 30);
-    let field =
-        find_exact(&gui, "empty: no login", field.left() - 1.0..WINDOW.x).expect("still in sight");
+    click(&mut gui, tab.center());
+    let field = wait_for(&mut gui, "the empty password", 30, |h| {
+        find_exact(h, "empty: no login", 0.0..WINDOW.x)
+    });
     shot(&mut gui, "settings_web_login");
     click(&mut gui, field.center());
     settle(&mut gui, 3);

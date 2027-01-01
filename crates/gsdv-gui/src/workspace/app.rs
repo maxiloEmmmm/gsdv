@@ -123,6 +123,8 @@ mod app_unsaved;
 mod app_dialog_forms;
 #[path = "app_dialogs.rs"]
 mod app_dialogs;
+#[path = "app_settings.rs"]
+mod app_settings;
 
 #[path = "app_nmk.rs"]
 mod app_nmk;
@@ -514,6 +516,8 @@ struct GsdvGuiApp {
     default_font_filter: FontPickerFilter,
     /// Prepared filter for the default fallback font picker.
     default_fallback_font_filter: FontPickerFilter,
+    /// The page of the settings dialog shown last.
+    settings_page: app_settings::SettingsPage,
     /// Text typed in the Settings "new quick reply" input, e.g. "go" before Add is clicked.
     quick_reply_draft: String,
     /// Prepared filter for the agent primary font picker.
@@ -813,6 +817,7 @@ impl GsdvGuiApp {
             system_fonts,
             default_font_filter: FontPickerFilter::default(),
             default_fallback_font_filter: FontPickerFilter::default(),
+            settings_page: Default::default(),
             quick_reply_draft: String::new(),
             agent_font_filter: FontPickerFilter::default(),
             agent_fallback_font_filter: FontPickerFilter::default(),

@@ -355,16 +355,7 @@ pub(super) fn compact_workspace_rail_row(
     let activity = workspace_effective_activity(workspace);
     let (color, status) = activity_style(activity);
     let status = i18n::text(language, status);
-    let center = response.rect.right_bottom() - Vec2::splat(3.0);
-    paint_activity_dot(
-        ui,
-        &response,
-        center,
-        color,
-        activity,
-        true,
-        repaint_controller,
-    );
+    paint_corner_activity(ui, &response, color, activity, repaint_controller);
     if let Some(blocked) = blocked {
         // A warning corner marks NMK 待确认 items even when the rail is collapsed.
         let corner = response.rect.right_top() + Vec2::new(-3.0, 3.0);
@@ -462,19 +453,20 @@ pub(super) fn view_switch(
             _ => activity,
         };
         let (color, _) = activity_style(activity);
-        let center = match compact {
-            true => response.rect.right_bottom() - Vec2::splat(4.0),
-            false => response.rect.right_center() - Vec2::new(12.0, 0.0),
-        };
-        paint_activity_dot(
-            ui,
-            &response,
-            center,
-            color,
-            activity,
-            true,
-            repaint_controller,
-        );
+        if compact {
+            paint_corner_activity(ui, &response, color, activity, repaint_controller);
+        } else {
+            let center = response.rect.right_center() - Vec2::new(12.0, 0.0);
+            paint_activity_dot(
+                ui,
+                &response,
+                center,
+                color,
+                activity,
+                true,
+                repaint_controller,
+            );
+        }
     }
     response
 }
@@ -530,6 +522,37 @@ pub(super) fn paint_activity_dot(
     }
 }
 
+/// Attach an activity to the lower right corner of a round or icon button in a narrow rail: the same dot
+/// for each, at work with a ring that spreads from it. There is no room for the moving bars of a row.
+/// Example: busy -> a blue dot with a ring; idle -> a green dot.
+pub(super) fn paint_corner_activity(
+    ui: &Ui,
+    anchor: &egui::Response,
+    color: Color32,
+    activity: WorkspaceActivity,
+    repaint_controller: &repaint_gate::RepaintController,
+) {
+    let center = anchor.rect.right_bottom() - Vec2::splat(3.0);
+    if activity == WorkspaceActivity::Busy {
+        repaint_controller.request_repaint(ui.ctx());
+        // One ring in 1.4 seconds, from the dot's edge as far as the rail has room.
+        let way = (ui.input(|input| input.time) / 1.4).fract() as f32;
+        let ring = Stroke::new(1.0, color.gamma_multiply(1.0 - way));
+        ui.painter().circle_stroke(center, 3.5 + 1.5 * way, ring);
+    }
+    egui_antd::badge_on(
+        ui,
+        anchor,
+        egui_antd::BadgeContent::Dot,
+        egui_antd::BadgeOptions {
+            color: Some(color),
+            offset: center - anchor.rect.right_top(),
+            ..Default::default()
+        },
+    );
+}
+
+/// Three bars that move while an agent works, centered on `center`. Example: compact -> 8 points wide.
 pub(super) fn paint_busy_activity_indicator(
     ui: &Ui,
     center: egui::Pos2,
@@ -537,7 +560,6 @@ pub(super) fn paint_busy_activity_indicator(
     repaint_controller: &repaint_gate::RepaintController,
 ) {
     repaint_controller.request_repaint(ui.ctx());
-
     let time = ui.input(|input| input.time) as f32;
     let colors = [theme::primary(), theme::warning(), theme::danger()];
     let scale = if compact { 0.78 } else { 1.0 };

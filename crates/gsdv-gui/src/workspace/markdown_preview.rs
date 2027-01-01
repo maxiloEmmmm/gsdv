@@ -1003,7 +1003,7 @@ fn render_blocks_range(
                 );
             }
             MarkdownBlock::Rule => {
-                ui.separator();
+                egui_antd::divider(ui, None);
             }
             MarkdownBlock::Image {
                 source,

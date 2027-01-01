@@ -599,7 +599,7 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Agent status" => "Agent 状态",
         "Interface language" => "界面语言",
         "New workspace agent" => "新工作区 Agent",
-        "Rendering" => "渲染",
+        "General" => "通用",
         "Max FPS" => "最大 FPS",
         "Caps application-scheduled repaint requests." => "限制应用主动请求重绘的频率。",
         "Agent" => "Agent",
@@ -1591,7 +1591,7 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Agent status" => "Agent 状態",
         "Interface language" => "UI 言語",
         "New workspace agent" => "新規ワークスペース Agent",
-        "Rendering" => "描画",
+        "General" => "一般",
         "Max FPS" => "最大 FPS",
         "Caps application-scheduled repaint requests." => {
             "アプリが要求する再描画頻度を制限します。"

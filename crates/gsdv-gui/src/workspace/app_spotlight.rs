@@ -208,16 +208,7 @@ fn spotlight_row_status(
     repaint_controller: &repaint_gate::RepaintController,
 ) -> egui::Response {
     let (color, _) = activity_style(entry.activity);
-    let center = response.rect.right_bottom() - Vec2::splat(4.0);
-    paint_activity_dot(
-        ui,
-        &response,
-        center,
-        color,
-        entry.activity,
-        true,
-        repaint_controller,
-    );
+    paint_corner_activity(ui, &response, color, entry.activity, repaint_controller);
     egui_antd::tooltip(
         response,
         &format!("{} · {}", entry.title, entry.workspace_name),

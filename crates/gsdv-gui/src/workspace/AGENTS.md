@@ -3,6 +3,13 @@
 The event loop itself (uiloop, `AppEvent`, deadlines, terminal drain) is described in
 `docs/gui-event-architecture.md`. This file lists the rules GUI code must keep.
 
+## No Native egui Look
+
+Everything visible comes from `egui-antd` or is painted by gsdv itself: no `ui.button`, `small_button`,
+`checkbox`, `separator`, `ComboBox`, plain `ScrollArea` bars, `on_hover_text` and the like. Plain
+`ui.label` may set text, and egui's layout, input, focus and text editing stay in use. The full rule is in
+`crates/egui-antd/AGENTS.md`. A component that is missing there is added there.
+
 ## Logic And Render Model
 
 eframe 0.38 calls `App::logic` and then `App::ui` for every pass (`app.rs`):

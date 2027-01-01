@@ -29,12 +29,12 @@ fn codex_extras_are_switched_in_its_own_config() {
         find_exact(h, "Settings", 0.0..400.0)
     });
     click(&mut gui, settings.center());
+    let page = wait_for(&mut gui, "the page's tab", 30, |h| {
+        find_exact(h, "Codex extras", 0.0..WINDOW.x)
+    });
+    click(&mut gui, page.center());
     wait_for(&mut gui, "the button", 30, |h| {
-        let found = find_exact(h, "imagegen only", 0.0..WINDOW.x);
-        if found.is_none() {
-            wheel(h, (WINDOW / 2.0).to_pos2(), 0.0, -80.0);
-        }
-        found
+        find_exact(h, "imagegen only", 0.0..WINDOW.x)
     });
     settle(&mut gui, 30);
     shot(&mut gui, "settings_codex_extras");

@@ -568,7 +568,7 @@ pub(super) fn markdown_outline_panel(
             ui.horizontal(|ui| {
                 ui.label(section_label(i18n::text(language, "Outline")));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("<").clicked() {
+                    if outline_panel_collapse_button(ui, true).clicked() {
                         result.collapse_outline = true;
                     }
                 });

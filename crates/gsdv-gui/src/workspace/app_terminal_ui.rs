@@ -77,8 +77,8 @@ pub(super) fn agent_quick_reply_menu<'a>(ui: &mut Ui, replies: &'a [String]) -> 
     selected
 }
 
-/// Agent 区底部快捷回复行的高度（px），放得下一排 Small 按钮。
-const QUICK_REPLY_ROW_HEIGHT: f32 = 32.0;
+/// 快捷回复行里按钮与上面分隔线之间的空（pt）；下面的空由中间区域的边框留出，同样大小。
+const QUICK_REPLY_PAD: f32 = 3.0;
 
 /// 把 `ui` 剩余区域分成上方的 Agent 区与底部唯一的一行快捷回复按钮。
 /// 列表为空时不画这一行，Agent 区占满；`enabled` 为 false（没有活动 Agent 终端）时按钮变暗、不可点。
@@ -95,7 +95,8 @@ pub(super) fn with_agent_quick_reply_row<R>(
     let row_height = if replies.is_empty() {
         0.0
     } else {
-        QUICK_REPLY_ROW_HEIGHT.min(area.height())
+        let button = ant::ThemeMetrics::current(ui).height(ant::Size::Small);
+        (button + QUICK_REPLY_PAD).min(area.height())
     };
     let split_y = area.bottom() - row_height;
     let content_rect = Rect::from_min_max(area.min, egui::pos2(area.right(), split_y));
@@ -114,7 +115,7 @@ pub(super) fn with_agent_quick_reply_row<R>(
             egui::UiBuilder::new()
                 .id_salt("agent-quick-reply-row")
                 .max_rect(row_rect.shrink2(Vec2::new(8.0, 0.0)))
-                .layout(Layout::left_to_right(Align::Center)),
+                .layout(Layout::left_to_right(Align::Max)),
         );
         row_ui.set_clip_rect(row_rect.intersect(ui.clip_rect()));
         ui.painter().hline(
