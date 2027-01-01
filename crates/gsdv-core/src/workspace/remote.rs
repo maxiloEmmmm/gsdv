@@ -1,5 +1,5 @@
 //! HTTP and WebSocket server for remote workspace and agent sessions.
-use super::remote_listener::Port;
+use super::remote_listener::{Peer, Port};
 use super::remote_login::{Login, require_login};
 use super::{agent_slots::*, terminal_host::*, terminal_sessions::WorkspaceTerminalHosts};
 use crate::{
@@ -396,6 +396,7 @@ async fn run_remote_server_listener(
         session_stream_hub: SessionStreamHub::default(),
     };
     let app = remote_router(state, login);
+    let app = app.into_make_service_with_connect_info::<Peer>();
     if let Err(error) = axum::serve(Port::new(listener), app).await {
         let _ = event_tx.send(RemoteEvent::ServerFailed {
             generation,

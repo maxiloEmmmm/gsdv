@@ -14,6 +14,7 @@ pub mod quick_entries;
 pub mod remote;
 pub mod remote_board;
 mod remote_listener;
+mod remote_lockout;
 mod remote_login;
 pub mod remote_nmk;
 mod remote_nmk_get;

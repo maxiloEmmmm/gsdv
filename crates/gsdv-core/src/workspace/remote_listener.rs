@@ -1,8 +1,10 @@
 //! The port of the web server with every connection it accepted: they end together. A server started with
 //! other settings (address, login) would otherwise leave pages connected to the one before.
+use axum::extract::connect_info::Connected;
+use axum::serve::IncomingStream;
 use std::future::Future;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -45,6 +47,18 @@ impl axum::serve::Listener for Port {
 
     fn local_addr(&self) -> io::Result<Self::Addr> {
         self.listener.local_addr()
+    }
+}
+
+/// The address a request comes from, e.g. 192.168.1.7, also when it came in over IPv6 as
+/// ::ffff:192.168.1.7.
+#[derive(Clone, Copy)]
+pub(super) struct Peer(pub IpAddr);
+
+impl Connected<IncomingStream<'_, Port>> for Peer {
+    /// Example: a connection from 192.168.1.7:50123 -> 192.168.1.7.
+    fn connect_info(stream: IncomingStream<'_, Port>) -> Self {
+        Self(stream.remote_addr().ip().to_canonical())
     }
 }
 

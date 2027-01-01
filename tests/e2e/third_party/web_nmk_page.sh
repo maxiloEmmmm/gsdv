@@ -155,7 +155,7 @@ def typed(t, id, text)
 end
 
 begin
-  NmkV2Tui.run('web-nmk', LEDGER, 'GSDV_NMK_CONNECT_TIMEOUT_SECS' => '5') do |t|
+  NmkV2Tui.run('web-nmk', LEDGER, 'GSDV_NMK_CONNECT_TIMEOUT_SECS' => '5', 'GSDV_WEB_LOCK_SECS' => '4') do |t|
     t.add_files('gsdv-spec/ps/p002.app/root.md' => "# app\n\n项目说明。\n",
                 'gsdv-spec/ps/p002.app/t001.task-work.md' => TASK)
     File.write(t.events_path, PAST.map { |row| "#{row.to_json}\n" }.join)
@@ -188,6 +188,20 @@ begin
     denied = post('/api/agent/input', {}).first
     t.check(Net::HTTP.post(URI("http://127.0.0.1:#{@port}/api/agent/input"), '{}').code == '401' && denied != 401, 'nothing to be done without it', denied)
     puts 'ok login: 401 without it, Basic or cookie; the page and /nmk stay open'
+
+    # Guessing: the 4th different wrong one within 3 s locks the address (4 s here), the right one too.
+    sleep 3.2
+    t.check(Array.new(6) { code.('/api/workspace', cookie.(':0001')) } == ['401'] * 6, 'the same wrong one again and again is no guessing')
+    sleep 3.2
+    guesses = (1..5).map { |i| code.('/api/workspace', cookie.(":1#{i}")) }
+    t.check(guesses == %w[401 401 401 429 429], 'the 4th guess locks', guesses)
+    locked = Net::HTTP.get_response(URI("http://127.0.0.1:#{@port}/api/workspace"), @login)
+    t.check(locked.code == '429' && (1..4).cover?(locked['retry-after'].to_i) && code.('/api/workspace') == '429' && code.('/nmk') == '200',
+            'the right one neither; /nmk stays open', [locked.code, locked['retry-after']])
+    t.wait_for('let in again') { code.('/api/workspace', @login) == '200' }
+    slow = (1..5).map { |i| sleep 1.1; code.('/api/workspace', cookie.(":2#{i}")) }
+    t.check(slow == ['401'] * 5, 'slower than that is not locked', slow)
+    puts 'ok lockout: 4 guesses within 3 s, nothing gets in, then again'
     page = t.wait_for('the snapshot with the loaded tree') do
       current = snapshot
       current if current && !current['loading'] && current['ns'].any? { |ns| ns['tree'].any? { |row| row['title'] == '未完成步骤' } }

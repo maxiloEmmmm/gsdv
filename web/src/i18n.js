@@ -8,6 +8,7 @@ const messages = new Map([
   ["Password", ["密码", "パスワード"]],
   ["Log in", ["登录", "ログイン"]],
   ["Wrong password", ["密码不对", "パスワードが違います"]],
+  ["Too many wrong passwords. Try again in {seconds} s.", ["输错太多次，{seconds} 秒后再试。", "間違いが多すぎます。{seconds} 秒後にもう一度お試しください。"]],
   ["Spotlight mode", ["专注模式", "集中モード"]],
   ["Spotlight rank mode", ["等级模式", "ランクモード"]],
   ["Exit spotlight mode", ["退出专注模式", "集中モードを終了"]],
