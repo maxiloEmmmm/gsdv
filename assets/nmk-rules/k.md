@@ -36,7 +36,7 @@ M 给你的说明，加上 `change C` 里的文档快照和 amendments：快照�
 
 除了 UI 的、读代码就能确认的，每条 case 都要交一个能反复跑的测试，由 gsdv 自己跑；只给日志、截图或手工试过的记录不算。
 
-- 工作区 AGENTS.md 写了测试框架的先用它。`## gsdv` 里「反复验证：」那一行写着工作区 Makefile 的，只能交 `make -s verify-list DIR=代码目录` 列出的名字。
+- 工作区 AGENTS.md 写了测试框架的先用它。`## gsdv` 里「反复验证：」那一行写着工作区 Makefile 的，只能交 `"${GSDV_BIN:-gsdv}" verify list` 列出的名字。
 - 其余的最好写成脚本放进项目的 `tests/e2e/`，和代码一起提交：什么语言都行，`.sh` 或有执行权限；按功能起名，不写 step、case 的编号。项目已有的测试命令照原样给。
 - 要先部署才能测的，部署写成 `tests/e2e/deploy.sh`，一轮在各脚本之前只跑一次。
 
@@ -64,7 +64,7 @@ else say '"result": "fail", "reason": "任务不见了"'; fi
 
 存成 `tests/e2e/tasks.sh`，这个测试就叫 `tasks/重启后还在`；一个脚本可以有几个。别的语言写的一样，文件头写 `#!`，加上执行权限（`chmod +x`）才算脚本；用 `python3 xx.py` 这样的命令去跑，看不到步骤。开头两行注释写它占什么、最长几分钟，不写就是整台机器、30 分钟；部署脚本也要写。结果除了 pass、fail，还有 suspect（能用，可能变慢了，M 看数字定）和 broken（什么都没测到：部署没成、机器没了）。量到的数字也打一行，格式看 `"${GSDV_BIN:-gsdv}" verify --help`。
 
-交之前先提交，再自己跑通：`"${GSDV_BIN:-gsdv}" verify --as kNN run tasks/重启后还在 --machine lab1`（它不占机器，先照「测试机」申请）。在提交好的代码上跑过，交付的就是这份代码，gsdv 直接用这次的结果，不再跑，所以同一份代码跑一次就够；跑完又改了代码就不算，提交后再跑一次。没过的用 `"${GSDV_BIN:-gsdv}" verify show 目录 测试`（工作区自带的是 `make verify-show RUN=…`）看停在哪一步。
+交之前先提交，再自己跑通：`"${GSDV_BIN:-gsdv}" verify --as kNN run tasks/重启后还在 --machine lab1`（它不占机器，先照「测试机」申请）。在提交好的代码上跑过，交付的就是这份代码，gsdv 直接用这次的结果，不再跑，所以同一份代码跑一次就够；跑完又改了代码就不算，提交后再跑一次。自己跑只用这条命令，不直接跑 `make verify-run`，也不从测试框架自己的入口跑：那样跑过的 gsdv 不知道，你交付后它还得再跑一遍。没过的用 `"${GSDV_BIN:-gsdv}" verify show 目录 测试`（工作区自带的是 `make verify-show RUN=…`）看停在哪一步。
 
 ## 测试机
 
