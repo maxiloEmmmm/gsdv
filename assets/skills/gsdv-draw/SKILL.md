@@ -1,6 +1,6 @@
 ---
 name: gsdv-draw
-description: "Use only within gsdv. Draw any picture for the user on a drawing board in a panel beside the chat: whenever they ask you to draw or sketch something (画、画一下、画个图、示意图、步骤图、流程插画、漫画、界面草图、户型图), or a thing is easier to show than to say: how something is made step by step, a scene, a device, a screen, a floor plan, a cross-section, a comic. You write it as SVG; text in it is sharp and in any language, you can change any part later, and its parts move to their new places. Prefer it to generated bitmap images unless the user wants a photo-like picture or an image file."
+description: "Use only within gsdv. Draw any picture for the user, shown in a Live Panel (gsdv-panel) on its own or together with charts, tables and text: whenever they ask you to draw or sketch something (画、画一下、画个图、示意图、步骤图、流程插画、漫画、界面草图、户型图), or a thing is easier to show than to say: how something is made step by step, a scene, a device, a screen, a floor plan, a cross-section, a comic. You write it as SVG; text in it is sharp and in any language, you can change any part later, and its parts move to their new places. Prefer it to generated bitmap images unless the user wants a photo-like picture or an image file."
 ---
 
 # Drawing
@@ -12,12 +12,19 @@ flames.
 Other figures serve better where they fit, because they lay themselves out and can be explored: who
 depends on whom, values on axes, messages in order. Those are in the gsdv-chart skill.
 
-## Show it
+## Where it goes
 
-Write a Markdown file with the drawing and open it as a panel; the chat then only says in a sentence what
-is there.
+A drawing is one piece of a Live Panel, like a chart, a table or a passage. The panel is the page: opening
+it, arranging it and changing it is the gsdv-panel skill, and it holds all of these together. Ask what the
+reader needs for this answer and put it on one page: how crispy rice is made is a drawing of the steps, and
+beside or below it perhaps a chart of oil temperature and a table of amounts. When the conversation already
+has a panel on the subject, the drawing goes into that one. A request for just a picture gets just the
+picture.
 
-````sh
+In a panel the fence sits in an `md` block, so it can share a `row` with a chart. A Markdown file holds
+everything one under another, and is the easiest to correct, because the panel follows the file:
+
+`````sh
 cat > "$TMPDIR/rice.md" <<'MD'
 ```svg
 <svg viewBox="0 0 720 260" font-family="sans-serif" fill="currentColor">
@@ -31,14 +38,21 @@ cat > "$TMPDIR/rice.md" <<'MD'
   <path d="M250 150h60m-12-9 12 9-12 9" fill="none" stroke="currentColor" stroke-width="3" opacity=".5"/>
 </svg>
 ```
+
+Medium heat is enough: above 180 °C it browns before it is dry.
+
+```chart
+{"type": "line", "height": 200, "title": "Minutes until golden",
+ "data": [{"oil °C": 140, "minutes": 9}, {"oil °C": 160, "minutes": 6}, {"oil °C": 180, "minutes": 3}],
+ "encode": {"x": "oil °C", "y": "minutes"}}
+```
 MD
 "${GSDV_BIN:-gsdv}" panel open --id rice --title "Crispy rice" --layout right --md-file "$TMPDIR/rice.md"
-````
+`````
 
-The panel follows the file: edit it and the drawing changes, which is how you correct it or go on with it.
-`panel viewport --id rice` prints the visible size; `(terminal)` in it means that only the line `[View in
-the GUI]` shows there, so draw with the other figures or say it in words. A repository document is read in
-both, so its text has to say it too.
+`(terminal)` in the visible size that `panel` prints means that only the line `[View in the GUI]` shows for
+a drawing there, so use the other figures or say it in words. A repository document is read in both, so its
+text has to say it too.
 
 ## Make it good
 

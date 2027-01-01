@@ -1,6 +1,6 @@
 ---
 name: gsdv-panel
-description: "Use only within gsdv. Whenever you would show the user something visual in chat (an ASCII sketch, a screen or UI layout, a structure, dependency, flow or impact diagram, an aligned comparison table, key numbers), put it in a Live Panel beside the chat instead. Covers composing Markdown, native figures, tables and stats on a canvas that scrolls both ways, updating it over several commands, and gsdv watch for command progress and logs."
+description: "Use only within gsdv. Whenever you would show the user something visual in chat (an ASCII sketch, a screen or UI layout, a structure, dependency, flow or impact diagram, an aligned comparison table, key numbers), put it in a Live Panel beside the chat instead. Covers composing Markdown, charts (gsdv-chart), drawings (gsdv-draw), tables and stats together on one canvas that scrolls both ways, updating it over several commands, and gsdv watch for command progress and logs."
 ---
 
 ## When a panel helps
@@ -8,12 +8,13 @@ description: "Use only within gsdv. Whenever you would show the user something v
 In gsdv a panel is where visual material goes. Anything you would otherwise draw in the chat with
 text characters reads better as native content beside it: a G6 graph for what depends on what or
 what a change touches, a Mermaid flowchart or sequence diagram for steps and messages, a G2 chart
-for numbers, a table for exact values, and the panel's own rows and columns (one labeled block per
-region) for where things sit on a screen. The user reads the panel and the chat side by side, so
-whatever is in the panel stays out of the chat: no second drawing, no restated list. The reply says
-in a sentence what the panel shows, plus anything the user has to answer or decide. Teaching a
-subject in depth is the gsdv-ELI5 skill; writing each figure is gsdv-chart, drawing a picture of
-something is gsdv-draw.
+for numbers, a drawing for what a thing looks like, a table for exact values, and the panel's own
+rows and columns (one labeled block per region) for where things sit on a screen. One panel holds
+any mix of them: what answers one question belongs on one page, not in a panel for each kind. The
+user reads the panel and the chat side by side, so whatever is in the panel stays out of the chat:
+no second drawing, no restated list. The reply says in a sentence what the panel shows, plus
+anything the user has to answer or decide. Teaching a subject in depth is the gsdv-ELI5 skill;
+writing each figure is gsdv-chart, drawing a picture of something is gsdv-draw.
 
 In the terminal a Markdown link prints its target after the text. To cite a source location, write
 `path:line` as inline code instead of linking to an absolute path.
