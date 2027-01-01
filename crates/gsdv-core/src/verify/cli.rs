@@ -1,5 +1,6 @@
 //! `gsdv verify list|run|show|setup`: the tests gsdv would run, run by whoever wrote them, in this
 //! process. It asks no running gsdv (only `setup` does) and takes no lease.
+use super::parent::Parent;
 use super::{Ask, By, Listed, Report, Step, TestReport, Verdict, line, saved, scripts};
 use crate::nmk_procs;
 use crate::nmk_verify::{CaseResult, ran};
@@ -44,11 +45,14 @@ directory: every test, or one test's steps, numbers and log. setup records that 
 workspace's tests its own way (AGENTS.md `## gsdv`); run it inside a gsdv terminal.
 ";
 
-/// The SIGINT, SIGTERM or SIGHUP that came: stop the run and let the tests clean up. 0: none yet.
+/// The SIGINT, SIGTERM or SIGHUP that came, or [`ORPHANED`]: stop the run and let the tests clean
+/// up. 0: none yet.
 static STOP: AtomicI32 = AtomicI32::new(0);
 /// The process that sent [`STOP`], e.g. 812; 0: the terminal or the kernel.
 static STOPPER: AtomicI32 = AtomicI32::new(0);
-/// How often [`STOP`] is looked at.
+/// [`STOP`] when the process that started the run ended and wanted the run to end with it.
+const ORPHANED: i32 = -1;
+/// How often [`STOP`] and the parent are looked at.
 const STOP_POLL: Duration = Duration::from_millis(200);
 
 /// Run `gsdv verify …` and return the exit code.
@@ -234,6 +238,7 @@ fn run_tests(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
     if ask.tests.is_empty() {
         return Err(Wrong::Usage("run needs a TEST".into()));
     }
+    let parent = Parent::take_over();
     let runtime = runtime()?;
     // Outside an agent nobody delivers it.
     let agent = std::env::var_os("GSDV_AGENT_ID").is_some_and(|agent| !agent.is_empty());
@@ -282,14 +287,19 @@ fn run_tests(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
         tokio::pin!(run);
         let stop = async {
             while STOP.load(Ordering::Acquire) == 0 {
+                if let Some(parent) = parent.as_ref().filter(|parent| parent.gone()) {
+                    STOP.store(ORPHANED, Ordering::Release);
+                    return format!("启动它的进程 {} 已经退出", parent.pid);
+                }
                 tokio::time::sleep(STOP_POLL).await;
             }
+            format!("收到 {}", stop_cause())
         };
-        tokio::select! {
+        let cause = tokio::select! {
             report = &mut run => return report,
-            () = stop => {}
-        }
-        eprintln!("收到 {}，停止中：测试最多有 30 秒清理", stop_cause());
+            cause = stop => cause,
+        };
+        eprintln!("{cause}，停止中：测试最多有 30 秒清理");
         drop(keep);
         let why = match run.await {
             Ok(report) => return Ok(report),

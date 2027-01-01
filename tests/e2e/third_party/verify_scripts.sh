@@ -11,6 +11,8 @@
 #          still finds the server the deployment left; afterwards nothing of the run is left.
 # stop     SIGTERM to `gsdv verify run`: it names who sent it, a test that had passed keeps its
 #          result, the running one is broken and cleans up, no process is left, exit 1.
+# parent   (Linux) started with PR_SET_PDEATHSIG, as agent programs start their commands: the end of
+#          the thread that started it does not stop the run, the end of the process does.
 # own      verify-list / verify-run of a Makefile that assigns the same variables itself: values
 #          with spaces, quotes and `$` arrive unchanged; a test without a result when it exits
 #          non-zero is broken, one that has its result keeps it.
@@ -24,6 +26,7 @@ e2e_cases \
   deploy 'a failed deployment breaks every script test, not a command' \
   hang 'over its limit: SIGTERM, cleanup, broken; the deployed server outlives it, not the run' \
   stop 'SIGTERM to gsdv verify run lets the script clean up and leaves no process' \
+  parent 'Linux: the run outlives the thread that started it, not the process' \
   own 'the Makefile targets get spaces, quotes and $ unchanged; exit 2 breaks only the silent test'
 
 [ "$#" -eq 0 ] || GSDV_E2E_BINARY=$1
@@ -225,6 +228,57 @@ END
   [ -e "$out/cleaned" ] || fail 'the script could not clean up'
   ! kill -0 "$(cat "$out/pid")" 2>/dev/null || fail 'the script outlived the run'
   echo 'PASS stop'
+fi
+
+if e2e_case parent && [ "$(uname)" != Linux ]; then
+  echo 'SKIP parent: PR_SET_PDEATHSIG is Linux only'
+elif e2e_case parent; then
+  repo parent
+  cat > tests/e2e/long.sh <<'END'
+trap 'echo cleaned > "$OUT/cleaned"; exit 1' TERM
+echo $$ > "$OUT/pid"
+for _ in $(seq "$(cat ticks)"); do sleep 0.1; done
+echo '{"test": "长的", "result": "pass"}'
+END
+  # Start the run in a thread that ends once the test runs; then wait for the run, or end as well.
+  cat > start.py <<'END'
+import ctypes, os, signal, subprocess, sys, threading, time
+gsdv, out, then = sys.argv[1:]
+libc = ctypes.CDLL(None)
+runs = []
+def start():
+    said = open(out + ".said", "w")
+    runs.append(subprocess.Popen([gsdv, "verify", "run", "long/长的", "--out", out], stdout=said,
+        stderr=said, preexec_fn=lambda: libc.prctl(1, signal.SIGTERM)))
+    while not os.path.exists(out + "/pid"):
+        time.sleep(0.05)
+thread = threading.Thread(target=start)
+thread.start()
+thread.join()
+if then == "wait":
+    sys.exit(runs[0].wait())
+END
+  out="$work/thread-out"
+  echo 20 > ticks
+  status=0
+  python3 start.py "$gsdv" "$out" wait || status=$?
+  cp "$out.said" "$work/said"
+  [ "$status" = 0 ] || fail "the end of a thread stopped the run: $status"
+  report '.tests["long/长的"].result' pass
+  out="$work/process-out"
+  echo 6000 > ticks
+  python3 start.py "$gsdv" "$out" leave
+  tries=0
+  until [ -s "$out/report.json" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || fail 'the run outlived the process that started it'
+    sleep 0.1
+  done
+  cp "$out.said" "$work/said"
+  has '已经退出，停止中'
+  report '.tests["long/长的"] | .result + .reason' 'brokenthe run was stopped'
+  [ -e "$out/cleaned" ] || fail 'the script could not clean up'
+  echo 'PASS parent'
 fi
 
 if e2e_case own; then
