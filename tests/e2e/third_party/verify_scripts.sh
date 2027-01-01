@@ -236,6 +236,7 @@ elif e2e_case parent; then
   repo parent
   cat > tests/e2e/long.sh <<'END'
 trap 'echo cleaned > "$OUT/cleaned"; exit 1' TERM
+echo '{"test": "长的", "step": "等"}'
 echo $$ > "$OUT/pid"
 for _ in $(seq "$(cat ticks)"); do sleep 0.1; done
 echo '{"test": "长的", "result": "pass"}'
