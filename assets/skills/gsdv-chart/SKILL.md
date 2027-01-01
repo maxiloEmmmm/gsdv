@@ -1,6 +1,6 @@
 ---
 name: gsdv-chart
-description: "Use only within gsdv. Write and validate native figures for Markdown files and Live Panels in place of ASCII art: G6 graphs for topology, dependencies, groups and paths; G2 charts for values, thresholds and flows; Mermaid flowcharts and sequence diagrams for decisions and message order; a free SVG drawing for anything else."
+description: "Use only within gsdv. Write and validate native figures for Markdown files and Live Panels in place of ASCII art: G6 graphs for topology, dependencies, groups and paths; G2 charts for values, thresholds and flows; Mermaid flowcharts and sequence diagrams for decisions and message order. To draw a picture of something, use gsdv-draw."
 ---
 
 Choose the visual operation the reader needs to perform.
@@ -10,7 +10,7 @@ Choose the visual operation the reader needs to perform.
 | Trace competing routes, find what shares a dependency, inspect a boundary | `g6`. Keep alternatives on one topology. Label important edges, distinguish the chosen or failed link, group members with a combo or outline a set with a hull. One box with several inputs or outputs is one node with `ports`. See `graphs.md`. |
 | Locate a crossover, compare a distribution to a limit, follow how a total splits | `chart` (G2). Put competing series on shared axes, layer a reference line over observations, or encode additive flows as Sankey band widths. See `patterns.md` and `relations.md`. |
 | Work through a decision rule, or determine which party can act next from message order | `mermaid` flowchart or sequence diagram. Name the condition or message on the arrow. See `diagrams.md`. |
-| Recognise a thing by its look or place, where none of the above fits: a screen, a floor plan, a device, a scene that changes | `svg`, a blank drawing board on the desktop and the web page; a terminal shows only a placeholder. See `drawing.md`. |
+| Recognise a thing by its look or place, where none of the above fits: a screen, a floor plan, a device, a scene that changes | None of these: a picture on the drawing board, see the gsdv-draw skill (`../gsdv-draw/SKILL.md`). |
 
 When the point is a change itself (how one situation turns into another, a process running through states, the order in which parts come into play), a G2 chart can show it moving: the same marks morph to new rows, step through keyframes, or enter one after another. Diagrams move too. In a G6 or Mermaid figure, flowing edges show which way requests or traffic travel and which path they take, a pulse marks the node in trouble or the step in progress, and rewriting the block moves its nodes and edges to the new state (a link fails, a node joins). See `motion.md` for when motion helps the reader and when a still figure serves better.
 
@@ -78,7 +78,6 @@ preview when a chart draws 0 marks (null expression, everything filtered, string
 - `graphs.md` — ```g6 node-link graphs (relations, dependencies, networks, hierarchies, topologies):
   which block fits (chart vs mermaid vs g6), data, layouts, legend / title / hull, interaction,
   checking; `g6.schema.json` is its JSON Schema.
-- `drawing.md` — ```svg drawings of anything: when, a template, what works, moving parts by `id`, checking.
 - `chart-authoring.md` — the full guide: 20+ verified patterns, expression language, sizes, common
   mistakes.
 - `spec.schema.json` — JSON Schema of the spec.

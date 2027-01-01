@@ -12,7 +12,8 @@ for numbers, a table for exact values, and the panel's own rows and columns (one
 region) for where things sit on a screen. The user reads the panel and the chat side by side, so
 whatever is in the panel stays out of the chat: no second drawing, no restated list. The reply says
 in a sentence what the panel shows, plus anything the user has to answer or decide. Teaching a
-subject in depth is the gsdv-ELI5 skill; writing each figure is gsdv-chart.
+subject in depth is the gsdv-ELI5 skill; writing each figure is gsdv-chart, drawing a picture of
+something is gsdv-draw.
 
 In the terminal a Markdown link prints its target after the text. To cite a source location, write
 `path:line` as inline code instead of linking to an absolute path.
@@ -26,7 +27,7 @@ The desktop can also show:
 - formulas, `$…$` in a line and `$$…$$` on their own, when the argument is mathematics;
 - ```` ```svg ````, a blank drawing board for whatever the other figures cannot show: a screen, a floor
   plan, a device, a scene. Send the drawing again and its named parts move to their new places
-  (`../gsdv-chart/drawing.md`);
+  (`../gsdv-draw/SKILL.md`);
 - ```` ```tikz ````, for a drawing whose positions carry the meaning: geometry, a construction with
   exact coordinates, a commutative diagram;
 - ```` ```typst ````, for a passage that needs typesetting Markdown lacks: an aligned derivation, a
@@ -154,4 +155,5 @@ with `--uuid UUID`; the document stays as it is.
   Python templates.
 - `troubleshooting.md` — `gsdv` not found / old build, nothing shows up, stdin errors, invalid
   events, size limits.
-- Charts inside panels: the gsdv-chart skill (`../gsdv-chart/SKILL.md`).
+- Charts inside panels: the gsdv-chart skill (`../gsdv-chart/SKILL.md`); pictures: gsdv-draw
+  (`../gsdv-draw/SKILL.md`).

@@ -192,7 +192,6 @@ fn install_chart_skill_writes_guide_and_schema_next_to_skill() {
         "patterns.md",
         "files.md",
         "layout.md",
-        "drawing.md",
         "relations.md",
         "diagrams.md",
         "graphs.md",

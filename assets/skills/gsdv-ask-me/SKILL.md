@@ -35,7 +35,7 @@ An architecture is not a set of questions: show the whole of it once, with figur
 
 ## Use what a panel can do
 
-A panel is more than plain text: figures, tables, columns side by side and number cards all fit (how to write them is in gsdv-panel, figures in gsdv-chart). Give each question the form that lets me understand it fastest:
+A panel is more than plain text: figures, tables, columns side by side and number cards all fit (how to write them is in gsdv-panel, figures in gsdv-chart, pictures in gsdv-draw). Give each question the form that lets me understand it fastest:
 
 - Structure, flow or order: a small figure; before and after side by side (`row`).
 - How a screen is laid out: build the layout with `row` / `col`.

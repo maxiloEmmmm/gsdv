@@ -22,6 +22,7 @@ sideways to reach the second half.
 | a hierarchy: module / package tree, what a size or time is made of | `chart` with `tree`, `partition` or `treemap` |
 | a volume moving between stages: request routing, funnel, budget split | `chart` with `sankey` |
 | which route is available, which components share a dependency, which group contains them | `md` with a ```` ```g6 ```` graph. Label the links, keep candidate paths visible together, and place the inference alongside it. |
+| what something looks like, or how it is made, step by step | `md` with a ```` ```svg ```` drawing (gsdv-draw) |
 | how a rule branches on a condition | `md` with a ```` ```mermaid ```` flowchart |
 | a protocol handshake or call sequence between parties | `md` with a ```` ```mermaid ```` sequence diagram |
 | how one situation turns into another, or a process runs through several states | a `chart` that moves: new rows via `set` on the same block, or a `timingKeyframe` sequence (gsdv-chart `motion.md`). Say in the passage what to watch. |
