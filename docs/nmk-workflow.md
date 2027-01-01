@@ -381,7 +381,7 @@ gsdv 分不出一条 case 是不是 UI：不是 UI 的用了 `--ui`，由 M 读�
 
 - `stage`：整次运行进到哪一段。`step`：一个测试的一步开始，上一步结束；名字固定，不带数字和时间，不嵌套；时间由 gsdv 按收到的时刻算。`metric`：量到的数字，`better` 是 `lower` 或 `higher`，可以不写。`end` 的 `run` 是 `verify-show` 的 `RUN`。
 - `result`：`pass`；`fail`；`suspect`，能用，可能变慢了，由 M 定；`broken`，什么都没测到。同一个测试打印几次，取最差的。
-- 跑完就退出 0，有测试没过也一样；非零是没跑完。没给结果的测试，退出 0 时算 fail，非零时算 broken。一次最长是各测试的 `minutes` 加起来再加 30 分钟，`verify-list` 最长 5 分钟。
+- 跑完就退出 0，有测试没过也一样；非零是没跑完。没给结果的测试，退出 0 时算 fail，非零时算 broken。`gsdv verify run` 中途被停（Ctrl-C、SIGTERM）：已经给了结果的照样记下，交付时能用，别的算 broken；所以测试一完就打印它的结果。一次最长是各测试的 `minutes` 加起来再加 30 分钟，`verify-list` 最长 5 分钟。
 
 两种跑法：
 

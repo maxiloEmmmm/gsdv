@@ -9,8 +9,8 @@
 # deploy   a deployment that fails: every script test broken with its last lines, a command runs.
 # hang     a script over its limit gets SIGTERM and cleans up, is broken; the next script runs and
 #          still finds the server the deployment left; afterwards nothing of the run is left.
-# stop     SIGTERM to `gsdv verify run`: it names who sent it, the script cleans up, no process is
-#          left, exit 1.
+# stop     SIGTERM to `gsdv verify run`: it names who sent it, a test that had passed keeps its
+#          result, the running one is broken and cleans up, no process is left, exit 1.
 # own      verify-list / verify-run of a Makefile that assigns the same variables itself: values
 #          with spaces, quotes and `$` arrive unchanged; a test without a result when it exits
 #          non-zero is broken, one that has its result keeps it.
@@ -197,13 +197,16 @@ fi
 
 if e2e_case stop; then
   repo stop
+  cat > tests/e2e/first.sh <<'END'
+echo '{"test": "早的", "result": "pass"}'
+END
   cat > tests/e2e/long.sh <<'END'
-trap 'echo cleaned > "$OUT/cleaned"; exit 1' TERM
+trap 'echo cleaned > "$OUT/cleaned"; echo "{\"test\": \"长的\", \"result\": \"fail\"}"; exit 1' TERM
 echo $$ > "$OUT/pid"
 sleep 600
 END
   out="$work/stop-out"
-  "$gsdv" verify run long --out "$out" > "$work/said" 2>&1 &
+  "$gsdv" verify run first long/长的 --out "$out" > "$work/said" 2>&1 &
   runner=$!
   tries=0
   until [ -s "$out/pid" ]; do
@@ -216,6 +219,8 @@ END
   wait "$runner" || status=$?
   [ "$status" = 1 ] || fail "exited $status"
   has 'the run was stopped'
+  report '.tests["first/早的"].result' pass
+  report '.tests["long/长的"] | .result + .reason' 'brokenthe run was stopped'
   has "收到 SIGTERM（来自进程 $$："
   [ -e "$out/cleaned" ] || fail 'the script could not clean up'
   ! kill -0 "$(cat "$out/pid")" 2>/dev/null || fail 'the script outlived the run'

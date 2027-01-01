@@ -1,6 +1,6 @@
 //! `gsdv verify list|run|show|setup`: the tests gsdv would run, run by whoever wrote them, in this
 //! process. It asks no running gsdv (only `setup` does) and takes no lease.
-use super::{Ask, By, Listed, Report, Step, TestReport, Verdict, saved, scripts};
+use super::{Ask, By, Listed, Report, Step, TestReport, Verdict, line, saved, scripts};
 use crate::nmk_procs;
 use crate::nmk_verify::{CaseResult, ran};
 use std::collections::BTreeMap;
@@ -266,8 +266,17 @@ fn run_tests(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
         known(by, &listed, &ask.tests)?;
         catch_signals();
         let (keep, mut kept) = tokio::sync::watch::channel(());
+        // What came so far, for a run that is stopped.
+        let begun = std::time::Instant::now();
+        let so_far = std::sync::Mutex::new(line::Collector::default());
         let mut heard = |line: &super::Line| {
             println!("{}", serde_json::to_string(line).unwrap_or_default());
+            // What a test says while it is being stopped is no result.
+            if STOP.load(Ordering::Acquire) == 0
+                && let Ok(mut so_far) = so_far.lock()
+            {
+                so_far.add(line, begun.elapsed().as_millis() as u64);
+            }
         };
         let run = super::run(by, &ask, &listed, &mut heard, &mut kept);
         tokio::pin!(run);
@@ -282,7 +291,17 @@ fn run_tests(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
         }
         eprintln!("收到 {}，停止中：测试最多有 30 秒清理", stop_cause());
         drop(keep);
-        run.await
+        let why = match run.await {
+            Ok(report) => return Ok(report),
+            Err(why) => why,
+        };
+        // The tests that had their result keep it, the others were not tested.
+        let so_far = so_far.lock().map(|mut so_far| std::mem::take(&mut *so_far));
+        let silent = (Verdict::Broken, why.as_str());
+        let at = begun.elapsed().as_millis() as u64;
+        let report = so_far.unwrap_or_default().finish(&ask.tests, silent, at);
+        saved::save(&ask.out, &report).await;
+        Ok(report)
     })?;
     println!();
     print_tests(&report);
