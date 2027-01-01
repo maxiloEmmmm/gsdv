@@ -65,6 +65,8 @@ LEDGER = {ns: {search: {label: 'Search'}},
           agents: {'c-search' => {ns: 'search', role: 'main', label: 'Search'},
                    'n1' => {ns: 'main', role: 'n', label: 'ui'},
                    'm1' => {ns: 'main', role: 'm', label: 'alpha'}},
+          # (With two NS a document is its M's.)
+          doc_owner: {'workspace' => 'm1'},
           branches: {repos: {'' => 'main'}}, serials: {n: 1, m: 1}}
 
 NmkV2Tui.run('tui-nmk', LEDGER) do |t|
