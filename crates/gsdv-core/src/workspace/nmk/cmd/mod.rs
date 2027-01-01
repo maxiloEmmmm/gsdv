@@ -19,8 +19,9 @@ mod n;
 mod plain;
 
 pub(super) use common::ReadDone;
+pub use common::Texts;
 pub(super) use later::Later;
-pub use look::Look;
+pub use look::{Look, What};
 
 use super::*;
 use crate::nmk_cli::Command;

@@ -5,7 +5,7 @@
 use super::*;
 use crate::nmk_cli::Command;
 use crate::nmk_view::NmkAction;
-use crate::workspace::nmk::{Look, NmkInput};
+use crate::workspace::nmk::{Look, NmkInput, What};
 use crate::workspace::remote_nmk::{
     NMK_AGENT_NOT_RUNNING, NmkAgentInput, NmkAgentTarget, NmkApiPayload, NmkApiRequest,
     NmkSnapshot, NmkWebAction, PanelState, nmk_panel_shows, nmk_panels, remote_nmk_not_found,
@@ -74,7 +74,7 @@ impl WorkspaceController {
     }
 
     /// A read-only command over HTTP, answered as soon as what it reads is there; a refusal is 404 for
-    /// one that names a change or a question, else 400, with the command's own JSON.
+    /// one that names a change, a question or a document, else 400, with the command's own JSON.
     /// Example: (None, `changes`) -> the open changes of the shown workspace.
     fn remote_nmk_look(&mut self, workspace: Option<&str>, look: Look, reply: Reply) {
         let named = |at: usize, name: &str| {
@@ -95,10 +95,12 @@ impl WorkspaceController {
         let Some(index) = index else {
             return answer(reply, Err(remote_nmk_not_found()));
         };
-        let one = matches!(
-            look.command,
-            Command::Change { .. } | Command::Question { .. }
-        );
+        let one = match &look.what {
+            What::Command(command) => {
+                matches!(command, Command::Change { .. } | Command::Question { .. })
+            }
+            What::Texts(ask) => ask.node.is_some(),
+        };
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.workspace.nmk_look(index, look, tx);
         crate::task::spawn_on(&self.workspace.background_runtime, async move {

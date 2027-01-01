@@ -1,7 +1,7 @@
 //! `GET /nmk/<command>`: every read-only `gsdv nmk` command as JSON for a browser or a script, with the
 //! words of the command line: `/nmk/changes?m=m1&state=all` is `gsdv nmk --json changes --m m1 --state
 //! all`. A command that changes something has no address: a link or a browser's preload could run it.
-use super::nmk::Look;
+use super::nmk::{Look, Texts, What};
 use super::remote::{
     RemoteApiPayload, RemoteApiRequest, RemoteApiResult, RemoteApiState,
     dispatch_remote_api_request_once,
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 /// One command: how it is asked for here and what it gives.
 struct Page {
-    /// The command, e.g. "changes".
+    /// The command, e.g. "changes", or "doc", which is none.
     verb: &'static str,
     /// An address to try, after `/nmk/`, e.g. "changes?state=all".
     example: &'static str,
@@ -26,7 +26,7 @@ struct Page {
 }
 
 /// Every command with an address. Example: `/nmk` lists them.
-const PAGES: [Page; 14] = [
+const PAGES: [Page; 15] = [
     page(
         "status",
         "status?all=1",
@@ -47,6 +47,11 @@ const PAGES: [Page; 14] = [
         "docs",
         "docs?all=1",
         "文档树和归属；/docs/仓库%23p1/t1 只看一份",
+    ),
+    page(
+        "doc",
+        "doc",
+        "文档正文：不带编号是这个 NS 的全部；/doc/仓库%23p1/t1 只要一份（哪级都行），?below=1 连同下面的，?file=x.md 是它 docs/ 里的文件",
     ),
     page(
         "questions",
@@ -197,6 +202,38 @@ async fn read(
     }
 }
 
+/// What an address asks for of the documents' texts. Example: (Some("shop#p1/t1"), [("below", "1")]) ->
+/// that task and its steps; (None, [("ns", "main")]) -> all of NS main.
+fn texts(
+    node: Option<&str>,
+    query: Vec<(String, String)>,
+) -> Result<(Option<String>, Look), (StatusCode, String)> {
+    let (mut workspace, mut ns) = (None, None);
+    let mut ask = Texts {
+        node: node.map(str::to_owned),
+        ..Texts::default()
+    };
+    for (key, value) in query {
+        match key.as_str() {
+            "ws" => workspace = Some(value),
+            "ns" => ns = Some(value),
+            "below" => ask.below = !["0", "false"].contains(&value.as_str()),
+            "file" => ask.file = Some(value),
+            _ => {
+                let message = format!("no parameter {key:?}; there are ws, ns, below, file");
+                return Err((StatusCode::BAD_REQUEST, message));
+            }
+        }
+    }
+    let look = Look {
+        ns,
+        agent: None,
+        k: None,
+        what: What::Texts(ask),
+    };
+    Ok((workspace, look))
+}
+
 /// What an address asks for: the workspace, and the command with whose eyes it looks. Example:
 /// ("log/c34", [("n", "20")]) -> (None, {command: Log {change: c34, limit: 20}}); ("inbox",
 /// [("agent", "m1"), ("as", "k13")]) -> (None, {agent: m1, k: k13, command: Inbox}).
@@ -215,6 +252,9 @@ fn look(
             all.join(", ")
         );
         return Err((StatusCode::NOT_FOUND, message));
+    }
+    if verb == "doc" {
+        return texts(rest, query);
     }
     // Whose own things these show; `log` filters by its agent instead.
     let own = ["inbox", "declarations", "history", "rules", "whoami"].contains(&verb);
@@ -252,7 +292,7 @@ fn look(
         ns,
         agent,
         k,
-        command,
+        what: What::Command(command),
     };
     Ok((workspace, look))
 }

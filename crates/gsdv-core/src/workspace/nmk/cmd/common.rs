@@ -3,6 +3,7 @@
 //! in its own file below), limited per caller and K name per minute.
 mod change;
 mod changes;
+mod doc_text;
 mod docs;
 mod fmt;
 mod history;
@@ -12,6 +13,8 @@ mod questions;
 mod status;
 mod todo;
 mod view;
+
+pub use doc_text::Texts;
 
 use super::{Caller, Handled, Later, Out, refuse};
 use crate::nmk_cli::Command;
@@ -171,6 +174,21 @@ pub(super) fn run(
             }
         }
     }
+}
+
+/// The texts of documents, read on the blocking pool ([`doc_text`]). Example: {node: "shop#p1/t1"} ->
+/// that task's own text.
+pub(super) fn texts(
+    rt: &WorkspaceRuntime,
+    caller: &Caller,
+    ask: Texts,
+    later: &mut Option<Later>,
+) -> Handled {
+    let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
+    let workspace = &rt.slots[caller.index].data.path;
+    let view = view::View::of(rt, caller, ledger);
+    let job = doc_text::job(&view, workspace, &caller.ns, ask)?;
+    off_drain(rt, later, job)
 }
 
 /// Run the blocking part of a read off the drain; its reply waits for it. Example: the job of

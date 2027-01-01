@@ -2,7 +2,8 @@
 # `GET /nmk/<command>`: every read-only `gsdv nmk` command as JSON over HTTP, through the real TUI,
 # socket and remote server with the fake provider v2:
 #   1. each address gives what the command itself prints with `--json`, without the word "gsdv";
-#      `/nmk` lists them, and every listed address answers;
+#      `/nmk` lists them, and every listed address answers; `/nmk/doc` gives the texts of the
+#      documents, each level its own part;
 #   2. `inbox` shows the mail and leaves it unread: the M still gets it, then the page has none;
 #   3. looking is no command: no journal row, and more looks a minute than an agent may read;
 #   4. what changes something has no address (404), nor by POST; an unknown change is 404, a wrong
@@ -96,12 +97,32 @@ NmkV2Tui.run('nmk-get', LEDGER) do |t|
   open = Net::HTTP.get_response(URI("http://127.0.0.1:#{port}/api/workspace"))
   t.check(open.code == '200', 'no login without a password', open.code)
   _, index = ask.('/nmk')
-  t.check(index['pages'].size == 14, 'the list', index)
+  t.check(index['pages'].size == 15, 'the list', index)
   index['pages'].each do |page|
     code, = ask.(page['url'].sub("http://127.0.0.1:#{port}", ''))
     t.check(code == 200, "#{page['url']} answers", ask.(page['url'].sub("http://127.0.0.1:#{port}", '')))
   end
   puts "ok the same as the command: #{index['pages'].map { |page| page['url'][%r{/nmk/(\w+)}, 1] }.join(', ')}"
+
+  # The texts themselves: one of any level, with what is under it, all of an NS, a file of docs/.
+  FileUtils.mkdir_p(File.join(t.workspace, 'gsdv-spec', 'ps', 'p001.shop', 'docs'))
+  t.add_files('gsdv-spec/ps/p001.shop/docs/why.md' => "# why\n\n为什么。\n")
+  t.keys('-l', "\e[I")
+  doc = ->(path) { ask.("/nmk/doc#{path}").last['documents'] }
+  t.wait_for('the file of docs/', 50) { doc.('/workspace%23p001')&.dig(0, 'files') == ['why.md'] }
+  step = doc.("/#{NODE.sub('#', '%23')}/aaaaa1")
+  t.check(step.size == 1 && step[0].values_at('node', 'level', 'title', 'parent', 'completed') == ["#{NODE}/aaaaa1", 'step', '导出', NODE, false] &&
+          step[0]['text'].sub(/ \{#\h{4}\}/, '') == "说明。\n\n### 需要验证如下\n#### 导出 case\n可用。", 'a step: its section', step)
+  task = doc.("/#{NODE.sub('#', '%23')}")
+  t.check(task.map { |one| one['text'] } == ["# export\n\n导出。"], 'a task: what is outside its steps', task)
+  t.check(doc.('/workspace')[0]['text'].start_with?('# Requirements') && doc.('/workspace%23p001')[0]['text'] == '# shop', 'a repository, a project')
+  all = doc.('/workspace?below=1')
+  t.check(all.map { |one| one['level'] } == %w[repo project task step] && all.all? { |one| one['text'] }, 'with everything under it', all)
+  t.check(doc.('') == all && doc.('?ns=shop') == [], 'all of the NS on screen; of another', [doc.(''), doc.('?ns=shop')])
+  t.check(ask.('/nmk/doc/workspace%23p001?file=why.md').last['text'].include?('为什么'), 'a file of docs/')
+  wrong = ['/nmk/doc/workspace%23p001?file=../root.md', '/nmk/doc/nope', '/nmk/doc?x=1'].map { |path| ask.(path).first }
+  t.check(wrong == [404, 404, 400], 'nothing else is read', wrong)
+  puts 'ok doc: the text of a repository, project, task or step, of all under it, of an NS'
 
   # 2. Mail: looked at, not read.
   own.('m1', 'inbox')

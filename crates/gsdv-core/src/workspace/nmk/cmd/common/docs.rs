@@ -105,7 +105,7 @@ pub(super) fn run(view: &View, node: Option<&str>, ns: Option<&str>, all: bool) 
 
 /// The row whose spec ID is `node`, or ends with "#node" / "/node" when that is unique.
 /// Example: "a1b2c3" -> the row of "shop#p1/t1/a1b2c3"; "zz" -> Err.
-fn find(rows: &[Row], node: &str) -> Result<usize, String> {
+pub(super) fn find(rows: &[Row], node: &str) -> Result<usize, String> {
     let own = |row: &Row| !row.reference;
     if let Some(at) = rows.iter().position(|row| own(row) && row.node == node) {
         return Ok(at);

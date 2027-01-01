@@ -66,7 +66,7 @@ pub fn step_body<'a>(text: &'a str, step: &str) -> Option<&'a str> {
 /// like `## 验收范围` included) and the trailing `## References` section, e.g.
 /// "引言\n## 验收范围\n段落\n## [ ]a1b2c3 上传\n正文\n## References\n[1] x\n"
 /// -> ["引言\n## 验收范围\n段落\n", "## References\n[1] x\n"].
-fn task_text(doc: &str) -> Vec<&str> {
+pub fn task_text(doc: &str) -> Vec<&str> {
     let intro = &doc[..node_end(doc, 0)];
     std::iter::once(intro)
         .chain(references_offset(doc).map(|at| &doc[at..]))

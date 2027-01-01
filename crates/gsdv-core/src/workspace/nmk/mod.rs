@@ -67,7 +67,7 @@ mod verify;
 mod view;
 mod workspace_env;
 mod worktree;
-pub use cmd::Look;
+pub use cmd::{Look, Texts, What};
 pub use lease::{LeaseEvent, LeaseSlot};
 pub use nodes::{NmkInput, RoleChoice, StopM, WorkspaceNodes};
 pub use spec_agent::{TOKEN_ENV as SPEC_TOKEN_ENV, spec_token};

@@ -4,8 +4,8 @@
 use super::*;
 use crate::nmk_ledger::main_agent_id;
 
-/// What to look at, e.g. {command: Changes {…}} for `/nmk/changes`, {agent: Some("m1"), command:
-/// Inbox} for `/nmk/inbox?agent=m1`.
+/// What to look at, e.g. {what: Command(Changes {…})} for `/nmk/changes`, {agent: Some("m1"), what:
+/// Command(Inbox)} for `/nmk/inbox?agent=m1`.
 #[derive(Debug, Clone)]
 pub struct Look {
     /// The NS whose main dialogue looks; None for the one the desktop shows. Example: Some("main").
@@ -15,8 +15,17 @@ pub struct Look {
     pub agent: Option<String>,
     /// The K of that M, e.g. Some("k13").
     pub k: Option<String>,
-    /// The command; one that writes is refused.
-    pub command: Command,
+    /// What is asked.
+    pub what: What,
+}
+
+/// A command, or what none gives.
+#[derive(Debug, Clone)]
+pub enum What {
+    /// A command; one that writes is refused.
+    Command(Command),
+    /// The texts of documents.
+    Texts(Texts),
 }
 
 impl WorkspaceRuntime {
@@ -36,9 +45,22 @@ impl WorkspaceRuntime {
             }
         };
         let path = self.slots[index].data.path.clone();
-        let verb = look.command.verb();
+        let verb = match &look.what {
+            What::Command(command) => command.verb(),
+            What::Texts(_) => "doc",
+        };
         let mut later = Some(Later::look(path, caller.clone(), verb, reply));
-        let handled = match look.command {
+        let command = match look.what {
+            What::Command(command) => command,
+            What::Texts(ask) => {
+                let handled = common::texts(self, &caller, ask, &mut later);
+                if let Some(later) = later {
+                    self.nmk_answer(later, handled);
+                }
+                return;
+            }
+        };
+        let handled = match command {
             Command::Inbox => match (caller.role, &caller.k) {
                 (AgentRole::M, k) => {
                     self.nmk_ledger(index)
