@@ -74,6 +74,9 @@ mod nmk_settings;
 mod nmk_side;
 #[path = "tui/nmk_terminal.rs"]
 mod nmk_terminal;
+/// Text selected with the mouse, inside one pane.
+#[path = "tui/pane_selection.rs"]
+mod pane_selection;
 #[path = "tui/pomodoro.rs"]
 mod pomodoro;
 #[path = "tui/quick_actions.rs"]
@@ -1547,7 +1550,7 @@ impl uiloop::App<AppEvent> for TuiLoop<'_> {
             loop_ctx.skip_frame();
             return;
         }
-        if self.tui.native_selection.freezes_output() {
+        if self.tui.native_selection.freezes_output() || self.tui.pane_selection.waits() {
             // 宿主终端原生选区期间冻结输出；选区结束的输入事件会重新标脏。
             loop_ctx.skip_frame();
             return;
@@ -2017,7 +2020,7 @@ enum MenuAction {
     },
     /// 在 Workflow 浏览器打开节点。
     SelectWorkflow(WorkflowSelectionTarget),
-    /// 通过终端 OSC 52 复制文本，并以 Success toast 确认。
+    /// 复制文本到用户终端的剪贴板，并以 Success toast 确认。
     ///
     /// Example: `{ text: "gsdv-spec/r001.root.md", notice: "Workflow path copied" }`.
     CopyText {
@@ -2250,6 +2253,8 @@ struct TuiState {
     pending_clipboard_text: Option<String>,
     /// Shift 原生选择的按住或锁存状态。
     native_selection: NativeSelectionState,
+    /// Text being selected inside one pane with the plain left button.
+    pane_selection: pane_selection::PaneSelection,
 }
 
 impl TuiState {
@@ -2297,6 +2302,7 @@ impl TuiState {
             cursor_position: None,
             pending_clipboard_text: None,
             native_selection: NativeSelectionState::Inactive,
+            pane_selection: Default::default(),
         }
     }
 
@@ -3368,6 +3374,9 @@ impl TuiState {
         if self.native_selection.observe(&event) {
             self.dirty = true;
         }
+        if self.select_in_pane(&event, app) {
+            return Ok(false);
+        }
         match event {
             TerminalEvent::Key(key)
                 if key.code == KeyCode::Esc
@@ -3395,11 +3404,7 @@ impl TuiState {
                     mode: FileCheckMode::Stat,
                 }));
             }
-            TerminalEvent::Mouse(event) => {
-                self.figure_click.follow(&event);
-                self.handle_mouse(event, app);
-                self.open_clicked_figure(app);
-            }
+            TerminalEvent::Mouse(event) => self.route_mouse(event, app),
             TerminalEvent::Paste(text) => self.handle_paste(text, app),
             // The selected CLI owns ordinary keys, including Escape, Tab and kitty release events.
             // Route it before workspace shortcuts so commands typed in the PTY stay in that process.
@@ -3917,6 +3922,14 @@ impl TuiState {
         }
         self.queue_terminal_bytes(app, text.into_bytes());
         app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::PomodoroInputDetected));
+    }
+
+    /// A mouse event for what is under it, also a click on a figure. Example: a release where a
+    /// figure was pressed -> it opens over the screen.
+    fn route_mouse(&mut self, event: MouseEvent, app: &mut WorkspaceApp) {
+        self.figure_click.follow(&event);
+        self.handle_mouse(event, app);
+        self.open_clicked_figure(app);
     }
 
     /// Route clicks and scrolls, e.g. a plain right click opens Quick actions.
@@ -5614,11 +5627,7 @@ impl TuiState {
                 self.select_workflow_target(app, target);
             }
             MenuAction::CopyText { text, notice } => {
-                self.pending_clipboard_text = Some(text);
-                app.ctl.push_toast(
-                    i18n::text(app.ctl.app_language, notice),
-                    ToastLevel::Success,
-                );
+                self.copy_text(text, notice, app);
             }
             // Each surface decides how to present its own child menu; a disabled entry does nothing.
             MenuAction::Submenu { .. } | MenuAction::Unavailable { .. } => {}
@@ -5741,6 +5750,10 @@ impl TuiState {
         app: &mut WorkspaceApp,
     ) -> Result<bool> {
         let started = Instant::now();
+        // What is being selected stands still; the hit regions stay those of this picture.
+        if let Some(frame) = self.pane_selection.picture(self.size) {
+            return self.present(writer, frame, None, started);
+        }
         self.hit_regions.clear();
         for item in self.markdown_workbenches.items.values_mut() {
             item.charts.begin_frame();
@@ -5870,6 +5883,18 @@ impl TuiState {
                 cursor,
             );
         }
+        self.present(writer, frame, cursor, started)
+    }
+
+    /// Write what differs from the picture on screen; returns whether anything was written. `started`:
+    /// when building the frame began. Example: the same picture and cursor -> false.
+    fn present(
+        &mut self,
+        writer: &mut frame_writer::FrameWriter,
+        mut frame: termframe::Frame,
+        cursor: Option<(u16, u16)>,
+        started: Instant,
+    ) -> Result<bool> {
         let mut bytes = writer.buffer();
         if let Some(text) = self.pending_clipboard_text.take() {
             queue!(bytes, Print(termframe::input::osc52_copy(&text)))?;

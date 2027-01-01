@@ -632,6 +632,15 @@ impl NmkTui {
         false
     }
 
+    /// The text at this cell that the mouse selects by itself: the open agent's terminal unless its
+    /// program handles the mouse, or a revision. Example: on c-main's Codex -> its pane.
+    pub(super) fn text_area_at(&self, x: u16, y: u16) -> Option<TuiRect> {
+        let pane = Some(self.pane.rect).filter(|_| !self.pane.terminal.takes_mouse());
+        pane.into_iter()
+            .chain([self.revision.rect])
+            .find(|rect| rect.contains(x, y))
+    }
+
     /// Do what the overview page asks for. Example: Act(Pending("d7")) -> as the 待确认 row d7.
     fn answer(&mut self, ask: nmk_overview::Ask, app: &mut WorkspaceApp) {
         match ask {

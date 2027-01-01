@@ -678,6 +678,32 @@ impl PanelView {
             .find(|(rect, _)| rect.contains(x, y))
             .map(|(_, hit)| hit)
     }
+
+    /// The panel's text at this cell, or why there is none. Example: on its article -> Text(58x38);
+    /// on its tabs or its edge -> Other; beside it -> Outside.
+    pub(super) fn text_at(&self, x: u16, y: u16) -> PanelSpot {
+        let Some((place, _)) = self.drawn.as_ref() else {
+            return PanelSpot::Outside;
+        };
+        if self.hit_at(x, y).is_some() {
+            return PanelSpot::Other;
+        }
+        match panel_body(place).filter(|body| body.contains(x, y)) {
+            Some(body) => PanelSpot::Text(body),
+            None if place.rect.contains(x, y) => PanelSpot::Other,
+            None => PanelSpot::Outside,
+        }
+    }
+}
+
+/// What of the Live Panel is at a cell.
+pub(super) enum PanelSpot {
+    /// Its text, with the area it is drawn in.
+    Text(TuiRect),
+    /// A tab, a button, the border or the line beside it.
+    Other,
+    /// The panel is not there.
+    Outside,
 }
 
 /// 一行内容：样式片段或原始 ANSI。

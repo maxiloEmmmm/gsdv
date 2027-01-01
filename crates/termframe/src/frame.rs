@@ -8,7 +8,10 @@
 
 use crate::geom::Rect;
 use crate::style::Style;
-use crate::text::{ansi_display_width, ansi_slice_columns, clip_text_to, display_width};
+use crate::text::{
+    ansi_display_width, ansi_plain_columns, ansi_slice_columns, clip_text_to, display_width,
+    pad_to_width,
+};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use unicode_width::UnicodeWidthChar;
@@ -201,6 +204,30 @@ impl Line {
                 text,
             });
         }
+    }
+
+    /// The text one sees in `width` columns from `start`, without its styles; a wide character cut
+    /// by either end is a space. Example: "│ 复制 ok" from column 2, 4 wide -> "复制".
+    pub fn plain_columns(&self, start: u16, width: u16) -> String {
+        let mut part = Line::default();
+        self.blit_columns(start, width, &mut part, 0);
+        let mut seen = Line::default();
+        seen.set_base_text(0, &part.base_text(), width);
+        for overlay in &part.overlays {
+            // One char per column there: behind a wide one stands a blank for its second.
+            let columns = ansi_plain_columns(&overlay.text);
+            let mut columns = columns.chars();
+            let mut text = String::new();
+            while let Some(ch) = columns.next() {
+                text.push(ch);
+                for _ in 1..UnicodeWidthChar::width(ch).unwrap_or(1) {
+                    columns.next();
+                }
+            }
+            let text = pad_to_width(&text, overlay.width);
+            seen.set_base_text(overlay.x, &text, overlay.width);
+        }
+        seen.base_text()
     }
 
     /// 追加带样式的文本 overlay。

@@ -79,6 +79,12 @@ impl NodeTerminal {
         }
     }
 
+    /// Whether the program in the pane handles the mouse itself, e.g. a full-screen CLI -> true.
+    pub(super) fn takes_mouse(&self) -> bool {
+        let cache = self.cache.as_ref();
+        cache.is_some_and(|cache| cache.source.mouse_modes().enabled())
+    }
+
     /// Forward a pointer using the pane's cell origin, or scroll local history if the CLI leaves scrolling to us.
     pub(super) fn mouse(
         &mut self,

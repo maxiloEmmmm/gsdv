@@ -927,6 +927,8 @@ fn chinese_text(source: &'static str) -> &'static str {
         }
         "Switched agent to {kind}" => "已切换 Agent 到 {kind}",
         "Session ID copied" => "Session ID 已复制",
+        "Selection copied" => "选中的文字已复制",
+        "Could not copy through tmux" => "没能经 tmux 复制",
         "Copied and pasted to agent" => "已复制并粘贴到 Agent",
         "Copied, but agent terminal is unavailable" => "已复制，但 Agent 终端不可用",
         "Confirm" => "确认",
@@ -1955,6 +1957,8 @@ fn japanese_text(source: &'static str) -> &'static str {
         }
         "Switched agent to {kind}" => "Agent を {kind} に切り替えました",
         "Session ID copied" => "Session ID をコピーしました",
+        "Selection copied" => "選択した文字をコピーしました",
+        "Could not copy through tmux" => "tmux 経由でコピーできませんでした",
         "Copied and pasted to agent" => "コピーして Agent に貼り付けました",
         "Copied, but agent terminal is unavailable" => {
             "コピーしましたが Agent ターミナルは利用できません"
