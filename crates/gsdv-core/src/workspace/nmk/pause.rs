@@ -1,5 +1,5 @@
 //! The workspace pause by hand and its 「确认恢复」. A pause (the user's, a `halt` of an M or K,
-//! or gsdv's own repeated failure) stops landing and `--cmd` runs while the agents keep
+//! or gsdv's own repeated failure) stops landing and test runs while the agents keep
 //! working; the user lifts it and the verification and landing line goes on where it stopped.
 use super::*;
 use crate::nmk_journal::NmkEvent;
@@ -28,7 +28,7 @@ impl WorkspaceRuntime {
         Ok(())
     }
 
-    /// Lift the pause of the workspace at `index`: clear it, queue the recorded `--cmd`
+    /// Lift the pause of the workspace at `index`: clear it, queue the recorded test
     /// runs again and run the lanes. Example: m1:k13 `halt "磁盘满"` then
     /// the click -> no pause, journal `resume`, c34's gate runs; no pause -> nothing.
     pub(super) fn nmk_resume_pause(&mut self, index: usize) -> Result<(), String> {

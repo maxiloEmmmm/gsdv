@@ -27,15 +27,15 @@ fn worktree(rest: &[&str]) -> Result<Command> {
 }
 
 /// `result TEXT (--case ID WAY)… [--change C]`, the parts in any order. Example: ["done",
-/// "--case", "a1", "--cmd", "make t"] and ["--change", "c4", "done", …] -> Result {text: done,
-/// cases: [(a1, Cmd("make t"))]}.
+/// "--case", "a1", "--run", "tasks"] and ["--change", "c4", "done", …] -> Result {text: done,
+/// cases: [(a1, Run {tasks})]}.
 fn result(rest: &[&str]) -> Result<Command> {
     let (cases, rest) = case_claims(rest)?;
     let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
     let (change, words) = repeated(&rest, "--change");
     let (&[text], [] | [_]) = (words.as_slice(), change.as_slice()) else {
         bail!(
-            "expected one `result` with every case of the step: `result TEXT --case ID1 --cmd CMD --case ID2 --on MACHINE --evidence FILE… --case ID3 --note TEXT … [--change C]` (TEXT is one quoted argument); got the text words {words:?}"
+            "expected one `result` with every case of the step: `result TEXT --case ID1 --run TEST [--machine M] --case ID2 --ui TEXT [--evidence FILE]… --case ID3 --note TEXT … [--change C]` (TEXT is one quoted argument); got the text words {words:?}"
         );
     };
     if text.starts_with("--") {
@@ -61,73 +61,70 @@ fn depend(rest: &[&str]) -> Result<Command> {
 /// `result` flag naming one case; repeatable, each followed by how it was verified.
 const CASE_FLAG: &str = "--case";
 
-/// Read the `--case ID` groups of `result`, each with exactly one of `--cmd CMD`, `--on MACHINE
-/// --evidence FILE...` or `--note TEXT`; evidence paths are made absolute here, in the K's own
-/// directory. The other words are returned.
-/// Example: ["--case","55b0","--cmd","make t","--change","c4"] -> ([("55b0", Cmd("make t"))],
+/// Read the `--case ID` groups of `result`, each with exactly one of `--run TEST [--machine M]`,
+/// `--ui TEXT [--evidence FILE]…` or `--note TEXT`; evidence paths are made absolute here, in the
+/// K's own directory. The other words are returned.
+/// Example: ["--case","55b0","--run","tasks","--change","c4"] -> ([("55b0", Run {tasks})],
 /// ["--change","c4"]).
 fn case_claims(args: &[&str]) -> Result<(Vec<(String, NmkCaseClaim)>, Vec<String>)> {
+    const WAYS: &str = "--run, --ui or --note";
     let mut claims: Vec<(String, Option<NmkCaseClaim>)> = Vec::new();
     let mut rest = Vec::new();
     let mut at = 0;
-    let value = |at: usize, flag: &str| -> Result<String> {
-        args.get(at + 1)
+    while at < args.len() {
+        let flag = args[at];
+        let known = matches!(
+            flag,
+            CASE_FLAG | "--run" | "--ui" | "--note" | "--machine" | "--evidence"
+        );
+        if !known {
+            if matches!(flag, "--cmd" | "--on") {
+                bail!("result has no flag {flag}; give each case {WAYS} (`gsdv nmk rules`)");
+            }
+            rest.push(flag.to_owned());
+            at += 1;
+            continue;
+        }
+        let value = args
+            .get(at + 1)
             .map(|value| (*value).to_owned())
-            .with_context(|| format!("{flag} needs a value"))
-    };
-    let open = |claims: &mut Vec<(String, Option<NmkCaseClaim>)>, flag: &str| -> Result<()> {
-        match claims.last() {
-            Some((_, None)) => Ok(()),
-            Some((id, Some(_))) => bail!(
+            .with_context(|| format!("{flag} needs a value"))?;
+        at += 2;
+        if flag == CASE_FLAG {
+            if let Some((id, None)) = claims.last() {
+                bail!("case {id} needs {WAYS}");
+            }
+            claims.push((value, None));
+            continue;
+        }
+        let (id, claim) = claims
+            .last_mut()
+            .with_context(|| format!("{flag} goes after --case ID"))?;
+        match (flag, claim) {
+            ("--run", claim @ None) => {
+                *claim = Some(NmkCaseClaim::Run {
+                    test: value,
+                    machine: None,
+                });
+            }
+            ("--ui", claim @ None) => {
+                *claim = Some(NmkCaseClaim::Ui {
+                    text: value,
+                    evidence: Vec::new(),
+                });
+            }
+            ("--note", claim @ None) => *claim = Some(NmkCaseClaim::Note(value)),
+            ("--machine", Some(NmkCaseClaim::Run { machine, .. })) if machine.is_none() => {
+                *machine = Some(value);
+            }
+            ("--machine", _) => bail!("--machine goes once after --run TEST"),
+            ("--evidence", Some(NmkCaseClaim::Ui { evidence, .. })) => evidence.push(
+                std::fs::canonicalize(&value).with_context(|| format!("evidence file {value}"))?,
+            ),
+            ("--evidence", _) => bail!("--evidence goes after --ui TEXT"),
+            _ => bail!(
                 "case {id} already has its way of verification; {flag} needs its own --case ID before it"
             ),
-            None => bail!("{flag} goes after --case ID"),
-        }
-    };
-    while at < args.len() {
-        match args[at] {
-            CASE_FLAG => {
-                if let Some((id, None)) = claims.last() {
-                    bail!("case {id} needs --cmd, --on or --note");
-                }
-                claims.push((value(at, CASE_FLAG)?, None));
-                at += 2;
-            }
-            "--cmd" => {
-                open(&mut claims, "--cmd")?;
-                let command = value(at, "--cmd")?;
-                claims.last_mut().expect("open case").1 = Some(NmkCaseClaim::Cmd(command));
-                at += 2;
-            }
-            "--note" => {
-                open(&mut claims, "--note")?;
-                let note = value(at, "--note")?;
-                claims.last_mut().expect("open case").1 = Some(NmkCaseClaim::Note(note));
-                at += 2;
-            }
-            "--on" => {
-                open(&mut claims, "--on")?;
-                let machine = value(at, "--on")?;
-                at += 2;
-                let mut evidence = Vec::new();
-                while args.get(at) == Some(&"--evidence") {
-                    let file = value(at, "--evidence")?;
-                    let path = std::fs::canonicalize(&file)
-                        .with_context(|| format!("evidence file {file}"))?;
-                    evidence.push(path);
-                    at += 2;
-                }
-                if evidence.is_empty() {
-                    bail!("--on {machine} needs --evidence FILE (repeatable) right after it");
-                }
-                claims.last_mut().expect("open case").1 =
-                    Some(NmkCaseClaim::On { machine, evidence });
-            }
-            "--evidence" => bail!("--evidence goes right after --on MACHINE"),
-            other => {
-                rest.push(other.to_owned());
-                at += 1;
-            }
         }
     }
     let claims = claims
@@ -135,7 +132,7 @@ fn case_claims(args: &[&str]) -> Result<(Vec<(String, NmkCaseClaim)>, Vec<String
         .map(|(id, claim)| {
             claim
                 .map(|claim| (id.clone(), claim))
-                .ok_or_else(|| anyhow!("case {id} needs --cmd, --on or --note"))
+                .ok_or_else(|| anyhow!("case {id} needs {WAYS}"))
         })
         .collect::<Result<_>>()?;
     Ok((claims, rest))

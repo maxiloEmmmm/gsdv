@@ -14,7 +14,7 @@ const SKILLS: [(&str, &str); 5] = [
 ];
 
 /// Lowercase words that start a code span in the skills without being an nmk command.
-const NOT_COMMANDS: [&str; 4] = ["c", "k", "make", "mkdir"];
+const NOT_COMMANDS: [&str; 5] = ["c", "chmod", "k", "make", "mkdir"];
 
 /// One verb of the CLI: its sub-words (`spec edit`, `m stop`) and the flags HELP shows for it.
 #[derive(Default)]
@@ -31,7 +31,7 @@ fn is_word(word: &str) -> bool {
         && word.chars().all(|c| c.is_ascii_lowercase() || c == '-')
 }
 
-/// Every `--flag` inside a token, e.g. "[--change" -> ["--change"]; "(--cmd" -> ["--cmd"].
+/// Every `--flag` inside a token, e.g. "[--change" -> ["--change"]; "(--run" -> ["--run"].
 fn flags_in(token: &str) -> Vec<String> {
     token
         .split("--")

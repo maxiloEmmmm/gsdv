@@ -31,9 +31,10 @@ class NmkScene
   # A scene in a fresh temporary directory: `ms` are the M agents put into the ledger (NS Main's
   # tab M), `steps` maps step IDs to titles, `root` (optional) is
   # where the run directory goes, e.g. a symlinked folder, `files` (optional) are more files of
-  # the first commit, e.g. {'.gitignore' => "target/\n"}. Example: NmkScene.new('wt', ms:
+  # the first commit, e.g. {'.gitignore' => "target/\n"}, `env` (optional) is more environment of
+  # gsdv, e.g. {'GSDV_NMK_MACHINE_RETRY_SECS' => '1'}. Example: NmkScene.new('wt', ms:
   # %w[m1 m2], steps: {'sa0001' => 'Alpha'}).
-  def initialize(name, ms:, steps:, root: '/tmp', files: {})
+  def initialize(name, ms:, steps:, root: '/tmp', files: {}, env: {})
     @name = name
     @ms = ms
     @steps = steps
@@ -75,7 +76,7 @@ class NmkScene
             'GSDV_NMK_PENDING_CLICK_SECS' => '9999999999',
             'GSDV_NMK_TICK_MS' => '200', 'GSDV_NMK_MAIL_NUDGE_SECS' => '1', 'GSDV_STORE_PATH' => @store, 'TMPDIR' => @run_dir, 'HOME' => @home,
             'GSDV_BIN' => nil, 'GSDV_HOOK_ENDPOINT' => nil, 'GSDV_AGENT_ID' => nil, 'GSDV_NMK_PROC' => nil,
-            'CODEX_THREAD_ID' => nil, 'GIT_CONFIG_NOSYSTEM' => '1'}
+            'CODEX_THREAD_ID' => nil, 'GIT_CONFIG_NOSYSTEM' => '1'}.merge(env)
   end
 
   # The scene's step document text: each step with one case `{#c<last 3 of its ID>}`.
@@ -199,6 +200,50 @@ class NmkScene
     JSON.parse(text)
   rescue JSON::ParserError
     raise "FAIL #{id} #{argv.join(' ')}: not JSON: #{row.to_json}"
+  end
+
+  # The round of `change` its M has to decide: once the tests of what its K delivered have passed.
+  # `round` waits for that one, e.g. after a second `result`. Example: pending_round('c1') -> 1.
+  def pending_round(change, round: nil, seconds: 60)
+    wait_for("#{change} delivered to its M", seconds) do
+      entry = ledger.dig('changes', change) || {}
+      last = entry['reviews'].to_a.last || {}
+      last['round'] if last['status'] == 'pending' && last['manager_review'] && entry['verify'].nil? && [nil, last['round']].include?(round)
+    end
+  end
+
+  # Accept what the K of `change` delivered, as its M, once the M is asked to; gsdv never accepts by
+  # itself. Example: accept('c1') -> 1, the round; the change goes on to land.
+  def accept(change, round: nil, seconds: 60)
+    pending_round(change, round: round, seconds: seconds).tap do |due|
+      json(ledger.dig('changes', change, 'm'), ['accept', change, due.to_s])
+    end
+  end
+
+  # Accept what was delivered for `change` and wait until it has landed. Example: land('c1') -> its
+  # landing time in Unix milliseconds.
+  def land(change, round: nil, seconds: 120)
+    accept(change, round: round)
+    landed(change, seconds)
+  end
+
+  # Wait until an accepted change has landed. Its M lets it go on each time gsdv asks because the
+  # target branch got other code after its tests. Example: landed('c1') -> its landing time.
+  def landed(change, seconds = 120)
+    wait_for("#{change} landed", seconds) do
+      entry = ledger.dig('changes', change) || {}
+      if !entry['landed_at'] && asked?(change)
+        json(entry['m'], ['continue', change])
+        wait_for("#{change} goes on") { !asked?(change) }
+      end
+      entry['landed_at']
+    end
+  end
+
+  # Whether the landing of `change` waits for its M's word on other code its target branch got.
+  # Example: main got src/b.txt after c1 was accepted -> asked?('c1') is true.
+  def asked?(change)
+    ledger.dig('changes', change, 'blocks').to_a.any? { |one| one['action'] == 'land' && one['reason'].to_s.include?('又进了别的代码') }
   end
 
   # The ledger as saved. Example: ledger.dig('changes', 'c1', 'landed_at').

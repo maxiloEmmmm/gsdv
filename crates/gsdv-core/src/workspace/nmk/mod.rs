@@ -136,7 +136,7 @@ pub enum RuntimeEvent {
     /// A job of the workspace's lease gate files finished: (workspace, outcome).
     WorkspaceEnv(PathBuf, workspace_env::EnvDone),
     /// A background job of the verification and landing line finished (worktree, `result`
-    /// check, `--cmd` run, lane job, repository look).
+    /// check, run of tests, lane job, repository look).
     Line(Box<line::LineDone>),
     /// A read command's blocking part (the file of `log` or `history`) finished off the drain.
     Read(Box<cmd::ReadDone>),
@@ -320,7 +320,7 @@ impl WorkspaceRuntime {
         (self.present)(Presentation::Toast(message.into(), level));
     }
     /// Apply an event from the application's drain, whatever view the workspace shows; then
-    /// bring what follows from the ledger in line with it: `--cmd` runs nobody waits for end,
+    /// bring what follows from the ledger in line with it: test runs nobody waits for end,
     /// changes stop and go on with their documents and get the time they entered their state, what no longer fits the documents is
     /// corrected, M processes start or stop, the phase everything is in goes to the journal, trees
     /// of closed changes go.

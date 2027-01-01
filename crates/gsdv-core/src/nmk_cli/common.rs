@@ -183,7 +183,7 @@ impl Command {
             | Self::Return { change, .. }
             | Self::Block { change, .. }
             | Self::BlockHold { change, .. }
-            | Self::Continue { change } => vec![change.as_str()],
+            | Self::Continue { change, .. } => vec![change.as_str()],
             Self::Worktree { change }
             | Self::Result { change, .. }
             | Self::Depend { change, .. }

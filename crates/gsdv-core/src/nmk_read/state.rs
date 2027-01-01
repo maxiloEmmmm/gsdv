@@ -48,8 +48,8 @@ pub fn stamps(ledger: &Ledger, now: u64) -> Vec<(String, NmkStateSince)> {
 
 /// Whether an open change's next move is its M's (or its K's, which the M sees to): it waits for
 /// nothing and is not in gsdv's hands (verifying, accepting, landing). A round handed to the M
-/// to read its diff is the M's. Example: c35 without a K -> true; c34 waiting for d7, or its
-/// `--cmd` running, or its landing held for a prerequisite -> false.
+/// to read its diff is the M's, and so is an accepted one it has to say go for. Example: c35 without a K -> true; c34 waiting for d7, or its
+/// tests running, or its landing held for a prerequisite -> false.
 pub fn needs_m(ledger: &Ledger, id: &str, change: &Change) -> bool {
     if !change.is_open() {
         return false;
@@ -57,14 +57,17 @@ pub fn needs_m(ledger: &Ledger, id: &str, change: &Change) -> bool {
     match change_state(ledger, id, change).0 {
         ChangeState::Queued | ChangeState::Developing | ChangeState::Failed(_) => true,
         ChangeState::Held(reason) => !reason.starts_with(PREREQ_PREFIX),
-        ChangeState::Accepting => change
-            .pending_review()
-            .is_some_and(|review| review.manager_review.is_some()),
+        ChangeState::Accepting => {
+            change.judged()
+                || change
+                    .pending_review()
+                    .is_some_and(|review| review.manager_review.is_some())
+        }
         _ => false,
     }
 }
 
-/// The state and the ledger's own time of it, before the stamp fallback. Example: last `--cmd`
+/// The state and the ledger's own time of it, before the stamp fallback. Example: last
 /// run failed on case r4p2 -> (Failed("r4p2"), None).
 fn derive(ledger: &Ledger, id: &str, change: &Change) -> (ChangeState, Option<u64>) {
     if let Some(cancel) = &change.cancelled {
@@ -85,6 +88,9 @@ fn derive(ledger: &Ledger, id: &str, change: &Change) -> (ChangeState, Option<u6
             .collect();
         if !left.is_empty() {
             return (ChangeState::Waiting(left.join("、")), Some(block.since));
+        }
+        if block.waits_for.is_empty() && change.judged() {
+            return (ChangeState::Accepting, Some(block.since));
         }
         if block.waits_for.is_empty() {
             let reason = block.reason.lines().next().unwrap_or_default().to_owned();
@@ -117,8 +123,8 @@ fn derive(ledger: &Ledger, id: &str, change: &Change) -> (ChangeState, Option<u6
     (ChangeState::Queued, Some(change.at))
 }
 
-/// The failed case of a `--cmd` run summary, or its first line (80 chars) when it names none.
-/// Example: "case r4p2 的 --cmd 没有通过：…" -> "r4p2"; "候选不再能合入：…" -> that line.
+/// The first failed case of a run's summary, or its first line (80 chars) when it names none.
+/// Example: "case r4p2 没有通过：…" -> "r4p2"; "候选不再能合入：…" -> that line.
 fn failed_case(summary: &str) -> String {
     let first = summary.lines().next().unwrap_or_default();
     first

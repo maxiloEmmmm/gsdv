@@ -10,7 +10,7 @@ use std::time::Instant;
 /// ledger). Example: c34's gate running, lane (., main) squashing c30.
 #[derive(Default)]
 pub struct LineState {
-    /// The `--cmd` run going on here per change, e.g. c34 -> attempt 81.
+    /// The run of tests going on here per change, e.g. c34 -> attempt 81.
     pub(super) verifies_live: BTreeMap<String, super::verify::LiveRun>,
     /// Lanes with a job running, e.g. (., main) -> Land(c30).
     pub(super) merging: BTreeMap<LaneKey, super::lane::LaneJob>,
@@ -25,7 +25,7 @@ pub struct LineState {
     pub(super) tick_retry_at: BTreeMap<LaneKey, Instant>,
     /// A look at the lanes' branch heads is running.
     pub(super) probing: bool,
-    /// What `--cmd` runs of an earlier gsdv left running is being ended (once per start).
+    /// What test runs of an earlier gsdv left running is being ended (once per start).
     pub(super) sweeping: bool,
     /// That is done and the recorded runs were started again; no run starts before.
     pub(super) resumed: bool,
@@ -37,8 +37,10 @@ pub enum LineDone {
     Worktree(Box<super::worktree::TreeDone>),
     /// The git check of a `result` finished.
     Result(Box<super::result::ResultCheck>),
-    /// A `--cmd` run finished.
+    /// A run of tests finished.
     Verify(Box<super::verify::VerifyDone>),
+    /// A run of tests goes on to something else.
+    VerifyAt(Box<super::verify::VerifyAt>),
     /// A lane job finished: (workspace, lane, job, outcome).
     Lane(
         PathBuf,
@@ -48,7 +50,7 @@ pub enum LineDone {
     ),
     /// A look at the lanes' branch heads finished.
     Probe(PathBuf, super::probe::RepoProbe),
-    /// What `--cmd` runs of an earlier gsdv left running is gone.
+    /// What test runs of an earlier gsdv left running is gone.
     Swept(PathBuf),
     /// A failed lane's pause is over: run the lanes again, e.g. after 30 s.
     Retry(PathBuf),
@@ -61,6 +63,7 @@ impl std::fmt::Debug for LineDone {
             Self::Worktree(_) => write!(f, "Worktree"),
             Self::Result(_) => write!(f, "Result"),
             Self::Verify(_) => write!(f, "Verify"),
+            Self::VerifyAt(_) => write!(f, "VerifyAt"),
             Self::Lane(_, key, _, _) => write!(f, "Lane({key})"),
             Self::Probe(..) => write!(f, "Probe"),
             Self::Swept(_) => write!(f, "Swept"),
@@ -73,6 +76,11 @@ impl WorkspaceRuntime {
     /// Apply a finished job of the line, then release holds whose waits are done.
     /// Example: Verify(c34 passed) -> k13's delivery recorded, the lanes run.
     pub(super) fn nmk_line_done(&mut self, done: LineDone) {
+        // Only shown; it changes nothing in the ledger.
+        let done = match done {
+            LineDone::VerifyAt(told) => return self.nmk_verify_at(*told),
+            done => done,
+        };
         let path = match &done {
             LineDone::Worktree(done) => done.path.clone(),
             LineDone::Result(check) => check.path.clone(),
@@ -81,11 +89,13 @@ impl WorkspaceRuntime {
             | LineDone::Probe(path, _)
             | LineDone::Swept(path)
             | LineDone::Retry(path) => path.clone(),
+            LineDone::VerifyAt(_) => return,
         };
         match done {
             LineDone::Worktree(done) => self.nmk_worktree_done(*done),
             LineDone::Result(check) => self.nmk_result_checked(*check),
             LineDone::Verify(done) => self.nmk_verify_done(*done),
+            LineDone::VerifyAt(_) => {}
             LineDone::Lane(path, key, job, result) => self.nmk_merged(&path, key, job, result),
             LineDone::Probe(path, probe) => self.nmk_repos_probed(&path, probe),
             LineDone::Swept(path) => {
@@ -106,8 +116,8 @@ impl WorkspaceRuntime {
         self.mark_render_dirty();
     }
 
-    /// A workflow load was installed: once the engine is in, recorded `--cmd` runs resume
-    /// (whether or not the lease gate passed) as soon as what an earlier gsdv's runs left
+    /// A workflow load was installed: once the engine is in, recorded test runs resume
+    /// (whether or not the workspace's gate passed) as soon as what an earlier gsdv's runs left
     /// running is gone, the lanes look at their branch heads, landings
     /// held for prerequisites try again and the lanes run. Checkouts such a gsdv left are deleted
     /// in the background.

@@ -77,6 +77,9 @@ pub(super) fn flight(view: &View, flight: &Flight, stalled: bool) -> String {
     if let Some(since) = flight.since {
         line.push_str(&format!(" {}", span(view.now.saturating_sub(since))));
     }
+    if let Some(at) = view.marks.verifying.get(&flight.change) {
+        line.push_str(&format!("（{at}）"));
+    }
     line.push_str(&format!(" · {}", flight.node));
     let title = view.title(&flight.node);
     if !title.is_empty() {

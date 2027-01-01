@@ -28,7 +28,7 @@ check = scene.method(:check)
 page, api, device, together, extra, later, calm, other, moved, old = steps.keys.map { |step| scene.node(step) }
 tree = ->(change) { File.join(scene.nmk_dir, 'worktrees', change) }
 change_of = ->(c) { scene.ledger.dig('changes', c) || {} }
-landed = ->(c) { scene.wait_for("#{c} landed", 120) { change_of.(c)['landed_at'] } }
+landed = ->(c) { scene.landed(c) }
 mails = ->(c, kind) { scene.ledger['mail'].to_a.select { |m| m['kind'] == kind && m['change'] == c } }
 # `start`, once the case just committed is read.
 start = lambda do |node, k|
@@ -37,7 +37,7 @@ start = lambda do |node, k|
 end
 # `result` of K `k` on `c`: each case with a command, or as `proofs` says.
 deliver = lambda do |k, c, cases, proofs = {}|
-  args = cases.flat_map { |id| ['--case', id, *(proofs[id] || ['--cmd', 'true'])] }
+  args = cases.flat_map { |id| ['--case', id, *(proofs[id] || ['--run', 'true'])] }
   scene.run('m1', {argv: ['result', 'done', *args, '--change', c], as: k})
 end
 task_file = "gsdv-spec/ps/#{NmkScene::PROJECT}/#{NmkScene::TASK}"
@@ -99,7 +99,7 @@ begin
   check.(row.match?(/API/), 'the row names what it waits for', row)
   scene.commit(tree.(b), 'api.txt', "api\n")
   check.(deliver.('k2', b, %w[c002])['status'].zero?, 'k2 delivers')
-  landed.(b)
+  scene.land(b)
   scene.wait_for('one left') { change_of.(a).dig('joint_wait', 'left') == [device] }
   check.(mails.(a, 'dependency_met').empty?, 'no mail yet', mails.(a, 'dependency_met'))
   row = scene.run('m1', {argv: ['depend', '--change', a], as: 'k1'})
@@ -110,7 +110,7 @@ begin
   check.(change_of.(a).dig('joint_wait', 'left') == [device], 'the wait survived the restart', change_of.(a))
   scene.commit(tree.(c), 'device.txt', "device\n")
   check.(deliver.('k3', c, %w[c003])['status'].zero?, 'k3 delivers')
-  landed.(c)
+  scene.land(c)
   told = scene.wait_for('the end of the wait') { mails.(a, 'dependency_met').first }
   check.(told['text'].include?('都合入了') && told['text'].include?('不许用模拟数据') && change_of.(a)['joint_wait'].nil?, 'the mail', told)
   row = deliver.('k1', a, %w[c001 j001], 'j001' => ['--note', '看过了'])
@@ -125,10 +125,10 @@ begin
   check.(row['status'] == 1 && row['err'].include?("还在等 #{api}「API」：") && !row['err'].include?('Device'), 'held again', row)
   scene.commit(tree.(again), 'api.txt', "api 2\n")
   check.(deliver.('k2', again, %w[c002])['status'].zero?, 'k2 delivers again')
-  landed.(again)
+  scene.land(again)
   scene.wait_for('the second end') { mails.(a, 'dependency_met').size == 2 }
   check.(deliver.('k1', a, %w[c001 j001])['status'].zero?, 'k1 delivers')
-  landed.(a)
+  scene.land(a)
   scene.wait_for('Page checked off') { scene.git('show', "main:#{task_file}").include?('## [x]sa0001') }
   refused.('c-main', ['joint', page, '--wait', extra], '已经做完合入了') if scene.open('c-main')
   puts 'ok a step taken up again holds it once more; then it delivers and lands'
@@ -137,9 +137,9 @@ begin
   edit.("Together 可用。\n", "Together 可用。\n\n#### 联合验收：都在 case {#j004}\n几个部分都在。\n")
   scene.json('c-main', ['joint', together, '--wait', page, '--wait', api])
   t = start.(together, 'k4')
-  row = deliver.('k4', t, %w[c004 j004], 'j004' => ['--cmd', 'test -f page.txt && test -f api.txt'])
+  row = deliver.('k4', t, %w[c004 j004], 'j004' => ['--run', 'test -f page.txt && test -f api.txt'])
   check.(row['status'].zero?, 'k4 delivers without a commit', row)
-  landed.(t)
+  scene.land(t)
   scene.wait_for('Together checked off') { scene.git('show', "main:#{task_file}").include?('## [x]sd0004') }
   puts 'ok a step of only the joint acceptance lands without a commit and is checked off'
 
@@ -160,7 +160,7 @@ begin
   scene.json('c-main', ['joint', later, '--wait', device])
   scene.json('c-main', ['joint', later, '--off'])
   check.(deliver.('k6', l, %w[c006 j006])['status'].zero?, 'k6 delivers')
-  landed.(l)
+  scene.land(l)
   puts 'ok added while under way: held at once and mailed; the step dropped or --off: it goes on'
 
   # 6. Delivered, not landed yet. A question holds the landing until it is withdrawn.
@@ -172,12 +172,15 @@ begin
   held = lambda do |c|
     scene.json('m1', ['ask', "#{c} 现在合吗？"])['question'].tap { |q| scene.json('m1', ['block', c, '--hold', 'land', '--wait', q]) }
   end
-  accepted = ->(c) { scene.wait_for("#{c} accepted") { change_of.(c)['reviews'].to_a.last.to_h['status'] == 'accepted' } }
+  accepted = lambda do |c|
+    scene.accept(c)
+    scene.wait_for("#{c} accepted") { change_of.(c)['reviews'].to_a.last.to_h['status'] == 'accepted' }
+  end
   again = lambda do |k, text|
     start.(api, k).tap do |c|
       scene.commit(tree.(c), 'api.txt', "#{text}\n")
       check.(deliver.(k, c, %w[c002])['status'].zero?, "#{k} delivers #{c}")
-      landed.(c)
+      scene.land(c)
     end
   end
   last = ->(step) { scene.ledger['changes'].select { |_, one| one['node'] == step && one['landed_at'] }.max_by { |_, one| one['landed_at'] }.first }
@@ -191,7 +194,7 @@ begin
   rework = start.(api, 'k2')
   o = start.(other, 'k8')
   check.(deliver.('k8', o, %w[c008])['status'].zero?, 'k8 delivers')
-  landed.(o)
+  scene.land(o)
   scene.json('m1', ['withdraw', q, '合'])
   waits = scene.wait_for('the landing waits for the rework') { change_of.(c7)['blocks'].to_a.find { |block| block['action'] == 'land' && block['reason'].include?('联合验收') } }
   check.(waits['reason'].include?(api), 'for API', waits)

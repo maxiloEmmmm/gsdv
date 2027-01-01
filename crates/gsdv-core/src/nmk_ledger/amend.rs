@@ -4,7 +4,7 @@ use super::{Ledger, LedgerError, MailKind, require_text};
 
 impl Ledger {
     /// Record an amendment of an open change and mail it on the change; what it delivered for
-    /// the old plan is out of play (pending round superseded, `--cmd` run gone); returns (new
+    /// the old plan is out of play (pending round superseded, run of tests gone); returns (new
     /// plan, mail seq). Example: ("c34", "n1", "作废：实测 导出\n导出改成 CSV", at) on plan 0 ->
     /// (1, 9); a cancelled change -> Err(ChangeClosed); one landing -> Err(ChangeAccepted).
     pub fn amend_change(

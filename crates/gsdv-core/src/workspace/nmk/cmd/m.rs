@@ -8,6 +8,7 @@ use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_ledger::{
     Asker, Change, EnvironmentPause, Ledger, MInbox, Mail, MailKind, QKind, QuestionDraft,
 };
+use crate::nmk_verify::Ran;
 use crate::workspace::nmk::WorkspaceRuntime;
 use crate::workspace::nmk::case_ids::Numbered;
 use crate::workspace::nmk::hold::HoldWait;
@@ -50,19 +51,23 @@ pub(super) fn handle(
             ask(rt, caller, draft)
         }
         Command::Withdraw { id, reason } => withdraw(rt, caller, &id, &reason),
-        Command::Accept { change, round } => verdict(rt, caller, &change, round, None),
+        Command::Accept {
+            change,
+            round,
+            tests,
+        } => verdict(rt, caller, &change, round, Ok(tests)),
         Command::Return {
             change,
             round,
             feedback,
-        } => verdict(rt, caller, &change, round, Some(&feedback)),
+        } => verdict(rt, caller, &change, round, Err(&feedback)),
         Command::Block {
             change,
             reason,
             waits,
         } => block(rt, caller, &change, Some(&reason), &waits),
         Command::BlockHold { change, waits } => block(rt, caller, &change, None, &waits),
-        Command::Continue { change } => resume(rt, caller, &change),
+        Command::Continue { change, tests } => resume(rt, caller, &change, tests),
         Command::Halt { reason } => halt(rt, caller, &reason),
         other => Err(not_yours(&other, caller)),
     }
@@ -111,7 +116,7 @@ pub(super) fn kind_label(kind: MailKind) -> &'static str {
         MailKind::DependencyMet => "等待结束",
         MailKind::Returned => "退回",
         MailKind::Landed => "已合入",
-        MailKind::Review => "看 diff",
+        MailKind::Review => "看代码",
         MailKind::LandHeld => "合入受阻",
         MailKind::Cancelled => "已取消",
         MailKind::Paused => "停手",
@@ -486,7 +491,7 @@ pub(super) fn withdraw(
 }
 
 /// `halt REASON` of an M or a K: a fault that stops the whole workspace (disk full, broken
-/// toolchain); the lanes and `--cmd` runs stop until the pause is lifted.
+/// toolchain); the lanes and test runs stop until the pause is lifted.
 /// Example: m1:k13 `halt "磁盘满"` -> "NMK 已暂停：磁盘满".
 pub(super) fn halt(rt: &mut WorkspaceRuntime, caller: &Caller, reason: &str) -> Handled {
     let path = rt.slots[caller.index].data.path.clone();
@@ -509,19 +514,19 @@ pub(super) fn halt(rt: &mut WorkspaceRuntime, caller: &Caller, reason: &str) -> 
         json!({"by": caller.name(), "reason": reason}),
     );
     Ok(Out {
-        text: format!("NMK 已暂停：{reason}。合入和 --cmd 停下，等用户处理后恢复。"),
+        text: format!("NMK 已暂停：{reason}。合入和跑测试停下，等用户处理后恢复。"),
         json: json!({"paused": reason, "by": caller.name(), "new": true}),
     })
 }
 
 /// `accept C ROUND` / `return C ROUND FEEDBACK`: the M's verdict on a round it reads the diff
-/// of. Example: m1 `accept c25 1` -> landing; a round gsdv decides itself -> refused.
+/// of: Ok with the tests to pass before it lands, or Err with the feedback. Example: m1 `accept c25 1` -> landing; a round gsdv decides itself -> refused.
 fn verdict(
     rt: &mut WorkspaceRuntime,
     caller: &Caller,
     change: &str,
     round: u64,
-    feedback: Option<&str>,
+    decision: Result<Vec<Ran>, &str>,
 ) -> Handled {
     let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
     let record = own_change(ledger, caller, change)?;
@@ -533,17 +538,26 @@ fn verdict(
         .is_some_and(|review| review.manager_review.is_some());
     if !handed {
         return Err(refuse(format!(
-            "{change} round {round} is not yours to decide: you accept or return only the rounds gsdv hands you to read the diff"
+            "{change} round {round} is not yours to decide: you accept or return only the rounds gsdv hands you"
         )));
     }
-    rt.nmk_verdict(caller.index, change, round, feedback)
+    let accepted = decision.is_ok();
+    let first = decision.as_ref().is_ok_and(|tests| !tests.is_empty());
+    rt.nmk_verdict(caller.index, change, round, decision)
         .map_err(refuse)?;
-    Ok(match feedback {
-        None => Out {
-            text: format!("{change} 第 {round} 轮已验收，进入合入队列；合入后信挂在 {change} 上"),
+    Ok(match accepted {
+        true => Out {
+            text: format!(
+                "{change} 第 {round} 轮已验收，{}；合入后信挂在 {change} 上",
+                if first {
+                    "先跑你点的测试，过了就合入"
+                } else {
+                    "进入合入队列"
+                }
+            ),
             json: json!({"change": change, "round": round, "accepted": true}),
         },
-        Some(_) => Out {
+        false => Out {
             text: match rt
                 .nmk_ledger(caller.index)
                 .map_err(refuse)?
@@ -604,11 +618,14 @@ fn block(
 }
 
 /// `continue C`: redo once what gsdv held on the change (a refused landing, a failed
-/// worktree). Example: c84's landing held by uncommitted edits -> tried again.
-fn resume(rt: &mut WorkspaceRuntime, caller: &Caller, change: &str) -> Handled {
+/// worktree); a landing may wait for `tests` to pass first. Example: c84's landing held by
+/// uncommitted edits -> tried again.
+fn resume(rt: &mut WorkspaceRuntime, caller: &Caller, change: &str, tests: Vec<Ran>) -> Handled {
     let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
     own_change(ledger, caller, change)?;
-    let continued = rt.nmk_continue(caller.index, change).map_err(refuse)?;
+    let continued = rt
+        .nmk_continue(caller.index, change, tests)
+        .map_err(refuse)?;
     Ok(Out {
         text: format!("{change} 继续：{}", continued.join("；")),
         json: json!({"change": change, "continued": continued}),

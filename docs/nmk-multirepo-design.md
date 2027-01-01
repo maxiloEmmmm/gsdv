@@ -89,10 +89,10 @@
 | 变更的 worktree | `worktrees/<change>` | 在变更的 step 所在的仓库，分支 `nmk/<ns>/<change>` 从车道的目标分支切出；目录里留着别的仓库的旧树时，先把它没提交的改动 wip 提交，再重建 |
 | 规格检出 | `spec/<repo-key>` | 第 2 节 |
 | 试用树 | `trial/<repo-key>/<分支键>` | 第 5 节 |
-| `--cmd` 运行目录 | `runs/<repo-key>/r<随机>` | 候选（目标分支加上变更分支的 squash）的 detached worktree，每次运行一个、用完即删，没有池也没有上限；命令在这个目录里执行 |
-| 证据 | `evidence/<change>/…` | 变更 ID 在工作区内唯一 |
+| 跑测试的目录 | `runs/<repo-key>/r<随机>` | 候选（目标分支加上变更分支的 squash）的 detached worktree，每次运行一个、用完即删，没有池也没有上限；K 交的测试测的就是这份代码 |
+| 证据、测试的日志和报告 | `evidence/<change>/…` | 变更 ID 在工作区内唯一 |
 
-worktree、`--cmd` 运行目录和试用树里被 git 忽略的构建状态，都从共享检出写时复制进来（`nmk_seed.rs`）。
+worktree、跑测试的目录和试用树里被 git 忽略的构建状态，都从共享检出写时复制进来（`nmk_seed.rs`）。
 
 K 的分支改了需求文档时，`result` 拒收：文档只能经 spec 命令修改。`gsdv-spec/` 里 `docs/` 文件夹的文件不算文档，K 可以交付，和代码一样合入。
 

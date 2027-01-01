@@ -21,7 +21,7 @@ pub enum MailKind {
     Conflict,
     /// The M came back: which K to bring back and on what.
     Resume,
-    /// A `--cmd` run of a delivery on the change failed.
+    /// The run of a delivery's tests on the change failed.
     VerifyFailed,
     /// Everything a K waited for with `depend` is satisfied.
     DependencyMet,
@@ -177,7 +177,7 @@ impl Ledger {
 
     /// Whether an M is to be told of mail it has not read: one a stopped K waits for
     /// ([`MailKind::stopped_k`]) at once, any other when written at or before `waited` (Unix
-    /// ms). Example: "m1" with a failed `--cmd` on c34 just now -> true; only a landing just now
+    /// ms). Example: "m1" with a failed run on c34 just now -> true; only a landing just now
     /// -> false, 30 s later -> true.
     pub fn tell_m(&self, m: &str, waited: u64) -> bool {
         self.mail

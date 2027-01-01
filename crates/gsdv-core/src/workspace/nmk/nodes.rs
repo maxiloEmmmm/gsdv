@@ -463,7 +463,7 @@ impl WorkspaceRuntime {
         if !passed && id != main_agent_id(oldest) {
             let ns = self.nmk_ledger(index)?.ns_label(oldest);
             return Err(format!(
-                "the workspace's test-machine lease is not settled yet: click its item in NS {ns}'s pending list and settle it with {ns}'s main dialogue first"
+                "how this workspace runs its tests or its test-machine lease is not settled yet: click its item in NS {ns}'s pending list and settle it with {ns}'s main dialogue first"
             ));
         }
         if self.terminal_wake.is_none() {

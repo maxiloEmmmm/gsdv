@@ -54,8 +54,7 @@ pub struct Delivery {
     pub head: String,
     /// The K's words, e.g. "done: …"; read by queries, never pushed.
     pub text: String,
-    /// How each case of the step was verified. A landing runs its `--cmd` cases again only when its candidate differs from the tree they passed
-    /// on in paths they may read.
+    /// How each case of the step was verified, and what its M said about landing it.
     #[serde(default)]
     pub verified: crate::nmk_verify::NmkVerified,
     /// Where it stands, e.g. Integrated.
@@ -187,8 +186,8 @@ pub struct Review {
     /// Unix milliseconds when it was handed in.
     #[serde(default)]
     pub at: u64,
-    /// Why the change's M reads the diff and decides this round (only tests changed, or an
-    /// `--on` / `--note` case), e.g. "改动全在测试路径".
+    /// The change's M decides this round, and what it should mind (may be empty), e.g.
+    /// "改动全在测试路径".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager_review: Option<String>,
 }
@@ -217,7 +216,7 @@ pub enum ReviewStatus {
     },
 }
 
-/// A pause of the workspace's landings and `--cmd` runs until the user resumes it, e.g. a full
+/// A pause of the workspace's landings and test runs until the user resumes it, e.g. a full
 /// disk an M reported.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvironmentPause {

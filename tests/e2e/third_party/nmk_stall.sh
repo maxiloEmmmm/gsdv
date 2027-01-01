@@ -98,8 +98,8 @@ begin
   scene.json('m1', ['inbox'])
   tree = File.join(scene.nmk_dir, 'worktrees', c[0])
   scene.commit(tree, 'src/one.txt', "one\n")
-  scene.json('m1', ['result', 'done', '--case', 'c001', '--cmd', 'test -f src/one.txt', '--change', c[0]], as: 'k1')
-  scene.wait_for("#{c[0]} landed", 120) { scene.ledger.dig('changes', c[0], 'landed_at') }
+  scene.json('m1', ['result', 'done', '--case', 'c001', '--run', 'test -f src/one.txt', '--change', c[0]], as: 'k1')
+  scene.land(c[0])
   puts 'ok 12: storm -> 疑似空转, process kept, <=1 nudge; afterwards the K delivered and it landed'
 
   # 4. m1 killed twice while gsdv runs: no restart loop, the stall is visible, m start resumes.
@@ -132,7 +132,7 @@ begin
   end
   ok, out = lease.('m1', '--as', 'k3', 'acquire', 'lab1')
   check.(ok, 'k3 holds lab1', out)
-  row = scene.run('m1', {argv: ['result', 'done', '--case', 'c999', '--cmd', 'true', '--change', c[1]], as: 'k2'})
+  row = scene.run('m1', {argv: ['result', 'done', '--case', 'c999', '--run', 'true', '--change', c[1]], as: 'k2'})
   check.(row['status'] == 1, "k2's refused last command", row)
   scene.open('c-main') unless File.file?(scene.peer('c-main', '.pids')) && alive.(File.readlines(scene.peer('c-main', '.pids')).last.to_i)
   row = scene.run('c-main', ['m', 'stop', 'm1', '--force'])

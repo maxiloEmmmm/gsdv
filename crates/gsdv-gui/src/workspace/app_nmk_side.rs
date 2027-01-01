@@ -457,6 +457,9 @@ fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
         lines.push(Line::Item(Box::new(info)));
         for flight in &m.flights {
             lines.push(flight_line(model, flight, language));
+            if let Some(at) = &flight.at {
+                lines.push(Line::Text(at.clone(), Tone::Muted));
+            }
         }
         if let Some(status) = model.statuses.get(&m.id) {
             lines.push(Line::Text(status.clone(), Tone::Muted));

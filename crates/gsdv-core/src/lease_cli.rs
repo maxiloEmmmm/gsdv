@@ -87,6 +87,9 @@ pub enum Command {
         /// gsdv's set or local-only, e.g. Local.
         choice: crate::workspace_env::Setup,
     },
+    /// Record that gsdv runs the workspace's tests itself (`gsdv verify setup gsdv`); the reply is
+    /// the recorded line. It goes the same way as Setup: one task writes those lines.
+    VerifySetup,
 }
 
 /// The app's reply.
@@ -132,6 +135,27 @@ pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
         }
         Err(error) => {
             eprintln!("gsdv lease: {error:#}");
+            1
+        }
+    }
+}
+
+/// Run `gsdv verify setup gsdv` and return the exit code.
+/// Example: -> prints "AGENTS.md: 反复验证：gsdv（…）", 0; no gsdv runs here -> prints why, 1.
+pub fn verify_setup() -> i32 {
+    let asked = workspace().and_then(|workspace| {
+        call(&Request {
+            workspace,
+            command: Command::VerifySetup,
+        })
+    });
+    match asked {
+        Ok(line) => {
+            println!("AGENTS.md: {}", line.as_str().unwrap_or_default());
+            0
+        }
+        Err(error) => {
+            eprintln!("gsdv verify: {error:#}");
             1
         }
     }

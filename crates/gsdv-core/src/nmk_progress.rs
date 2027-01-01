@@ -11,9 +11,9 @@ pub enum ChangeState {
     Queued,
     /// A K works on it.
     Developing,
-    /// Its `--cmd` cases run, or its delivery is being put together.
+    /// Its tests run, or its delivery is being put together.
     Verifying,
-    /// A delivery gsdv did not accept by itself waits for its verdict.
+    /// A delivery waits for its M to read the code.
     Accepting,
     /// Accepted, landing on its target branch.
     Landing,
@@ -21,7 +21,7 @@ pub enum ChangeState {
     Waiting(String),
     /// Held by gsdv until its M continues it, with the reason's first line.
     Held(String),
-    /// Its last `--cmd` run failed and its K is on it again: the failed case, e.g. "r4p2".
+    /// Its last run of tests failed and its K is on it again: the failed case, e.g. "r4p2".
     Failed(String),
     /// Stopped where it was: its document is inactive.
     Inactive,

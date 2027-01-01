@@ -81,7 +81,7 @@ impl NmkView {
             Some(_) => MenuEntry::act(tr("Confirm resume"), NmkAction::ResumePause),
             None => MenuEntry {
                 confirm: Some(
-                    tr("Pause this workspace? Landing and --cmd runs stop until you confirm the resume; agents keep running.")
+                    tr("Pause this workspace? Landing and test runs stop until you confirm the resume; agents keep running.")
                         .to_owned(),
                 ),
                 ..MenuEntry::act(tr("Pause workspace"), NmkAction::Pause)

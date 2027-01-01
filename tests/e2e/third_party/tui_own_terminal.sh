@@ -2,9 +2,9 @@
 # Commands gsdv runs for the user cannot take the terminal gsdv runs in (own_session.rs). Terminal
 # mechanism (POSIX job control): an interactive shell makes itself the foreground process group of
 # its controlling terminal; a process of another group that then reads the terminal gets SIGTTIN,
-# which stops it. gsdv's `--cmd` run of `zsh -ic …` did that to gsdv: state T, screen frozen, every
+# which stops it. A delivery's `--run` of `zsh -ic …` did that to gsdv: state T, screen frozen, every
 # agent without its reader, until SIGCONT.
-# gsdv runs under an interactive zsh in a private tmux; a delivery's `--cmd` is an interactive zsh,
+# gsdv runs under an interactive zsh in a private tmux; a delivery's `--run` is an interactive zsh,
 # keys are typed meanwhile. Checks: gsdv is never stopped, stays the terminal's foreground group,
 # takes the keys, and the change lands.
 # Example: sh tests/e2e/third_party/tui_own_terminal.sh [gsdv binary]
@@ -30,7 +30,7 @@ begin
   scene.json('m1', ['declare', 'k1', change])
   scene.commit(File.join(scene.nmk_dir, 'worktrees', change), 'src/alpha.txt', "alpha\n")
   gsdv = IO.popen(['pgrep', '-f', "^#{scene.binary} tui"], &:read).split.first or raise 'gsdv is not running'
-  scene.json('m1', ['result', 'done', '--case', scene.case_of('sa0001'), '--cmd', "zsh -fic 'sleep 2; true'",
+  scene.json('m1', ['result', 'done', '--case', scene.case_of('sa0001'), '--run', "zsh -fic 'sleep 2; true'",
                     '--change', change], as: 'k1')
   # gsdv reads every key: the one that reached it as a background group stopped it.
   states = 16.times.map do
@@ -40,10 +40,10 @@ begin
   end
   stopped = states.reject { |stat, pgid, tpgid| stat && !stat.start_with?('T') && pgid == tpgid }
   scene.check(stopped.empty?, 'gsdv lost its terminal (stat, pgid, tpgid)', stopped.uniq)
-  scene.wait_for('the change landed', 60) { scene.ledger.dig('changes', change, 'landed_at') }
+  scene.land(change)
   scene.keys('F7')
   scene.wait_for('F7 closes the agent') { !scene.screen.include?('[F7 Close]') }
-  puts 'PASS: an interactive shell in --cmd left the terminal to gsdv; keys worked and the change landed'
+  puts 'PASS: an interactive shell in --run left the terminal to gsdv; keys worked and the change landed'
 ensure
   scene.cleanup
 end

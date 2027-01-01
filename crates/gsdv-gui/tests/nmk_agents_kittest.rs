@@ -284,7 +284,7 @@ fn nmk_role_settings_and_agent_actions() {
     confirm(&mut gui);
     wait_for(&mut gui, "the user's pause", 30, |h| {
         find(h, "NMK paused by you")?;
-        find(h, "Landing and --cmd runs wait")?;
+        find(h, "Landing and test runs wait")?;
         (read_nmk_ledger(&workspace)["environment_pause"]["reported_by"] == "user").then_some(())
     });
     assert_eq!(nmk_events(&workspace, "halt").len(), 1);

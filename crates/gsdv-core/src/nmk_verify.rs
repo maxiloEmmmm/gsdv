@@ -1,39 +1,35 @@
-//! Verification v2: a K delivers every case of its step with one way it got its evidence, and
-//! gsdv decides only what it can know for sure:
+//! How a K delivers the cases of its step, and what gsdv recorded for each:
 //!
-//! - `--cmd "<command>"`: gsdv runs the command in a checkout of the candidate (target branch
-//!   plus the branch squashed) and judges by its exit code ([`run`]);
-//! - `--on <machine> --evidence <file>`: the K took the evidence on a machine it deployed its
-//!   branch to; gsdv keeps the files and M reads them with the diff before it merges;
-//! - `--note "<text>"`: nothing to check; M reads the diff before it merges.
+//! - `--run TEST [--machine M]`: a test that can be run again. What `gsdv verify run` said of it on
+//!   exactly the delivered code counts ([`ran`]); otherwise gsdv runs it itself ([`run`]) on the
+//!   candidate (target branch plus the branch squashed);
+//! - `--ui TEXT [--evidence FILE]…`: a UI case the K checked its own way; gsdv keeps the files;
+//! - `--note TEXT`: nothing to run.
 //!
-//! The only verdict is pass: a case that fails or cannot be verified is not delivered. The
-//! ledger keeps the run in flight ([`NmkVerifyRun`]) and the proof of each delivered case
-//! ([`NmkVerified`]).
-use crate::nmk_runs::Checkout;
+//! Whatever passed, the M reads the code before it lands. It also says whether tests run again,
+//! and which, when the target got other code since ([`NmkVerified::shown`]). The ledger keeps the run in flight
+//! ([`NmkVerifyRun`]) and the proof of each delivered case ([`NmkVerified`]).
+pub mod ran;
+mod run;
+
 use crate::nmk_spec::Case;
-use crate::{nmk_git, nmk_procs, nmk_trunk};
-use anyhow::{Context, Result};
+use crate::verify::{TestReport, Verdict};
+use anyhow::Result;
+pub use run::{RunAt, RunCase, RunJob, RunOutcome, run};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-/// Default time one `--cmd` case may run before it counts as failed, e.g. a full test suite.
-const CMD_TIMEOUT: Duration = Duration::from_secs(1800);
-/// Lines of a failed command's output quoted to its K; the log keeps all.
-const TAIL_LINES: usize = 20;
-/// Largest evidence of one `--on` case gsdv keeps.
+/// Largest evidence of one `--ui` case gsdv keeps.
 pub const EVIDENCE_LIMIT: u64 = 50 * 1024 * 1024;
 
-/// Why `--cmd` cases run: a K's delivery, or the accepted change before it lands on a trunk
-/// that moved since.
+/// Why tests run: a K's delivery, or its M wants some to pass before the accepted change lands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Purpose {
-    /// The `--cmd` cases of a K's `result`, on trunk + its branch.
+    /// The tests of a K's `result`, on trunk + its branch.
     Gate,
-    /// The `--cmd` cases again on the landing candidate.
+    /// The tests its M named at `accept` or `continue`, on the landing candidate.
     Land,
 }
 
@@ -51,13 +47,18 @@ impl Purpose {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NmkCaseClaim {
-    /// gsdv runs this command in the candidate, e.g. "cargo test -p download --test paths".
-    Cmd(String),
-    /// Evidence taken on a machine, e.g. lab1 with /tmp/k5/fe85.png.
-    On {
-        /// Machine name, e.g. "lab1".
-        machine: String,
-        /// Absolute evidence files, e.g. ["/tmp/k5/fe85.png"].
+    /// gsdv runs this test, e.g. "tasks/重启后还在" on lab1.
+    Run {
+        /// Test name or command, e.g. "tasks/重启后还在".
+        test: String,
+        /// The machine it needs, e.g. Some("lab1"); None: this computer.
+        machine: Option<String>,
+    },
+    /// A UI case, checked the K's own way.
+    Ui {
+        /// What it did and saw, e.g. "打开首屏，任务列表在".
+        text: String,
+        /// Absolute evidence files, e.g. ["/tmp/k5/home.png"]; may be empty.
         evidence: Vec<PathBuf>,
     },
     /// Verified by reading, in the K's words, e.g. "读代码确认只删下载产生的文件".
@@ -68,44 +69,195 @@ pub enum NmkCaseClaim {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NmkCaseProof {
-    /// The command passed on the candidate.
+    /// A test gsdv runs.
+    Run(Ran),
+    /// A UI case the K checked.
+    Ui {
+        /// What it did and saw.
+        text: String,
+        /// Its files as gsdv keeps them, e.g. ["<store>/evidence/c12/r…/fe85/home.png"].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        evidence: Vec<String>,
+    },
+    /// The K's words; M reads the code.
+    Note(String),
+    /// Of an older gsdv: a command that passed on the candidate.
     Cmd(String),
-    /// The K's evidence from a machine (older ledgers' `builds` are ignored on load).
+    /// Of an older gsdv: the K's evidence from a machine.
     On {
         /// Machine name, e.g. "lab1".
         machine: String,
-        /// Evidence files as gsdv keeps them, e.g. ["<store>/evidence/c12/r…/fe85/fe85.png"].
+        /// Evidence files as gsdv keeps them.
         evidence: Vec<String>,
     },
-    /// The K's words; M reads the diff.
-    Note(String),
 }
 
-impl NmkCaseProof {
-    /// Whether `other` delivers the same case the same way (a repeated `result`; fresh copies of
-    /// the evidence do not count). Example: Cmd("make t") vs Cmd("make t") -> true; On lab1 vs
-    /// On lab2 -> false.
-    fn repeats(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Cmd(a), Self::Cmd(b)) | (Self::Note(a), Self::Note(b)) => a == b,
-            (Self::On { machine: a, .. }, Self::On { machine: b, .. }) => a == b,
-            _ => false,
+/// A test delivered for a case, or named by the M, e.g. tasks/重启后还在 on lab1, passed in 34 s.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ran {
+    /// What `--run` named.
+    pub test: String,
+    /// The machine; None: this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// What came of its last run; None until the first ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<CaseResult>,
+}
+
+/// What came of running a case's test, e.g. Fail "任务少了 3 个", stopped at 检查.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseResult {
+    /// How it ended.
+    pub verdict: Verdict,
+    /// Why not passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The last step it was in, e.g. "检查"; None: it printed none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    /// Milliseconds of all its steps, e.g. 34200.
+    #[serde(default)]
+    pub ms: u64,
+    /// What it measured, e.g. ["启动用时 1.2 s"].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub numbers: Vec<String>,
+    /// Directory of the run's logs and report, for `gsdv verify show`.
+    #[serde(default)]
+    pub out: String,
+}
+
+impl CaseResult {
+    /// Read off what a run reports of a test. Example: {Pass, steps 重启 300 + 检查 600} ->
+    /// {Pass, step 检查, 900 ms}.
+    fn new(report: &TestReport, out: &Path) -> Self {
+        Self {
+            verdict: report.result,
+            reason: report.reason.clone(),
+            step: report.steps.last().map(|step| step.name.clone()),
+            ms: report.steps.iter().map(|step| step.ms).sum(),
+            numbers: report
+                .metrics
+                .iter()
+                .map(|metric| {
+                    let value = (metric.value * 1000.0).round() / 1000.0;
+                    format!("{} {value} {}", metric.name, metric.unit)
+                        .trim_end()
+                        .to_owned()
+                })
+                .collect(),
+            out: out.to_string_lossy().into_owned(),
+        }
+    }
+
+    /// A result without a run, e.g. (Broken, "没有测试机 lab9").
+    fn without_run(verdict: Verdict, reason: String, out: &Path) -> Self {
+        Self {
+            verdict,
+            reason: Some(reason),
+            step: None,
+            ms: 0,
+            numbers: Vec::new(),
+            out: out.to_string_lossy().into_owned(),
+        }
+    }
+
+    /// Whether the case may be delivered with it: it passed, or works and is perhaps slower.
+    /// Example: Suspect -> true; Broken -> false.
+    pub fn delivers(&self) -> bool {
+        matches!(self.verdict, Verdict::Pass | Verdict::Suspect)
+    }
+
+    /// The result in words. Example: Fail at 检查 -> "没有通过：任务少了 3 个（停在「检查」）";
+    /// Pass in 34 s with a number -> "通过，34.2 秒，启动用时 1.2 s".
+    pub fn words(&self) -> String {
+        let mut words = match self.verdict {
+            Verdict::Pass => "通过",
+            Verdict::Suspect => "能用，但可能变慢了",
+            Verdict::Fail => "没有通过",
+            Verdict::Broken => "没有测成",
+        }
+        .to_owned();
+        if let Some(reason) = &self.reason {
+            words.push_str(&format!("：{reason}"));
+        }
+        if let (false, Some(step)) = (self.delivers(), &self.step) {
+            words.push_str(&format!("（停在「{step}」）"));
+        }
+        if self.delivers() && self.ms > 0 {
+            words.push_str(&format!("，{:.1} 秒", self.ms as f64 / 1000.0));
+        }
+        for number in &self.numbers {
+            words.push_str(&format!("，{number}"));
+        }
+        words
+    }
+}
+
+impl Ran {
+    /// The test and where it runs, e.g. "tasks/重启后还在（lab1）"; on this computer only its name.
+    pub fn name(&self) -> String {
+        match &self.machine {
+            Some(machine) => format!("{}（{machine}）", self.test),
+            None => self.test.clone(),
         }
     }
 }
 
-/// The proofs of a delivery, e.g. 55b0 by cmd on tree 4be1, fe85 on lab1.
+impl NmkCaseProof {
+    /// Whether `other` delivers the same case the same way (a repeated `result`; fresh copies of
+    /// the evidence and results do not count). Example: Run a on lab1 vs Run a on lab2 -> false.
+    fn repeats(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Run(a), Self::Run(b)) => a.test == b.test && a.machine == b.machine,
+            (Self::Ui { text: a, .. }, Self::Ui { text: b, .. })
+            | (Self::Note(a), Self::Note(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    /// The proof as its M and K read it. Example: Run on lab1, passed -> "--run
+    /// tasks/重启后还在（lab1）：通过，34.2 秒"; Note -> "--note 读代码确认…".
+    pub fn words(&self) -> String {
+        let files = |evidence: &[String]| {
+            if evidence.is_empty() {
+                String::new()
+            } else {
+                format!("（证据：{}）", evidence.join(" "))
+            }
+        };
+        match self {
+            Self::Run(ran) => match &ran.result {
+                Some(result) => format!("--run {}：{}", ran.name(), result.words()),
+                None => format!("--run {}", ran.name()),
+            },
+            Self::Ui { text, evidence } => format!("--ui {text}{}", files(evidence)),
+            Self::Note(note) => format!("--note {note}"),
+            Self::Cmd(command) => format!("命令 {command}：通过"),
+            Self::On { machine, evidence } => format!("在 {machine} 上验过{}", files(evidence)),
+        }
+    }
+}
+
+/// The proofs of a delivery, e.g. 55b0 by its test on tree 4be1, fe85 looked at by the K.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NmkVerified {
-    /// Tree of the candidate the `--cmd` cases passed on, e.g. "4be1…"; None without any:
-    /// a landing then never runs them again.
+    /// The code it may land as, up to requirement documents: the tree its tests passed on, or the
+    /// one its M let go on, e.g. "4be1…". None: no test, so nobody is asked before it lands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<String>,
-    /// Proof of each case by ID, e.g. {"55b0": Cmd(…), "fe85": On{…}}.
+    /// The landing candidate its M was told of and has not decided on: the target got other code
+    /// since `tree`, or a test the M wanted did not simply pass. Its word makes it `tree`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
+    /// Tests its M wanted to pass before it lands, e.g. [tasks/重启后还在 on lab1].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<Ran>,
+    /// Proof of each case by ID, e.g. {"55b0": Run(…), "fe85": Ui{…}}.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cases: BTreeMap<String, NmkCaseProof>,
-    /// Why M reads the diff before it merges, e.g. "改动全在测试路径（tests/e2e/a.sh 等）"; None:
-    /// gsdv accepts it by itself.
+    /// What its M should mind when it reads the code, e.g. "改动全在测试路径（tests/e2e/a.sh 等）";
+    /// None: nothing beyond the code itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<String>,
     /// The steps its joint acceptance waited for when it was delivered, each with the change that
@@ -116,19 +268,69 @@ pub struct NmkVerified {
 }
 
 impl NmkVerified {
-    /// The `--cmd` cases, e.g. [("55b0", "cargo test")].
-    pub fn commands(&self) -> Vec<(String, String)> {
+    /// What gsdv still has to run for it, e.g. [55b0: tasks/重启后还在 on lab1]; a test its M named
+    /// goes by its own name.
+    pub fn runs(&self) -> Vec<RunCase> {
+        let one = |id: String, ran: &Ran| RunCase {
+            id,
+            test: ran.test.clone(),
+            machine: ran.machine.clone(),
+            command: false,
+        };
         self.cases
             .iter()
             .filter_map(|(id, proof)| match proof {
-                NmkCaseProof::Cmd(command) => Some((id.clone(), command.clone())),
+                NmkCaseProof::Run(ran) if ran.result.is_none() => Some(one(id.clone(), ran)),
+                NmkCaseProof::Cmd(command) if self.tree.is_none() => Some(RunCase {
+                    id: id.clone(),
+                    test: command.clone(),
+                    machine: None,
+                    command: true,
+                }),
                 _ => None,
             })
+            .chain(
+                self.asked
+                    .iter()
+                    .filter(|ran| ran.result.is_none())
+                    .map(|ran| one(ran.name(), ran)),
+            )
             .collect()
     }
 
+    /// The M's go on what it was told of: it lands as that, without another question.
+    /// Example: shown 9c03 -> tree 9c03; nothing shown -> as before.
+    pub fn go_on(&mut self) {
+        if let Some(shown) = self.shown.take() {
+            self.tree = Some(shown);
+        }
+    }
+
+    /// The M wants `tests` to pass first: they have no result until they ran.
+    /// Example: [tasks] named a second time -> once, to run again.
+    pub fn ask(&mut self, tests: Vec<Ran>) {
+        self.shown = None;
+        for test in tests {
+            self.asked.retain(|ran| ran.name() != test.name());
+            self.asked.push(test);
+        }
+    }
+
+    /// Take in what came of a run. Example: {55b0: Pass} -> 55b0's proof holds it.
+    pub fn record(&mut self, results: BTreeMap<String, CaseResult>) {
+        for (id, result) in results {
+            let case = match self.cases.get_mut(&id) {
+                Some(NmkCaseProof::Run(ran)) => Some(ran),
+                _ => self.asked.iter_mut().find(|ran| ran.name() == id),
+            };
+            if let Some(ran) = case {
+                ran.result = Some(result);
+            }
+        }
+    }
+
     /// Whether `cases` deliver the same proofs again, as a repeated `result` does.
-    /// Example: {55b0: Cmd("make t")} vs {55b0: Cmd("make t")} -> true.
+    /// Example: {55b0: Run a} vs {55b0: Run a} -> true.
     pub fn repeats(&self, cases: &BTreeMap<String, NmkCaseProof>) -> bool {
         self.cases.len() == cases.len()
             && self
@@ -148,7 +350,7 @@ pub enum NmkVerifyState {
     Running,
 }
 
-/// The `--cmd` run of a change in flight, written to the ledger before it starts: of one branch
+/// The run of a change in flight, written to the ledger before it starts: of one branch
 /// head, e.g. the gate of c84 plan 0 at 9f1e2a.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NmkVerifyRun {
@@ -163,7 +365,7 @@ pub struct NmkVerifyRun {
     /// The branch changes nothing against the trunk.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub empty: bool,
-    /// The delivery's proofs, the `--cmd` ones still to pass here.
+    /// The delivery's proofs, the tests still to pass here.
     pub verified: NmkVerified,
     /// Queued or running.
     pub state: NmkVerifyState,
@@ -192,7 +394,7 @@ fn is_zero(count: &u32) -> bool {
 }
 
 /// Match a K's case names to the step's cases: a name is the case ID, `STEP/ID` or the exact
-/// title. Every case needs exactly one claim. Example: cases {55b0, fe85}, claims [55b0 cmd]
+/// title. Every case needs exactly one claim. Example: cases {55b0, fe85}, claims [55b0 run]
 /// -> Err("缺 fe85 的验证方式；这个 step 的 case：55b0 …、fe85 …").
 pub fn resolve(
     cases: &[Case],
@@ -236,7 +438,7 @@ pub fn resolve(
         .collect();
     if !missing.is_empty() {
         return Err(format!(
-            "缺 {} 的验证方式：一条 result 交齐全部 case，每条 case 用 --case ID 加 --cmd \"命令\"、--on 机器 --evidence 文件 或 --note \"说明\" 之一交付。这个 step 的 case：{}。没过或没法验的不要交付：没做到就接着做，机器上不是你的构建就自己部署，卡在别人那里用 `depend` 或 `ask`",
+            "缺 {} 的验证方式：一条 result 交齐全部 case，每条 case 用 --case ID 加 --run 测试 [--machine 机器]、--ui \"怎么看的，看到什么\"（只给 UI 用例）或 --note \"说明\" 之一交付。这个 step 的 case：{}。没过或没法验的不要交付：没做到就接着做，卡在别人那里用 `depend` 或 `ask`",
             missing.join("、"),
             listing()
         ));
@@ -289,185 +491,8 @@ pub async fn keep_evidence(dir: &Path, files: &[PathBuf]) -> Result<Vec<String>,
     Ok(kept)
 }
 
-/// Immutable inputs of one `--cmd` run, e.g. the gate of c84 on main + nmk/c84.
-#[derive(Debug, Clone)]
-pub struct CmdJob {
-    /// Workspace using its own store.
-    pub workspace: PathBuf,
-    /// Repository of the change, e.g. /w/svc.
-    pub repo: PathBuf,
-    /// Directory name of the repository under `runs/`, e.g. "svc-1f2e3d4c".
-    pub repo_key: String,
-    /// Target branch the candidate is cut from, e.g. "main".
-    pub trunk: String,
-    /// Delivered head squashed onto it, e.g. "9f1e2a".
-    pub head: String,
-    /// Change, for the evidence directory, e.g. "c84".
-    pub change: String,
-    /// Cases to run in order, e.g. [("55b0", "cargo test -p download")].
-    pub cases: Vec<(String, String)>,
-}
-
-/// What a `--cmd` run came to.
-#[derive(Debug)]
-pub enum CmdOutcome {
-    /// Every command exited 0 on the candidate with this tree, e.g. "4be1…".
-    Passed(String),
-    /// A command failed: its case and what it printed last, with the log path.
-    Failed {
-        /// Case ID, e.g. "55b0".
-        case: String,
-        /// Exit status, output tail and log path.
-        detail: String,
-    },
-    /// The delivery no longer merges into the current trunk: conflicting paths.
-    Conflict(Vec<String>),
-    /// gsdv could not run it, e.g. "target branch main is gone".
-    Error(String),
-}
-
 /// Keeps a run going while it lives, e.g. one per running change in `LineState`; dropping it
 /// (the change was cancelled, amended or delivered again, its workspace closed) ends the run.
 pub type Keep = tokio::sync::watch::Sender<()>;
 /// The run's side of a [`Keep`]: `changed()` returns once that was dropped.
 pub type Kept = tokio::sync::watch::Receiver<()>;
-
-/// The last `lines` lines of `text`, e.g. ("a\nb\nc", 2) -> "b\nc".
-fn tail(text: &str, lines: usize) -> String {
-    let all: Vec<&str> = text.lines().collect();
-    all[all.len().saturating_sub(lines)..].join("\n")
-}
-
-/// Run one command in `tree`: `sh -c` in a session of its own, gsdv's own environment without identity (`GSDV_*`,
-/// `NMK_*`, `CODEX_*`), its own `$TMPDIR`; output to `log`. Ok(None) on exit 0,
-/// Ok(Some(detail)) on a failure or the timeout; Err when `kept` ended, the command stopped.
-/// `timeout_env` names the variable overriding the default `timeout` in seconds.
-/// Example: ("exit 3") -> Some("exit status: 3：…最后 20 行…\n日志：<log>").
-async fn run_shell(
-    tree: &Path,
-    command: &str,
-    marker: &str,
-    log: &Path,
-    kept: &mut Kept,
-    (timeout_env, timeout): (&str, Duration),
-) -> Result<Option<String>> {
-    anyhow::ensure!(kept.has_changed().is_ok(), "the run was stopped");
-    let timeout = std::env::var(timeout_env)
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .filter(|secs| *secs > 0)
-        .map_or(timeout, Duration::from_secs);
-    let tmp = tree.with_extension("tmp");
-    let _ = tokio::fs::remove_dir_all(&tmp).await;
-    tokio::fs::create_dir_all(&tmp).await?;
-    let mut child = tokio::process::Command::new("sh");
-    crate::own_session::own_session(&mut child)
-        .args(["-c", command])
-        .current_dir(tree)
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
-    for (key, _) in std::env::vars_os() {
-        if key.to_str().is_some_and(|key| {
-            key.starts_with("GSDV_") || key.starts_with("NMK_") || key.starts_with("CODEX_")
-        }) {
-            child.env_remove(key);
-        }
-    }
-    child.env("TMPDIR", &tmp).env(nmk_procs::MARKER_ENV, marker);
-    // Dropping the losing branch kills `sh`; what it started is ended by its marker.
-    let output = tokio::select! {
-        output = tokio::time::timeout(timeout, child.output()) => Some(output),
-        _ = kept.changed() => None,
-    };
-    let _ = tokio::fs::remove_dir_all(&tmp).await;
-    let (status, text) = match output {
-        None => {
-            nmk_procs::stop_marked(vec![marker.to_owned()], Vec::new()).await;
-            anyhow::bail!("the run was stopped");
-        }
-        Some(Err(_)) => {
-            nmk_procs::stop_marked(vec![marker.to_owned()], Vec::new()).await;
-            let note = format!("超过 {} 秒没有结束", timeout.as_secs());
-            tokio::fs::write(log, &note).await?;
-            return Ok(Some(format!("{note}\n日志：{}", log.display())));
-        }
-        Some(Ok(output)) => {
-            let output = output.context("start the command")?;
-            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-            text.push_str(&String::from_utf8_lossy(&output.stderr));
-            (output.status, text)
-        }
-    };
-    tokio::fs::write(log, &text).await?;
-    if status.success() {
-        return Ok(None);
-    }
-    Ok(Some(format!(
-        "{status}：\n{}\n日志：{}",
-        tail(&text, TAIL_LINES),
-        log.display()
-    )))
-}
-
-/// Squash the delivered head onto the head of the target branch and run every case's command in a
-/// checkout of it, in order, stopping at the first failure. Evidence (one log per case) goes to
-/// `<store>/evidence/<change>/<run>/`. Ends early
-/// once `kept` does. Background only.
-/// Example: (main, 9f1e2a, [("55b0", "cargo test")]) -> Passed(tree of the candidate).
-pub async fn run(job: &CmdJob, mut kept: Kept) -> CmdOutcome {
-    let outcome = async {
-        let base = crate::nmk_worktree::workspace_dir(&job.workspace)
-            .context("NMK store directory is unavailable")?;
-        let old = nmk_trunk::branch_head(&job.repo, &job.trunk)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("target branch {} is gone", job.trunk))?;
-        let candidate =
-            match nmk_trunk::squash_commit(&job.repo, &old, &job.head, "NMK candidate").await? {
-                nmk_trunk::Squashed::Commit(commit, _) => commit,
-                nmk_trunk::Squashed::Conflict(files) => return Ok(CmdOutcome::Conflict(files)),
-            };
-        let tree = nmk_git::git(
-            &job.repo,
-            &["rev-parse", &format!("{candidate}^{{tree}}")],
-            &[],
-        )
-        .await?;
-        let checkout =
-            Checkout::take(&job.workspace, &job.repo, &job.repo_key, &candidate, &base).await?;
-        let ran = run_cases(job, &checkout, &base, tree, &mut kept).await;
-        checkout.remove().await;
-        ran
-    }
-    .await;
-    outcome.unwrap_or_else(|error| CmdOutcome::Error(format!("{error:#}")))
-}
-
-/// Run every case's command in `checkout`, in order, stopping at the first failure; one log per
-/// case under `<base>/evidence/<change>/<run>/`. `tree` is the candidate's tree object.
-/// Example: [("55b0", "true")] -> Passed(tree).
-async fn run_cases(
-    job: &CmdJob,
-    checkout: &Checkout,
-    base: &Path,
-    tree: String,
-    kept: &mut Kept,
-) -> Result<CmdOutcome> {
-    let evidence = base
-        .join("evidence")
-        .join(&job.change)
-        .join(format!("r{:016x}", rand::random::<u64>()));
-    tokio::fs::create_dir_all(&evidence).await?;
-    for (case, command) in &job.cases {
-        let log = evidence.join(format!("{case}.log"));
-        let limit = ("GSDV_NMK_CMD_TIMEOUT_SECS", CMD_TIMEOUT);
-        if let Some(detail) =
-            run_shell(&checkout.tree, command, &checkout.marker, &log, kept, limit).await?
-        {
-            return Ok(CmdOutcome::Failed {
-                case: case.clone(),
-                detail: format!("`{command}` {detail}"),
-            });
-        }
-    }
-    Ok(CmdOutcome::Passed(tree))
-}

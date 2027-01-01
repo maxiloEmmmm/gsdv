@@ -50,6 +50,7 @@ fn run_subcommand(command: Subcommand) -> i32 {
         Subcommand::Panel => crate::panel::cli::run_panel(std::env::args().skip(2)),
         Subcommand::Nmk => crate::nmk_cli::run_cli(std::env::args().skip(2)),
         Subcommand::Lease => crate::lease_cli::run(std::env::args().skip(2)),
+        Subcommand::Verify => crate::verify::cli::run(std::env::args().skip(2)),
         Subcommand::Spec => crate::spec_cli::run(std::env::args().skip(2)),
         Subcommand::ChartCheck => crate::chart_check::run(std::env::args().skip(2)),
         Subcommand::HookClient => exit_status(crate::hook::run_hook_client_from_args(
@@ -81,6 +82,8 @@ usage:
   gsdv nmk --help                  list workspace agents, send work and resolve decisions
   gsdv lease list|acquire|take|release ...   test-machine leases of the workspace (.gsdv/machines.json)
   gsdv lease setup gsdv|local                record how the workspace uses test machines
+  gsdv verify list|run|show ...              run the tests of a repository as gsdv does for NMK
+  gsdv verify setup gsdv                     record that gsdv runs the workspace's tests itself
   gsdv spec graph [--format json|g6]   read-only relation graph of every repo's gsdv-spec
   gsdv chart-check [--strict] [--render] [--width N] <file.md|spec.json|->...   check ```chart blocks
   gsdv hook-client ...             internal: agent hook forwarding
@@ -101,6 +104,8 @@ enum Subcommand {
     Nmk,
     /// 工作区测试机租约。
     Lease,
+    /// 反复跑仓库的测试。
+    Verify,
     /// 规格命令（`spec graph`）。
     Spec,
     /// 校验 ```chart 块。
@@ -122,6 +127,7 @@ impl Subcommand {
             "panel" => Self::Panel,
             "nmk" => Self::Nmk,
             "lease" => Self::Lease,
+            "verify" => Self::Verify,
             "spec" => Self::Spec,
             "chart-check" => Self::ChartCheck,
             "hook-client" => Self::HookClient,

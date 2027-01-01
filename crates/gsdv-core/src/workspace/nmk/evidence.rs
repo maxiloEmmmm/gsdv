@@ -30,6 +30,8 @@ impl WorkspaceRuntime {
         };
         crate::task::spawn_on(&self.background_runtime, async move {
             crate::nmk_say::sweep(&dir).await;
+            crate::nmk_evidence::sweep_ran(&dir).await;
+            crate::verify::sweep_rooms().await;
             if expired.is_empty() {
                 return;
             }

@@ -191,7 +191,7 @@ pub enum NmkAction {
     },
     /// Click on a 待确认 item: the flow of docs/nmk-v2.md §6, e.g. Pending("d155").
     Pending(String),
-    /// 「暂停工作区」: landing and `--cmd` runs stop until 「确认恢复」; agents keep running.
+    /// 「暂停工作区」: landing and test runs stop until 「确认恢复」; agents keep running.
     Pause,
     /// 「确认恢复」: lift the workspace pause and resume the NMK line.
     ResumePause,

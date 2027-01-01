@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 pub enum Phase {
     /// 开发: its K works on it, the first time or again.
     Dev,
-    /// 验证: its `--cmd` cases run or its delivery is being reviewed.
+    /// 验证: its tests run or its delivery is being reviewed.
     Verify,
     /// 合入: it lands.
     Land,
@@ -70,7 +70,7 @@ pub enum Down {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Why {
-    /// Its last `--cmd` run failed on the case with this title, e.g. "重名".
+    /// Its last run of tests failed on the case with this title, e.g. "重名".
     Case(String),
     /// Its last verification failed otherwise, e.g. "候选不再能合入：…".
     Failed(String),

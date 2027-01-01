@@ -37,7 +37,7 @@ fn machines_show_and_are_read_only_while_the_tab_shows() {
     offline_nmk_agents(&sandbox);
     let steps = "## [ ]sa0001 Alpha\nAlpha.\n\n### 需要验证如下\n#### Alpha case\n可用。\n";
     let workspace = nmk_workspace(&sandbox, "labws", steps, &json!({}));
-    let own = "## gsdv\n\n测试机租约：工作区 Makefile（自带）\n";
+    let own = "## gsdv\n\n测试机租约：工作区 Makefile（自带）\n反复验证：gsdv（项目 tests/e2e/ 里的脚本，或一条命令）\n";
     std::fs::write(workspace.join("AGENTS.md"), own).unwrap();
     std::fs::write(
         workspace.join("Makefile"),

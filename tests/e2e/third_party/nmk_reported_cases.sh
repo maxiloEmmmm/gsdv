@@ -1,15 +1,16 @@
 #!/bin/sh
-# NMK v2 delivery proofs per case (docs/nmk-v2.md §8 「保留」: result --cmd / --on / --note, M
-# reads the diff) through the real TUI, socket and ledger with the fake provider v2. The workspace
+# NMK v2 delivery proofs per case (docs/nmk-workflow.md 「交付」: result --run / --ui / --note, M
+# reads the code) through the real TUI, socket and ledger with the fake provider v2. The workspace
 # root's 「## 测试环境」 names machine lab1; step sc0003's case says 「在 lab1 上」.
-#   1. syntax: an unknown case, a case named twice, a step case left out, `--on` without
-#      `--evidence` are refused before anything runs, nothing recorded;
-#   2. a failing `--cmd` is not recorded: the K reads which case failed and its output; the
+#   1. syntax: an unknown case, a case named twice, a step case left out, `--machine` without
+#      `--run`, `--evidence` without `--ui`, and the former `--cmd` and `--on` are refused before
+#      anything runs, nothing recorded;
+#   2. a failing `--run` is not recorded: the K reads which case failed and its output; the
 #      same delivery passing lands;
-#   3. `--on lab1 --evidence FILE` goes to M review (the N gets nothing), evidence kept, M
-#      accepts and it lands;
-#   4. `--note` for the lab1 case is refused naming `--on lab1`; a `--note` for a plain case
-#      goes to M, M returns it, the K reads why, the next round with `--cmd` lands;
+#   3. `--ui TEXT --evidence FILE` runs nothing and goes to M review (the N gets nothing) with what the
+#      K says and the file as gsdv keeps it, M accepts and it lands;
+#   4. `--note` for the lab1 case is refused naming `--machine lab1`; a `--note` for a plain case
+#      goes to M, M returns it, the K reads why, the next round with `--run` lands;
 #   5. AGENTS.md `## gsdv` and the Makefile include of .gsdv/lease.mk that gsdv writes into the
 #      user's checkout (pitfall 38) stay out of the K's branch (even with `git add -A`) and of
 #      main; the result is not refused and the checkout keeps them after the landing;
@@ -67,7 +68,7 @@ scene = NmkScene.new('cases', ms: %w[m1], steps: steps,
                      files: {'AGENTS.md' => "# Rules\n", 'Makefile' => "all:\n\ttrue\n", HAND => HAND_TEXT})
 check = scene.method(:check)
 tree = ->(change) { File.join(scene.nmk_dir, 'worktrees', change) }
-landed = ->(c) { scene.wait_for("#{c} landed", 120) { scene.ledger.dig('changes', c, 'landed_at') } }
+landed = ->(c) { scene.landed(c) }
 rows = ->(ev, c) { scene.journal.select { |row| row['ev'] == ev && row['change'] == c } }
 result = lambda do |k, c, *claims|
   scene.run('m1', {argv: ['--json', 'result', 'done', *claims, '--change', c], as: k})
@@ -84,47 +85,51 @@ begin
 
   # 1. Syntax refusals: nothing recorded.
   scene.commit(tree.(a), 'src/a.txt', "a\n")
-  [[%w[--case c999 --cmd true], 'c999'],
-   [%w[--case c001 --cmd true --case c001 --note x], 'c001'],
-   [%w[--case c001 --on lab1], '--evidence']].each do |claims, word|
+  [[%w[--case c999 --run true], 'c999'],
+   [%w[--case c001 --run true --case c001 --note x], 'c001'],
+   [%w[--case c001 --ui x --machine lab1], '--machine goes once after --run'],
+   [%w[--case c001 --run true --evidence Makefile], '--evidence goes after --ui'],
+   [%w[--case c001 --cmd true], 'no flag --cmd'],
+   [%w[--case c001 --on lab1 --evidence Makefile], 'no flag --on']].each do |claims, word|
     row = result.('k1', a, *claims)
     check.(row['status'] != 0 && row['err'].include?(word), "refused: #{claims.join(' ')}", row)
   end
   row = result.('k1', a)
   check.(row['status'] != 0, 'a result without its case refused', row)
   check.(rows.('verify', a).empty? && scene.ledger.dig('changes', a, 'deliveries').to_a.empty?, 'nothing recorded', rows.('verify', a))
-  puts 'ok syntax: unknown, twice, --on without --evidence, missing case refused; nothing recorded'
+  puts 'ok syntax: unknown, twice, a flag in the wrong place, --cmd, --on, missing case refused; nothing recorded'
 
-  # 2. A failing --cmd: the K reads which case failed; then it passes and lands.
-  row = result.('k1', a, '--case', 'c001', '--cmd', 'echo boom-out; exit 3')
+  # 2. A failing --run: the K reads which case failed; then it passes and lands.
+  row = result.('k1', a, '--case', 'c001', '--run', 'echo boom-out; exit 3')
   check.(row['status'].zero?, 'the gate is queued', row)
   scene.wait_for('gate failed') { scene.ledger['mail'].to_a.any? { |m| m['change'] == a && m['kind'] == 'verify_failed' } }
   failed = scene.json('m1', ['inbox'], as: 'k1')['mail'].find { |m| m['kind'] == 'verify_failed' }
   check.(failed && failed['text'].include?('c001') && failed['text'].include?('boom-out'), 'k1 reads the failed case and output', failed)
   check.(!scene.ledger.dig('changes', a, 'landed_at'), 'not landed')
-  result.('k1', a, '--case', 'c001', '--cmd', 'test -f src/a.txt')
-  landed.(a)
-  puts 'ok failing --cmd: K told the case and output, not recorded; the next delivery landed'
+  result.('k1', a, '--case', 'c001', '--run', 'test -f src/a.txt')
+  scene.land(a)
+  puts 'ok failing --run: K told the case and output, not recorded; the next delivery landed'
 
-  # 3. --on with evidence goes to M review; M accepts; it lands.
+  # 3. --ui with evidence goes to M review; M accepts; it lands.
   scene.commit(tree.(b), 'src/b.txt', "b\n")
   evidence = File.join(scene.run_dir, 'beta-evidence.log')
   File.write(evidence, "GET /beta 200\n")
-  row = result.('k2', b, '--case', 'c002', '--on', 'lab1', '--evidence', evidence)
-  check.(row['status'].zero?, '--on delivery', row)
+  row = result.('k2', b, '--case', 'c002', '--ui', '在 lab1 上打开首屏，任务列表在', '--evidence', evidence)
+  check.(row['status'].zero?, '--ui delivery', row)
   scene.wait_for("#{b} manager review") { rows.('manager_review', b).any? }
   mine = scene.json('m1', ['inbox'])
   review = mine['mail'].find { |m| m['kind'] == 'review' && m['text'].include?("#{b} 第 1 轮") }
-  check.(review && review['text'].include?('lab1'), 'm1 reads the review with the machine', mine)
-  kept = Dir.glob(File.join(scene.nmk_dir, '**', 'beta-evidence.log'))
+  check.(review && review['text'].include?('在 lab1 上打开首屏，任务列表在'), 'm1 reads the review with what k2 says', mine)
+  kept = Dir.glob(File.join(scene.nmk_dir, 'evidence', b, '**', 'beta-evidence.log'))
+  check.(kept.size == 1 && review['text'].include?(kept.first) && rows.('verify', b).empty?, 'the mail names the kept file, nothing was run', [kept, review])
   check.(kept.any? { |path| File.read(path) == "GET /beta 200\n" }, 'evidence kept by gsdv', kept)
   scene.json('m1', ['accept', b, '1'])
   landed.(b)
-  puts 'ok --on --evidence: M review with the machine, evidence kept, accept lands'
+  puts 'ok --ui --evidence: nothing run, M review with what k2 says, evidence kept, accept lands'
 
-  # 4. --note: refused for the lab1 case; for a plain case M returns it, then --cmd lands.
+  # 4. --note: refused for the lab1 case; for a plain case M returns it, then --run lands.
   row = result.('k3', lab, '--case', 'c003', '--note', '本地看过')
-  check.(row['status'] != 0 && row['err'].include?('--on lab1'), 'note for a machine case refused, naming --on lab1', row)
+  check.(row['status'] != 0 && row['err'].include?('--machine lab1'), 'note for a machine case refused, naming --machine lab1', row)
   scene.commit(tree.(d), 'src/d.txt', "d\n")
   row = result.('k4', d, '--case', 'c004', '--note', '读代码确认')
   check.(row['status'].zero?, '--note delivery', row)
@@ -132,9 +137,9 @@ begin
   scene.json('m1', ['return', d, '1', '要真的跑一遍'])
   back = scene.json('m1', ['inbox'], as: 'k4')
   check.(back['mail'].any? { |m| m['kind'] == 'returned' && m['text'].include?('要真的跑一遍') }, 'k4 reads the return', back)
-  result.('k4', d, '--case', 'c004', '--cmd', 'test -f src/d.txt')
-  landed.(d)
-  puts 'ok --note: machine case refused naming --on lab1; plain case to M, returned, next round landed'
+  result.('k4', d, '--case', 'c004', '--run', 'test -f src/d.txt')
+  scene.land(d)
+  puts 'ok --note: machine case refused naming --machine lab1; plain case to M, returned, next round landed'
 
   # 5. What gsdv wrote into the user's checkout (AGENTS.md `## gsdv`, the Makefile include of
   # .gsdv/lease.mk, uncommitted) stays out of the K's branch, even with `git add -A` there, and
@@ -148,9 +153,9 @@ begin
   scene.git('commit', '-qm', 'lab', dir: tree.(lab))
   diff = scene.git('diff', '--name-only', "main...nmk/main/#{lab}").lines.map(&:strip)
   check.(diff == ['src/lab.txt'], 'only the K file in its branch', diff)
-  row = result.('k3', lab, '--case', 'c003', '--cmd', 'test -f src/lab.txt')
+  row = result.('k3', lab, '--case', 'c003', '--run', 'test -f src/lab.txt')
   check.(row['status'].zero?, 'result accepted with gsdv files in the checkout', row)
-  landed.(lab)
+  scene.land(lab)
   check.(scene.git('show', 'main:src/lab.txt') == 'lab', 'landed on main')
   check.(File.read(File.join(scene.workspace, 'AGENTS.md')).include?('## gsdv') &&
          File.read(File.join(scene.workspace, 'Makefile')).include?('include .gsdv/lease.mk'),
@@ -178,9 +183,9 @@ begin
   end
   e = open_hand.('se0005', 'k5')
   scene.commit(tree.(e), 'src/e.txt', "e\n")
-  row = result.('k5', e, '--case', '导出 case', '--cmd', 'test -f src/e.txt', '--case', '重开 case', '--cmd', 'true')
+  row = result.('k5', e, '--case', '导出 case', '--run', 'test -f src/e.txt', '--case', '重开 case', '--run', 'true')
   check.(row['status'].zero?, 'the delivery of a hand-written step is taken', row)
-  landed.(e)
+  scene.land(e)
   scene.wait_for('the step ticked') { on_main.call.include?('## [x]se0005 Echo') }
   check.(ids.('se0005').values.all? && ids.('se0005').size == 2, 'both cases have an ID', on_main.call)
   check.(snapshot.(e).include?("#### 导出 case {##{ids.('se0005')['导出 case']}}"), 'the snapshot has the IDs', snapshot.(e))
@@ -204,14 +209,14 @@ begin
   scene.wait_for('the new snapshot') { snapshot.(f).include?("#### 关闭 case {##{second}}") }
   add.('重试')
   scene.commit(tree.(f), 'src/f.txt', "f\n")
-  claims = [first, second].flat_map { |id| ['--case', id, '--cmd', 'test -f src/f.txt'] }
+  claims = [first, second].flat_map { |id| ['--case', id, '--run', 'test -f src/f.txt'] }
   row = result.('k6', f, *claims)
   third = ids.('sf0006')['重试 case']
   check.(row['status'] != 0 && third && row['err'].include?("缺 #{third} 的验证方式"), 'the result names the case it lacks', row)
   scene.wait_for('m1 told of the user\'s commits', 45) { doc_mail.call.any? }
-  row = result.('k6', f, *claims, '--case', third, '--cmd', 'true')
+  row = result.('k6', f, *claims, '--case', third, '--run', 'true')
   check.(row['status'].zero?, 'all three cases delivered', row)
-  landed.(f)
+  scene.land(f)
   scene.wait_for('the step ticked') { on_main.call.include?('## [x]sf0006') }
   sleep 3 # a load of the last commit is routed
   told = doc_mail.call

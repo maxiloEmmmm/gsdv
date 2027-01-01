@@ -462,7 +462,7 @@ pub fn sweep_stale_sockets_with(dir: &Path, alive: impl Fn(u32) -> bool) -> usiz
 
 /// pid 是否仍存在（`kill(pid, 0)`；EPERM 也算存在）。
 #[cfg(unix)]
-fn pid_is_alive(pid: u32) -> bool {
+pub(crate) fn pid_is_alive(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
         return false;
     };

@@ -117,8 +117,14 @@ NmkV2Tui.run('multirepo', LEDGER) do |t|
     File.write(File.join(tree, file), "#{change}\n")
     git.(tree, 'add', file)
     git.(tree, 'commit', '-qm', file)
-    row = t.run('m1', {argv: ['--json', 'result', 'done', '--case', case_id, '--cmd', "test -f #{file}", '--change', change], as: k})
+    row = t.run('m1', {argv: ['--json', 'result', 'done', '--case', case_id, '--run', "test -f #{file}", '--change', change], as: k})
     t.check(row['status'].zero?, "#{k} result", row)
+  end
+  # Each is accepted by m1 once its test passed.
+  [cb, ca].each do |change|
+    t.saved("#{change} delivered to m1") { |l| l.dig('changes', change, 'reviews').to_a.last.to_h['status'] == 'pending' }
+    row = t.run('m1', ['accept', change, '1'])
+    t.check(row['status'].zero?, "m1 accepts #{change}", row)
   end
   t.saved('both landed', 120) { |l| l.dig('changes', cb, 'landed_at') && l.dig('changes', ca, 'landed_at') }
   t.check(git.(beta, 'show', 'release/1.0:beta.txt') == cb, 'beta change on release/1.0')

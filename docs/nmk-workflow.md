@@ -5,7 +5,7 @@
 ## 进入 NMK
 
 - 第一次打开 N:M:K 视图时 gsdv 检查 git（需要 2.40 以上，`nmk_git.rs`）；没过就弹窗写明原因，留在 Agents 视图（`workspace/nmk_entry.rs`）。过了就从各仓库的规格分支加载需求树。
-- 打开工作区时，台账里有在途变更或 M 该读的信，NMK 引擎自己启动，不用先打开 N:M:K 视图，视图也不切换。M 该做的活（没被主对话停的 M 有在途变更或未读信）等测试机租约闸门过了再恢复那个 M；被停的 M 不启动，它的在途变更照样验证、合入（那是 gsdv 的事）。N 和主对话不启动。没有这样的活、从没用过 NMK 的工作区什么都不启动（`nodes.rs` 的 `restore_nmk_mode`，`Ledger::ms_with_work`）。
+- 打开工作区时，台账里有在途变更或 M 该读的信，NMK 引擎自己启动，不用先打开 N:M:K 视图，视图也不切换。M 该做的活（没被主对话停的 M 有在途变更或未读信）等工作区的闸门（见「测试环境」）过了再恢复那个 M；被停的 M 不启动，它的在途变更照样验证、合入（那是 gsdv 的事）。N 和主对话不启动。没有这样的活、从没用过 NMK 的工作区什么都不启动（`nodes.rs` 的 `restore_nmk_mode`，`Ledger::ms_with_work`）。
 - NMK 运行时（台账、车道、agent 进程）由 `WorkspaceRuntime` 持有，与视图无关：切回 Agents 视图不停任何东西。
 - 普通 agent 的 `gsdv spec add-step` / `gsdv spec submit` 要求这个工作区的 NMK 已在运行，否则被拒，让用户先打开一次 N:M:K 视图（`workspace/nmk/cmd/plain.rs`）。
 
@@ -15,12 +15,12 @@
 |---|---|---|---|
 | 主对话（`c`） | `c-<ns>`，如 `c-main` | 独立进程，每个 NS 一个 | NS 的整体调度；用户同意后建 N、M、NS，把文档交给 M；处理说不上是哪份文档的待确认；可以改文档 |
 | N | `n1`、`n2`… | 独立进程，一个 NS 可以有多个 | 和用户谈一块文档；改文档，用户同意后把它交给 M；smoke / research 自己做；和用户谈定它那块文档的待确认，自己不提 |
-| M | `m1`、`m2`… | 独立进程 | 开变更、派 K、读 diff 验收；唯一有信箱的角色 |
+| M | `m1`、`m2`… | 独立进程 | 开变更、派 K、读代码验收；唯一有信箱的角色 |
 | K | `k` 加数字，由 M 起名，如 `k13` | M 的 subagent，跑在 M 的进程里 | 开发与验证；gsdv 只记 M 的声明 |
 
-- **NS**（`nmk_ledger/ns.rs`）：ID 只用小写字母、数字和 `-`（要进分支名）。新台账从 `main`（名字 Main）开始，之后它和别的没有区别；至少留一个。`Ns::order` 是创建的先后（旧台账读入时补上：main 在前，其余按 ID），tab 按它排，工作区级的事（租约闸门、没人认领的文档的「指定 M」）归现有的里最早的（`Ledger::oldest_ns`）。新 NS 由界面右键菜单的「新建 NS」（Web 上「+ NS」）或任何主对话 `ns new 名字` 建，建时带上它的主对话；ID 被占时加序号。
+- **NS**（`nmk_ledger/ns.rs`）：ID 只用小写字母、数字和 `-`（要进分支名）。新台账从 `main`（名字 Main）开始，之后它和别的没有区别；至少留一个。`Ns::order` 是创建的先后（旧台账读入时补上：main 在前，其余按 ID），tab 按它排，工作区级的事（闸门、没人认领的文档的「指定 M」）归现有的里最早的（`Ledger::oldest_ns`）。新 NS 由界面右键菜单的「新建 NS」（Web 上「+ NS」）或任何主对话 `ns new 名字` 建，建时带上它的主对话；ID 被占时加序号。
 - **名字**（`nmk_ledger/name.rs`，唯一的写入者）：`ns rename 本NS 名字`、`m rename M 名字`、`n rename N 名字` 和界面右键的「重命名」走同一个 `nmk_rename`（`workspace/nmk/ns.rs`）。去掉首尾空白，非空，最多 40 个字，NS 之间不重名（不分大小写）。只改显示：ID、分支、会话、文件、进程都不动。主对话的名字就是它 NS 的（`Ledger::label_of`），不另存；一份文档的 N 跟着文档的标题，不能单独改。`--ns` 和 `ns …` 接受 ID 或名字，ID 优先。
-- **移除 NS**（`nmk_ledger/removed_ns.rs`）：界面右键（问一次）和 `ns remove NS`（别的 NS 的主对话）。挡住的原因由 `Ledger::keeps_ns` 一处算：最后一个；没停手的在途变更；正在验证、合入或待勾选；别的 NS 的变更在等它的；没答的待确认；它的文档里开始了没做完的 step。移除把这个 NS、它的 agent、停手的变更和它们的 worktree 移进 `removed_ns` 一条记录，所以各处的列表、计数、提醒、查找不用知道有「移除」这回事；`doc_owner`、已结的变更和待确认、信、绑定留在原处，指着不在的 M 的归属不算数。只因为它最早而在它那里的待确认（租约、没人认领的「指定 M」）转给下一个最早的。`ns new` 同名或同 ID 时整条放回。事件 `ns`。
+- **移除 NS**（`nmk_ledger/removed_ns.rs`）：界面右键（问一次）和 `ns remove NS`（别的 NS 的主对话）。挡住的原因由 `Ledger::keeps_ns` 一处算：最后一个；没停手的在途变更；正在验证、合入或待勾选；别的 NS 的变更在等它的；没答的待确认；它的文档里开始了没做完的 step。移除把这个 NS、它的 agent、停手的变更和它们的 worktree 移进 `removed_ns` 一条记录，所以各处的列表、计数、提醒、查找不用知道有「移除」这回事；`doc_owner`、已结的变更和待确认、信、绑定留在原处，指着不在的 M 的归属不算数。只因为它最早而在它那里的待确认（测试机租约和反复验证、没人认领的「指定 M」）转给下一个最早的。`ns new` 同名或同 ID 时整条放回。事件 `ns`。
 - **一份文档属于哪个 NS**（`Ledger::ns_of`，`nmk_ledger/routing.rs`，唯一的规则：N 标签、文档标签、概览、`docs --ns`、`todo`、「指定 M」那一项都用它）：归它的 M 所在的 NS（归属向下继承，见「文档变更交给归属的 M」）；还没有 M 的，归最后写它的主对话或 N 的 NS，没有就看上一级文档的；都没有就是没人认领：只有一个 NS 时算它的（移除了的 NS 留下的除外），有几个时 `ns_of` 是 None，N 标签只在框勾上时列出，`docs` 要 `--all`，不进 `todo` 和计数。认领只有一处（`Ledger::claim`）：agent 写它、`activate` 它，用户在某个 NS 打开它的 N 或把它放回列表。只有没有 M 的文档才记它（`DocSeen::ns`），一有 M 就删掉，同一件事不存两份。step 是它 task 文档的一部分，不单独记。
 - **谁做联合验收**（`Ledger::joint`，step → 要等的 step，只由 `nmk_ledger/joint.rs` 写）：`joint STEP --wait STEP… | --off`，主对话和任何 N 都能写，不分 NS；M、K 只看（`change`、`docs`、`todo`）。拒绝：不是 step、已经合入、等自己或连前置一起成一圈。step 从文档里删了，gsdv 把它从登记里去掉并告诉还在等的那个的 M。
   - 还差谁（`Ledger::joint_left`）每次对着文档和台账现算：没勾选、还有在途变更、还欠勾选的都算没完，所以返工会重新挡住。没完时 `result` 和不带 ID 的 `depend` 记下 K 在等（`Change::joint_wait`，只由 `workspace/nmk/joint.rs` 写），变更显示「等 …」；都完了发一封 [等待结束]。已经交付的变更在合入前也看一次，没完就按前置挡住合入。
@@ -76,7 +76,7 @@
 
 - 只有 M 有信箱，信的内容只存在台账里（`nmk_ledger/mail.rs`）。N 和主对话没有信箱：gsdv 不往它们的对话里写，只有两个例外：换供应商开新会话时的第一条输入，和用户打开它时归它谈的待确认（见「待确认」）。
 - 每封信属于一个 M；挂在某个变更上的信，归被声明在这个变更上的 K 读。
-- 类别：[文档变更]、[接手]、[请求]、[答复]、[撤回]、[冲突]、[恢复]、[验证失败]、[等待结束]、[退回]、[已合入]、[已取消]、[改了 case]、[看 diff]、[合入受阻]、[目标分支改写]。
+- 类别：[文档变更]、[接手]、[请求]、[答复]、[撤回]、[冲突]、[恢复]、[验证失败]、[等待结束]、[退回]、[已合入]、[已取消]、[改了 case]、[看代码]、[合入受阻]、[目标分支改写]。
 - M 的 `inbox`（`workspace/nmk/cmd/m.rs`）：
   - 全文给出它自己的新信：没挂变更的，以及挂在没有 K 声明的变更上的；
   - 挂在已声明变更上的新信，每个（K, 变更）只给一行「叫醒 kNN：C 未读 N 条 [类别]」；只剩 [已合入] 的写成「C（kNN）已合入，不用叫醒 kNN」；有 [文档变更] 的附上换快照的 `declare`；
@@ -91,7 +91,7 @@
 - **兜底通知**（`nmk_nudge.rs`、`workspace/nmk/nodes/nudge.rs`）只发给 M，不看它忙不忙：两种 CLI 都自己排队。每个 tick 检查一次（唯一的定时路径），M 的进程在跑、会话地址已知、NMK 没暂停时：
   - 有信写下 30 秒（`GSDV_NMK_MAIL_NUDGE_SECS`）还没读：发「看看 inbox：运行 `"${GSDV_BIN:-gsdv}" nmk inbox`」。变更上的 [验证失败]、gsdv 写的 [退回]、[冲突] 和 K 问题的 [答复] 不等这 30 秒，下一个 tick 就发：K 停着，只有 M 能叫醒它（`Ledger::tell_m` 按信的类别定）。M 自己 `return` 写的 [退回] 对它算已读，`return` 的回复里写明叫醒哪个 K。M 跑 `inbox` 之前只发一次。
   - M 的进程（它自己和它的 K）30 分钟（`GSDV_NMK_QUIET_NUDGE_SECS`）没跑过 `gsdv nmk` 命令，还有事没做完：有该它做的 step 或变更时发 `nmk_nudge::TODO_TEXT`（跑 `todo`；变更上有用户还没答的问题就算在等用户，K 忘了 `depend` 也不催），只剩未读时发「看看 inbox」。送到后重新计时；之前那句被 Esc 掉了也由它补上。
-  - 没做完是指有未读，有归它、没勾选、没有在途变更、前置已完成的 step，或有轮到 M 推进的在途变更（`nmk_read::needs_m`：不在等，也不在验证、自动验收、合入；等 M 读 diff 的算它的）。gsdv 不记、不判断单个 K。
+  - 没做完是指有未读，有归它、没勾选、没有在途变更、前置已完成的 step，或有轮到 M 推进的在途变更（`nmk_read::needs_m`：不在等，也不在验证、合入；等 M 读代码的算它的）。gsdv 不记、不判断单个 K。
 - Codex 用 `codex queue --thread <会话> --message=…`，Claude 写进它的 inbox socket；15 秒内没送到算失败。失败等于没发，30 秒后的检查按同样的规则再试。
 - journal `nudge`：`text` 是 `todo` / `inbox`，`quiet` 表示是不是因为安静太久。
 - 忙闲只用于界面显示、停放 N、防止休眠和「疑似空转」标记。来源只有一个：CLI 自己在终端里发的 OSC 7501（`program_status.rs`，普通 agent 也走它），没有 hook，不读标题：
@@ -157,10 +157,10 @@
 **其他文档命令**（主对话和 N 都能用，`workspace/nmk/cmd/doc.rs`）
 
 - `fact "键：原话" --scope NODE`：写进那一级的 `## 测试环境` / `## 约定`，同键替换。下面每个在途变更收到一封 [文档变更]；更窄一级已经写了同一个键的变更除外。
-- `amend C --invalidates CASE… TEXT`：用户的话让这些 case 的预期变了。变更进入新 plan（已派给 K 的随即记下新 plan 的文档快照），之前交付的作废（等 M 裁决的一轮、在跑的 `--cmd` 都停掉），变更上发一封 [改了 case]。没有 `--invalidates` 被拒；已验收、正在合入的变更被拒，改文档后由 M 开新变更。
+- `amend C --invalidates CASE… TEXT`：用户的话让这些 case 的预期变了。变更进入新 plan（已派给 K 的随即记下新 plan 的文档快照），之前交付的作废（等 M 裁决的一轮、在跑的测试都停掉），变更上发一封 [改了 case]。没有 `--invalidates` 被拒；已验收、正在合入的变更被拒，改文档后由 M 开新变更。
 - `branch`：查看或设置仓库、step 的目标分支（见多仓库文档）。
 - 没勾选的 step 都要做，变更取消了也一样：`todo`（`nmk_read/todo.rs`）对着已加载的文档和台账现算，列出没开工、等前置（和合入用同一套判断）、没有 K 的变更、在做的变更、没有 M 的 step。落地后只欠勾选的不算。没有 M 的 step 列在它的文档所属的 NS。不做的 step 要 `spec drop` 或改写，`cancel` 的回复也这样提示。
-- `cancel C 原因`：放弃本 NS 的一个变更。分支和提交保留，step 不勾选，它的待确认、等 M 裁决的一轮、在跑的 `--cmd` 一起撤掉，变更上发一封 [已取消]，排在它后面的变更接着走。车道正在合它时被拒：合进去就是 [已合入]，没合进去再取消。
+- `cancel C 原因`：放弃本 NS 的一个变更。分支和提交保留，step 不勾选，它的待确认、等 M 裁决的一轮、在跑的测试一起撤掉，变更上发一封 [已取消]，排在它后面的变更接着走。车道正在合它时被拒：合进去就是 [已合入]，没合进去再取消。
 - `spec drop NODE`：删掉节点，它的在途变更随之取消。
 
 ## 变更
@@ -197,27 +197,35 @@
 
 K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 case 正好一个证明；step 没写 case 时不带 `--case`：
 
-- `--cmd "命令"`：gsdv 在候选（目标分支加上这个分支的 squash）的独立 detached worktree 里跑，worktree 在 `<nmk 目录>/runs/<repo-key>/r…`，跑完即删（`nmk_runs.rs`）；退出码 0 才算过，每条 case 最长 30 分钟。
-- `--on 机器 --evidence 文件…`：证据复制进 `<nmk 目录>/evidence/<change>/…`（每条 case 最多 50 MiB）。变更合入或取消满 7 天后，它的 `evidence/<change>` 整个删掉（`nmk_evidence.rs`，引擎启动后和之后每小时在后台查一次）；在途变更的、台账里没有的、是符号链接的都不动。
-- `--note "说明"`：只靠读代码就能确认的 case。两种 case 不能用它（`nmk_note_guard.rs`）：这个变更之前用 `--on` 验过的；正文点名了对这个 step 生效的 `## 测试环境` 里某台测试机的。
+- `--run 测试 [--machine 机器]`：能反复跑的测试，由 gsdv 自己跑（见下面「跑测试」）；不带 `--machine` 就在本机跑。
+- `--ui "说明" [--evidence 文件]…`：UI 用例。K 按项目实际情况自己验证，gsdv 对方式没有要求，也从不跑它。证据复制进 `<nmk 目录>/evidence/<change>/…`（每条 case 最多 50 MiB）。
+- `--note "说明"`：只靠读代码就能确认的 case。三种 case 不能用它：联合验收的；这个变更之前在某台测试机上验过的；正文点名了对这个 step 生效的 `## 测试环境` 里某台测试机的（`nmk_note_guard.rs`）。
 
-**先查分支再记下**：已提交、只有这个变更的提交、没有强制加入的忽略文件、能合入目标分支、没改需求文档（`gsdv-spec/` 里 `docs/` 文件夹以外的都是；`docs/` 里的文件是 K 的交付物，和代码一样验收、合入，`workflow_docs::spec_file` 一处判断）。不合格就拒收并写明原因，台账不动。
+gsdv 分不出一条 case 是不是 UI：不是 UI 的用了 `--ui`，由 M 读的时候退回。
 
-**`--cmd` 运行**
+**先查再记下**：这个 K 名下没有还占着的测试机（`lease-list` 里持有人是 `<工作区>/<M>/<kNN>` 的；占着就拒收，先还再交，不然后面 M 点的测试要等一个已经结束的 K）、已提交、只有这个变更的提交、没有强制加入的忽略文件、能合入目标分支、没改需求文档（`gsdv-spec/` 里 `docs/` 文件夹以外的都是；`docs/` 里的文件是 K 的交付物，和代码一样验收、合入，`workflow_docs::spec_file` 一处判断）。不合格就拒收并写明原因，台账不动。
 
-- 运行开始前先写进台账，gsdv 重启后照样重跑（租约闸门没过也跑）。
-- 每次运行有自己的编号，台账和 `LineState::verifies_live` 各记一份；结果的编号对不上就丢掉。变更被取消、改 case、又交付、工作区关掉时，在跑的命令连同它起的进程一起停。gsdv 退出或被杀留下的，由下次引擎启动清理（`nmk_runs.rs`）：先结束没有主人的 `--cmd` 进程，再重跑；没有主人的检出连同 git 的 worktree 登记在后台删掉。每次运行从建检出之前到删完，一直持有检出旁边 `r….lock` 的文件锁，进程一死内核就放锁：锁被占着的（另一个 gsdv 在跑，或关掉的工作区还在收尾）都不动，锁空着或没有锁文件的才算没有主人。
-- 没过的 result 不记下，作为 [验证失败] 挂在变更上；同一个变更连续三次没过，M 再收到一封汇总的 [验证失败]。
-- gsdv 自己跑不起来（不是命令失败）时，20 秒后重试；第三次还不行就暂停 NMK；这次运行留在台账里，用户「确认恢复」后接着跑，K 不用再交。
+**跑测试**（`nmk_verify/run.rs`、`workspace/nmk/verify.rs`；测试本身怎么跑见「测试环境」的「反复验证」）
+
+- K 在要交付的这份代码上跑过的不再跑（`nmk_verify/ran.rs`）：agent 里的 `gsdv verify run`，代码都提交了、跑完没变，就按代码的 tree 把结果记在 `<nmk 目录>/evidence/ran/<tree>/`；`result` 时测试名和机器都对上、结果是 pass 或 suspect 就直接用。同一份代码上这个测试也有过 fail 的不用，gsdv 自己跑。没提交就跑的不记，命令最后会说明。同一份代码、同一台机器上都过了的，再 `verify run` 也不重跑，直接给出那次的结果（`--again` 才重跑）。
+- gsdv 自己跑的有两种：交付时还没有结果的；M 在 `accept` / `continue` 后面用 `--run` 点的（见「合入」）。都在候选（目标分支加上这个分支的 squash）的独立 detached worktree 里跑，worktree 在 `<nmk 目录>/runs/<repo-key>/r…`，跑完即删（`nmk_runs.rs`）。
+- 一个变更里写同一台机器的全部 `--run` 是一次运行：占用机器，部署一次，每个测试跑一次，还掉机器。几台机器一台接一台，本机的最先。占什么是这些测试要的资源合起来，有一个没写就占整台；持有人是 `<工作区目录名>/gsdv/<change>`。别人占着就等，每 15 秒再试（`GSDV_NMK_MACHINE_RETRY_SECS`），等的时候不挡同一条车道后面的变更（`verify/hold.rs`）。
+- 正在做什么（如「lab1 · 1/3 · 重启后还在：重启」，或在等谁的机器）显示在变更上。
+- 一个测试没过不影响别的，所有结果一次给全。每条 case 记下结果、原因、停在哪一步、用时和量到的数字，`change C` 和给 M 的信里都有。日志和报告在 `<nmk 目录>/evidence/<change>/r…/<机器，本机是 local>/`，用 `gsdv verify show` 看。
+- 每条都是 pass 或 suspect（能用，可能变慢了），交付才记下；有 fail 或 broken（什么都没测到：部署没成、没有这台机器、没有这个测试、超时）就不记，作为 [验证失败] 挂在变更上，没过的全部列出。同一个变更连续三次有 fail，M 再收到一封汇总的 [验证失败]；只有 broken 的那次不计数，因为它没说明代码怎样。
+- 运行开始前先写进台账，gsdv 重启后照样重跑（闸门没过也跑）。
+- 每次运行有自己的编号，台账和 `LineState::verifies_live` 各记一份；结果的编号对不上就丢掉。变更被取消、改 case、又交付、工作区关掉时，在跑的测试连同它起的进程一起停：先 SIGTERM，给 30 秒清理，还在的再杀；机器照样还掉。gsdv 退出或被杀留下的，由下次引擎启动清理（`nmk_runs.rs`）：先结束没有主人的测试进程，再重跑；没有主人的检出连同 git 的 worktree 登记在后台删掉。每次运行从建检出之前到删完，一直持有检出旁边 `r….lock` 的文件锁，进程一死内核就放锁：锁被占着的（另一个 gsdv 在跑，或关掉的工作区还在收尾）都不动，锁空着或没有锁文件的才算没有主人。
+- gsdv 自己跑不起来（不是测试没过）时，20 秒后重试；第三次还不行就暂停 NMK；这次运行留在台账里，用户「确认恢复」后接着跑，K 不用再交。
+
+变更合入或取消满 7 天后，它的 `evidence/<change>` 整个删掉，证据和日志都在内；`evidence/ran/<tree>` 在这份代码最后一次跑过 7 天后删掉（`nmk_evidence.rs`，引擎启动后和之后每小时在后台查一次）；在途变更的、台账里没有的、是符号链接的都不动。
 
 **验收**（`workspace/nmk/review.rs`）
 
 一个变更只有一份交付（`Change::delivery`：提交、plan、K 的话、证明、合并状态），换 K 时留在变更上。验收前再 `result`：旧的一份作废，等裁决的一轮记为作废（`Superseded`），给 M 的新信写明新的一轮和提交，对旧一轮 `accept` / `return` 被拒。
 
-交付记下后并入车道的试用树（`nmk_integration.rs`，给用户试用，验证从不在这里跑），再开一轮验收：
+交付记下后并入车道的试用树（`nmk_integration.rs`，给用户试用，验证从不在这里跑），再开一轮验收。验收的总是 M：测试是 K 自己写的，都过了也不算验收。
 
-- 每条 case 都 `--cmd` 通过，改动也不只在测试路径：gsdv 自动验收。
-- 改动全在测试、文档路径（`nmk_test_paths.rs`），有 `--on`、`--note` 的 case，或 step 没有 case：M 收到 [看 diff]，读 diff（和证据）后 `accept C ROUND` 或 `return C ROUND 原因`。
+- M 收到 [看代码]：要读的提交，每条 case 怎么验的、结果怎样，要留意的（改动全在测试、文档路径，`nmk_test_paths.rs`；step 没有 case）。它读代码和测试：代码做到了没有，每个测试是不是真的在测那条 case，suspect 的看数字，`--ui` 的看说明和证据。然后 `accept C ROUND` 或 `return C ROUND 原因`。
 - 用户从不被要求验收。
 - 退回：[退回] 挂在变更上给 K，变更进入下一轮。
 
@@ -226,7 +234,10 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 - 每一轮记着它是为哪个提交开的，合入的就是这个提交。台账里没有对应的交付时，合入被挡住并写明原因，从不当成已合入去勾选。
 - 验收通过的变更进 `land_queue`。每条车道（仓库, 目标分支）一次只跑一个作业，车道之间并行；车道内的作业顺序：合入，然后补勾选，最后重建试用树。
 - 前置（`（前置：…）`）没完成：挡住这次合入，不挡后面的变更；每次文档重新加载后再试。
-- `--cmd` 通过之后，目标分支在这些 case 可能读到的路径上变了：落地前在新候选上再跑一次 `--cmd`；没过，这一轮变成退回。
+- 测试通过之后目标分支又进了别的代码（`gsdv-spec/` 里的不算），要不要再跑由 M 定，gsdv 不自己重跑：
+  - 开一轮验收时就已经进了的，[看代码] 里写明动了哪些文件、哪几个提交；验收之后、合入之前又进了的，合入停下，M 收到 [合入受阻]。M 说过的那份候选记在交付上（`NmkVerified::shown` → `tree`），目标分支再动才再问。
+  - `accept C ROUND` / `continue C` 直接合入；后面加 `--run 测试 [--machine 机器]`（可以几个，别的变更的测试也行）就等轮到它合入时，先在最新的候选上跑这些。都 pass 就合入；有 fail 这一轮变成退回；只有 suspect 或 broken（包括没有这个测试）再问 M。
+  - 只有 `--ui`、`--note` 的交付没有测试可言，不问。
 - 合进去的方式：squash 成一个提交，用 `update-ref` CAS 推进目标分支，并在每个检出了这个分支的工作树里做两树 `read-tree -m -u`。某个检出里的未提交改动挡住要写的路径时什么都不写，合入被挡住（写明检出和路径），M 收到 [合入受阻]，原因消除后 `continue` 重试；又被挡住就再发一封。
 - 合不进去（冲突）：[冲突] 挂在变更上，K 合入目标分支、解决冲突后再交付。
 - 落地后：
@@ -240,41 +251,41 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 | 状态 | `result` | `accept` / `return` | `amend` | `cancel`、删 step |
 |---|---|---|---|---|
 | 无 / 退回 / 冲突 | 记下 | 拒 | 新 plan | 取消 |
-| `--cmd` 在跑 | 停掉旧的，跑新的；同一份回「已经记下」 | 拒 | 停掉，新 plan | 停掉，取消 |
+| 测试在跑 | 停掉旧的，跑新的；同一份回「已经记下」 | 拒 | 停掉，新 plan | 停掉，取消 |
 | 等试用树 | 取代 | 拒 | 作废，新 plan | 作废，取消 |
 | 等 M | 旧轮作废，开新轮 | 裁决那个提交 | 旧轮作废，新 plan | 旧轮作废，取消 |
-| 已验收、排队（含合入前重跑） | 拒 | 拒 | 拒 | 取消，停掉重跑，后面的接着合 |
+| 已验收、排队（含合入前跑测试、等 M 说要不要跑） | 拒 | 拒 | 拒 | 取消，停掉在跑的，后面的接着合 |
 | 正在合 | 拒 | 拒 | 拒 | `cancel` 拒；删 step 照取消，但合进去了就算已合入 |
 | 已合入 / 已取消 | 拒 | 拒 | 拒 | 拒 |
 
 - `declare` 换 K 或 `--none`：任何状态都不动交付；已结束的变更拒。
 - `depend`、挡工作的 `block`：验收前可以，`result` 被拒到等完，已交付的照常走；验收时结束；验收后拒。`block --hold land` 验收前后都可以，挡到等完。结束的变更不留任何等待。
 - `continue`：只重试 gsdv 挡住的合入或 worktree。
-- 暂停：不起新的 `--cmd` 和车道作业，在跑的跑完、结果照记；恢复后从台账接着走。
-- 目标分支被改写或前进：等试用树的、等 M 的重新并入，合不进去的变成冲突或退回；排队的在合入时重新 squash，case 可能读到的路径变了先重跑 `--cmd`，冲突就退回。
+- 暂停：不起新的测试和车道作业，在跑的跑完、结果照记；恢复后从台账接着走。
+- 目标分支被改写或前进：等试用树的、等 M 的重新并入，合不进去的变成冲突或退回；排队的在合入时重新 squash，带进了别的代码就先问 M 要不要再跑测试（同一个 M 一次只问一个变更），冲突就退回。
 - 换目标分支或规格分支：已切出的变更不变；欠着的勾选等新分支的文档里有这个 step 再补。
-- gsdv 重启：`--cmd` 从头重跑，车道从台账接着走；合到一半的重来一遍，已经进去的只补勾选。
+- gsdv 重启：测试从头重跑，车道从台账接着走；合到一半的重来一遍，已经进去的只补勾选。
 - 试用树重建期间变更又交付、改 case、取消或验收了：那次重建的结果对它不算数。
 
-**暂停**（`environment_pause`）：M 或 K 的 `halt 原因`，用户在右键菜单里点「暂停工作区」（先问一句，`reported_by` 是 `user`），或 gsdv 自己反复失败（`--cmd` 跑不起来、检出回滚失败），会暂停整个工作区：合入和 `--cmd` 停下，agent 照常运行。用户在界面点「确认恢复」后接着跑（`workspace/nmk/pause.rs`）。
+**暂停**（`environment_pause`）：M 或 K 的 `halt 原因`，用户在右键菜单里点「暂停工作区」（先问一句，`reported_by` 是 `user`），或 gsdv 自己反复失败（测试跑不起来、检出回滚失败），会暂停整个工作区：合入和测试停下，agent 照常运行。用户在界面点「确认恢复」后接着跑（`workspace/nmk/pause.rs`）。
 
 ## 待确认
 
 - 提问者（`nmk_ledger/question.rs`）：
-  - gsdv：「指定 M」（没人在聊的改动留下的没有 M 的 step）；测试机租约没定时的工作区前提（只在最早建的 NS，最多一项，见「测试环境」）；
+  - gsdv：「指定 M」（没人在聊的改动留下的没有 M 的 step）；测试机租约或反复验证没定时的工作区前提（写明还没定的是哪件，只在最早建的 NS，最多一项，见「测试环境」）；
   - M、K：`ask "问题" [--option A]… [--recommend A] [--detail-file F] [--change C]`（说明文件最多 32 KiB）。
   - 主对话和 N 从不提：用户就在它们面前，在对话里问，同意了命令立即生效。旧台账里主对话提的（提议、确认停 M）读入时丢掉。
 - 每一项属于一个 NS：M、K 的问题在 M 的 NS；「指定 M」在文档所属的 NS。界面左下的待确认是全局列表，按 NS 分组。
 - **归谁谈**（`Ledger::answerer`）：谁派的活，问题回到谁；后来别的 N 又派了，那之后的问题回到它。谁派的记在台账的 `dispatched`（节点 → 整个范围的一次、只算它自己的一次，各是 `by` 和 `at`），只由 `Ledger::dispatch`（`nmk_ledger/dispatch.rs`）写：N 或主对话的 `activate`、`assign` 算整个范围，它们写已经在做的文档算那一份自己（写 task 的说明不接走下面的 step）；用户在菜单里点、直接提交、gsdv 自己写的、`answer` 都不算。一个节点取自己的和上面整个范围的里最晚的一次。问题提出时记下当时派活的（`Question::dispatcher`），没答之前不变；旧台账里没记的用现在的。没有这个 agent 时（用户在菜单里点的「开始做」、旧台账、它或它的文档已经没了），依次是：正在谈这一项的，从 task 往上最近的、已经有的 N，这个 step 自己的 N，新建 task 的 N（挂在 project、仓库上的就是那份文档的 N）。说不上是哪份文档的，或文档已经不在规格里又没有 N 认识它的，归它那个 NS 的主对话。能提交答案的是它、这份文档或上面文档的 N，和那个 NS 的主对话。
 - **打开就带入**（`workspace/nmk/pending.rs`）：用户点一项，打开的是负责它的 agent（文档还没有 N 就当场建）；直接打开那个 N 或主对话也一样。打开时，归它的、它这个会话还没收到过的各项写进一个文件（`say/<agent>-<第一项>-<最后一项>.md`：每项的全文、提交它的命令，后面是 `assets/nmk-rules/questions.md`），对话里只有一行「Read this first: …」：为它启动的进程，这一行就是启动命令带的第一条输入（和它自己的第一条输入合成一行，写着两个文件）；已经在跑或正在启动的，由 gsdv 键入（见下）。收到过哪些记在台账的 `Agent::told`，换新会话就清空；一项同一时刻只记在一个 agent 上（`note_told`），转给另一个时原来那个就不再有，文件里写明它刚才在哪谈。gsdv 自己拉起 agent 时不带（代点除外，见下）。
 - **往对话里键入**（`workspace/nmk/nodes/dialogue.rs`，待确认那一行、快捷回复、Web 上发的消息都走这里；M 的「看看 inbox」不键入，走 `codex queue` / inbox socket）：用户自己按的键，CLI 一开始读键就送过去，它启动时弹的对话框也能答。gsdv 提交的一行等 CLI 真的到了输入框再写：终端开了括号粘贴，并且它自己报过状态（OSC 7501：Claude 读到终端的回答才报；Codex 第一帧就报，所以还要看到输入框）。恢复长会话的 CLI 会早几秒就开始读键，那时文字和回车一起到，回车会被当成文字。先写文字，屏幕上出现了再按回车；3 秒内没有开始一轮就再按一次（用户在输入框里打过字就不按），还没有就弹提示。从不报状态的 CLI 等 10 秒。待确认的项在那一轮开始后才算收到（`told`）；启动失败的不算，下次打开再给。
-- **放久了 gsdv 代点**（`workspace/nmk/click_due.rs`，每个 tick 看一次）：一项提出满 5 分钟（`GSDV_NMK_PENDING_CLICK_SECS`），归它谈的 agent（N 或主对话）还没收到、也不在路上，gsdv 就替用户点它一下，和用户点一样启动、带入，只是中间区和键盘焦点不动。那个 agent 没在跑：直接点。在跑：不在一轮里（CLI 正开着问题也算在一轮里），而且最后一次使用（用户在它的终端里按键，一轮开始或结束，启动）已过去 10 分钟（`GSDV_NMK_PENDING_UNUSED_SECS`）才点。每个 agent 点一次，它的各项一起带入；几个 agent 同时到点，各点各的。没点成的（被拒、启动失败）过 5 分钟再点，被拒的提示只弹第一次。租约检查有结果之前不点。用户停掉的 N、主对话，有到点的项时也会这样启动。流水里这种点击的 `origin` 是 `auto`。
+- **放久了 gsdv 代点**（`workspace/nmk/click_due.rs`，每个 tick 看一次）：一项提出满 5 分钟（`GSDV_NMK_PENDING_CLICK_SECS`），归它谈的 agent（N 或主对话）还没收到、也不在路上，gsdv 就替用户点它一下，和用户点一样启动、带入，只是中间区和键盘焦点不动。那个 agent 没在跑：直接点。在跑：不在一轮里（CLI 正开着问题也算在一轮里），而且最后一次使用（用户在它的终端里按键，一轮开始或结束，启动）已过去 10 分钟（`GSDV_NMK_PENDING_UNUSED_SECS`）才点。每个 agent 点一次，它的各项一起带入；几个 agent 同时到点，各点各的。没点成的（被拒、启动失败）过 5 分钟再点，被拒的提示只弹第一次。闸门的检查有结果之前不点。用户停掉的 N、主对话，有到点的项时也会这样启动。流水里这种点击的 `origin` 是 `auto`。
 - **问什么**（各角色的规则，gsdv 不检查）：架构由 task 的 N 在拆 step、开工前整份拿给用户，同意后写进 task 说明的 `## 架构`；M、K 的 `ask` 只用于架构或契约得改、范围外、别的仓库、随产品带上的引擎或程序、要维护的 fork、外部服务、不能反悔、只有用户有的机器和权限、文档互相矛盾，一次一件事。业务行为和边界写成 case，模块里面怎么做、用什么库由 K 定，共用的库由 N 定并写进约定。
 - **问和收**：agent 先筛一遍：文档里有的、用户说过的直接 `answer`；剩下的按 gsdv-ask-me 在自己的问题 panel 里一轮一轮问；一项没有下一轮了就当场 `answer`，不等用户说 done；用户说先放着的不提交。
 - **答**：这个 NS 的主对话，或者那份文档（及上面各级文档）的 N 能答，别的被拒。
   - 普通问题：结论定下或改变了文档写的内容时，先改文档；然后 `answer D "结论"`，答复作为 [答复] 信进提问者的信箱（K 的挂在它的变更上）。提问之后这个变更的文档改过，gsdv 随答复把快照换成最新，信里写明以文档为准；M 的叫醒那一行不再要它 `declare`。
   - 「指定 M」：`answer D --yes [名字]` 交给推荐的 M，NS 没有 M 或写了名字时新建一个（默认名取文档标题的前 12 个字）；`answer D <M 的 ID>`；`answer D --no 原因` 先不指定，下次有新改动再问。
-  - 工作区前提：不能 `answer`、不能撤回，租约定好后 gsdv 自动移除。
+  - 工作区前提：不能 `answer`、不能撤回，两件都定好后 gsdv 自动移除。
   - 答过或撤回的离开列表，记录留在台账。
 - **撤回**：提问者自己，或这个 NS 的主对话（主对话撤回时，提问者收到 [撤回]）。取消变更时，它的问题一起撤回。
 - 重启后，M 的 `inbox` 照样列出它和它的 K 还没答的问题，K 的列出它自己的。
@@ -323,12 +334,12 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 
 ## 测试环境
 
-测试机的用法按工作区定，记在工作区 `AGENTS.md` 的 `## gsdv` 段，写成一行「测试机租约：…」（`workspace_env.rs` 是 gsdv 写工作区根目录的唯一一处）。
+两件事按工作区定，记在工作区 `AGENTS.md` 的 `## gsdv` 段，各一行：「测试机租约：…」是测试机怎么用，「反复验证：…」是 K 交的测试怎么跑（`workspace_env.rs` 是 gsdv 写工作区根目录的唯一一处）。
 
-- **租约闸门**：每次规格加载后、`gsdv lease setup` 后在后台检查；这次检查有结果之前，点开 NS、N、M 或待确认先留着（每个界面只留最后一次点击），有结果后照做或拒绝，Web 页的请求也等到那时才答（`workspace/nmk/start_wait.rs`，M 等 git 身份的检查同样）。闸门没过时，最早建的 NS 的主对话每结束一轮也查一次（它可能刚写好 `Makefile` 的目标）。
-  - 已有「测试机租约：」一行：通过（选了 gsdv 的那一套时，顺带保持 `.gsdv/lease.mk` 是最新的）。
-  - 工作区 `Makefile` 自己有 `lease-acquire`、`lease-release`、`lease-take`、`lease-list` 四个目标：记「测试机租约：工作区 Makefile（自带）」并通过。
-  - 都没有：闸门不开。只有最早建的 NS 的主对话能跑，其他 NS 的主对话、N 和 M 都不启动；它的待确认里出现一项「测试机租约还没定」（重启后还是同一项，通过后 gsdv 自动移除），点它打开它的主对话。主对话和用户讨论后运行 `gsdv lease setup gsdv`（写 `.gsdv/lease.mk`，在 `Makefile` 末尾 include 它）或 `gsdv lease setup local`（只在本机测试），或者和用户把四个目标写进 `Makefile`。
+- **闸门**：两件都定了才过。每次规格加载后、`gsdv lease setup` 和 `gsdv verify setup` 后在后台检查；这次检查有结果之前，点开 NS、N、M 或待确认先留着（每个界面只留最后一次点击），有结果后照做或拒绝，Web 页的请求也等到那时才答（`workspace/nmk/start_wait.rs`，M 等 git 身份的检查同样）。闸门没过时，最早建的 NS 的主对话每结束一轮也查一次（它可能刚写好 `Makefile` 的目标）。
+  - 已有那一行：这件定了（租约选了 gsdv 的那一套时，顺带保持 `.gsdv/lease.mk` 是最新的）。
+  - 工作区 `Makefile` 自己有 `lease-acquire`、`lease-release`、`lease-take`、`lease-list` 四个目标：记「测试机租约：工作区 Makefile（自带）」；有 `verify-list`、`verify-run`、`verify-show` 三个目标：记「反复验证：工作区 Makefile（自带）」。
+  - 有一件没定：闸门不开。只有最早建的 NS 的主对话能跑，其他 NS 的主对话、N 和 M 都不启动；它的待确认里出现一项，写明还没定的是哪件（只有一项，定了一件就改写，重启后还在，都定了 gsdv 自动移除），点它打开它的主对话。主对话和用户讨论后，租约运行 `gsdv lease setup gsdv`（写 `.gsdv/lease.mk`，在 `Makefile` 末尾 include 它）或 `gsdv lease setup local`（只在本机测试），反复验证运行 `gsdv verify setup gsdv`（gsdv 自带的跑法，什么都不用装）；或者和用户把各自的目标写进 `Makefile`。
 - **gsdv 的租约**（`lease.rs`、`lease_cli.rs`）：
   - 机器登记在 `<工作区>/.gsdv/machines.json`；租约是「机器 + 资源」，资源模式为 shared / exclusive，`*` 表示整台机器。
   - 租约存在 `.gsdv/leases.json`，永不过期，也没有排队。
@@ -346,7 +357,44 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
   - 也认这几种写法：机器名 `name`，说明 `description`，`"disabled": true` 表示停用；持有人直接写在租约的 `holder`；租约用 `resources` 代替 `claims`，每个资源各带时间：`{"svc-a": {"mode": "exclusive", "since": "…"}}`。
   - 要在 1 秒左右返回、只读、不改任何东西；失败时退出码非零，原因写在标准错误的第一行。
 - **「机器」标签**（`workspace/nmk/machines.rs`）：只在有人看着它时读，从上一次开始算每秒一次，上一次没返回不发下一次，10 秒没返回就结束它；离开标签（Web 上还有切走浏览器页）就不再读。记的是 gsdv 的租约就直接读 gsdv 的，不起进程。
-- gsdv 不部署、不核对测试机：K 占用机器、部署自己的分支、测试、释放，然后用 `--on 机器 --evidence 文件` 交付。
+- K 自己试的时候，由它占用机器、部署自己的分支、测试、释放；`result` 之前要还掉，gsdv 跑它的测试时自己占。
+
+**反复验证**（`verify/`）：K 交的测试由谁、怎么跑，按工作区定，记在 `## gsdv` 段的「反复验证：…」一行，只有两种。NMK 只认下面这个接口，不管用的是什么测试框架、产品怎么部署。
+
+接口是工作区 `Makefile` 的三个目标。`verify-list` 和 `verify-run` 一行打印一个 JSON 对象，别的行都算日志：
+
+| 目标 | 参数 | 做什么 |
+|---|---|---|
+| `make -s verify-list` | `DIR` 要测的代码 | 每个测试一行：`{"name": "重启后还在", "resources": {"svc-a": "exclusive"}, "minutes": 3}`。名字里不能有逗号；`resources` 的写法和租约一样，不写就是整台机器；`minutes` 是最长时间，不写就是 30 |
+| `make -s verify-run` | `DIR`；`TESTS` 用逗号隔开的名字；`MACHINE` 机器，本机是空；`HOLDER` 机器现在的持有人；`OUT` 放日志和文件的目录 | 部署一次，每个测试跑一次，边跑边打印。不申请也不释放机器，gsdv 已经占好 |
+| `make -s verify-show` | `RUN`，可选 `TEST`、`STEP` | 一次运行的细节，格式不限，只给 agent 看 |
+
+`verify-run` 打印的行（`verify/line.rs`）：
+
+```json
+{"stage": "deploy"}
+{"test": "重启后还在", "step": "重启"}
+{"test": "重启后还在", "metric": "启动用时", "value": 1.2, "unit": "s", "better": "lower"}
+{"test": "重启后还在", "result": "fail", "reason": "任务少了 3 个"}
+{"end": true, "run": "r81"}
+```
+
+- `stage`：整次运行进到哪一段。`step`：一个测试的一步开始，上一步结束；名字固定，不带数字和时间，不嵌套；时间由 gsdv 按收到的时刻算。`metric`：量到的数字，`better` 是 `lower` 或 `higher`，可以不写。`end` 的 `run` 是 `verify-show` 的 `RUN`。
+- `result`：`pass`；`fail`；`suspect`，能用，可能变慢了，由 M 定；`broken`，什么都没测到。同一个测试打印几次，取最差的。
+- 跑完就退出 0，有测试没过也一样；非零是没跑完。没给结果的测试，退出 0 时算 fail，非零时算 broken。一次最长是各测试的 `minutes` 加起来再加 30 分钟，`verify-list` 最长 5 分钟。
+
+两种跑法：
+
+- **工作区自己的**（`verify/own.rs`）：`Makefile` 里三个目标都有，gsdv 记「反复验证：工作区 Makefile（自带）」。`--run` 只能是 `verify-list` 列出的名字，没有的算没有测成。
+- **gsdv 自带的**（`gsdv verify setup gsdv`；`verify/scripts.rs`、`verify/found.rs`）：什么都不用装。
+  - 脚本在 `<仓库>/tests/e2e/` 下任何一层：有执行权限的文件或 `*.sh`（没有执行权限的用 `sh` 跑）。名字是去掉扩展名的路径，`tests/e2e/tasks.sh` 是 `tasks`。
+  - `--run tasks/重启后还在` 是脚本打印的一个测试（它自己只写 `重启后还在`），`--run tasks` 是整个脚本：退出 0，而且它打印的结果没有比 pass 差的，才算过。对不上任何脚本的是命令，用 `sh -c` 跑，退出 0 算过，不用打步骤。一个脚本被要了几个测试也只跑一次。
+  - 直接放在 `tests/e2e/` 的 `deploy.*` 不是测试：要跑脚本时先跑它一次。它失败了，所有脚本的测试都是 broken，原因里有输出的末尾；命令不受影响。
+  - 按名字要的测试没打过步骤，或没给结果，算 fail，原因里写着该怎么打。
+  - 脚本前 20 行的注释（`#` 或 `//`）写 `resources: svc-a:shared,svc-b` 和 `minutes: 10`，不写就是整台机器、30 分钟。`deploy.*` 的资源算进每个脚本，它不写，也是整台。超时先 SIGTERM，给 30 秒清理，再杀，算 broken。
+  - 环境：`MACHINE`（本机是空）、`HOLDER`、`WORKSPACE`（工作区根目录）、`OUT`、各自的 `TMPDIR`（用完就删），当前目录是代码根；`GSDV_*`、`NMK_*`、`CODEX_*` 这些认身份的变量都去掉。输出写进 `OUT`，结果写进 `OUT/report.json`。
+- **K 自己试**：`gsdv verify list|run|show`（`verify/cli.rs`）在它自己的进程里跑，和 gsdv 跑的是同一套，只是不占机器，要先申请。
+- 产品代码里不出现任何为测试写的东西（标记、开关、分支、日志、测试的字眼）：步骤只由测试打印，产品只从外面看；外面看不到的状态，顶多加一个运维本来就用得上的内部接口给测试调。这是 K 的规则，gsdv 不检查。
 
 ## 命令
 
@@ -357,18 +405,18 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 | 所有角色（只读；K 带 `--as`） | `rules`、`whoami`、`status [--ns NS \| --all]`、`todo [--ns NS \| --all]`、`changes [--ns NS] [--m M] [--n N] [--state open\|landed\|all]`、`change C`、`docs [NODE] [--ns NS] [--all]`、`questions [--ns NS] [--mine] [--all]`、`question D`、`log [C \| --agent ID] [-n N]`、`overview`、`history [--before N]` |
 | 主对话 | 用户同意后：`assign NODE M \| --new 名字`、`m new 名字`、`n new 名字`、`ns new 名字`、`ns rename 本NS 名字`、`m rename M 名字`、`n rename N 名字`、`ns remove NS`（别的 NS）、`bind N M`、`unbind N M`、`m stop M [--force]`、`m start M`；`withdraw D 原因`；以及下面 N 的命令 |
 | N（主对话同样能用） | `spec edit NODE --old-file F --new-file F --why T`、`spec add-step 仓库#pppp/tttt --title T --file F --why T`、`spec add-step 仓库 --coord NODE --title T --file F --why T`、`spec add-task 仓库#pppp --name N --file F --why T`、`spec add-project 仓库 --name N --file F --why T`、`spec init 仓库 --file F --why T`、`spec drop NODE --why T`、`spec docs NODE --why T`、`fact TEXT --scope NODE`、`branch [仓库\|仓库#step [分支 [--from 基线] \| --unset]]`、`amend C --invalidates CASE… TEXT`、`cancel C 原因`；用户同意后 `assign NODE M \| --new 名字`（只给本 NS 里还没有 M 的节点）、`bind` / `unbind`（只绑自己）、`joint STEP --wait STEP… \| --off`（不分 NS） |
-| M | `inbox`、`start STEP`、`declare kNN C… \| declare kNN --none`、`declarations`、`ask …`、`withdraw D 原因`、`accept C ROUND` / `return C ROUND 原因`、`block C 原因 --wait ID…`、`block C --hold land --wait ID…`、`continue C`、`halt 原因` |
-| K（都带 `--as kNN`） | `inbox`、`worktree [C \| --change C]`、`result TEXT (--case ID (--cmd CMD \| --on MACHINE --evidence FILE… \| --note TEXT))… [--change C]`、`depend [ID…] [--change C]`、`ask …`、`withdraw D 原因`、`halt 原因` |
+| M | `inbox`、`start STEP`、`declare kNN C… \| declare kNN --none`、`declarations`、`ask …`、`withdraw D 原因`、`accept C ROUND [--run 测试 [--machine 机器]]…` / `return C ROUND 原因`、`block C 原因 --wait ID…`、`block C --hold land --wait ID…`、`continue C [--run 测试 [--machine 机器]]…`、`halt 原因` |
+| K（都带 `--as kNN`） | `inbox`、`worktree [C \| --change C]`、`result TEXT (--case ID (--run TEST [--machine M] \| --ui TEXT [--evidence FILE]… \| --note TEXT))… [--change C]`、`depend [ID…] [--change C]`、`ask …`、`withdraw D 原因`、`halt 原因` |
 
 - 一个 K 名下有多个变更时，`worktree`、`result`、`depend`、`ask` 都要带 `--change C`。
 - M 没声明的 K，除了 `rules`、`whoami` 和读命令，一律被拒；碰别的 K 或别的 M 的变更也被拒，回复写明它在谁名下。
 - 普通 agent（`gsdv-nmk-handoff` skill）：`gsdv spec graph [--format json|g6]`（只读，在 CLI 进程内计算）、`gsdv spec add-step 仓库#pppp/tttt --title T --file F`、`gsdv spec submit 仓库#step TEXT [--m M]`。写命令以 `GSDV_SPEC_TOKEN` 认人，它由 gsdv 进程的密钥按工作区和 agent 推出（`workspace/nmk/spec_agent.rs`）。
-- 测试机：`gsdv lease list|acquire|take|release|setup`（见「测试环境」）。
+- 测试机：`gsdv lease list|acquire|take|release|setup`；测试：`gsdv verify list [--dir D]`、`gsdv verify run TEST… [--machine M] [--dir D] [--out O]`、`gsdv verify show DIR [TEST]`、`gsdv verify setup gsdv`（见「测试环境」）。
 
 ## 存储、日志与 git
 
-- `<nmk 目录>` = `<store 目录>/nmk/<工作区路径的 xxh3>/`，里面有：`ledger.json`、`done/`（做完的变更和问题，一件一个文件）、`events.jsonl`、`worktrees/<change>`、`tmp/<agent>`、`spec/<repo-key>`（规格检出）、`say/<名字>.md`（gsdv 自动发进对话的内容，对话里只有一行 `Read this first: 路径`；7 天没写过的由 gsdv 自己删，`nmk_say.rs`）、`trial/<repo-key>/<分支键>`（试用树）、`runs/<repo-key>/r…`（`--cmd` 运行目录）、`evidence/<change>/…`。
-- `events.jsonl`（`nmk_journal.rs`）：一行一个事件，`at` 是 Unix 毫秒，`time` 是带 UTC 偏移的本地时间（与 `gsdv.log` 一致），超出大小后轮转；`log` 命令从尾部倒着读。事件名：`busy`、`idle`、`start`、`stop`、`not_ready`、`session`、`cmd`、`worktree_prepare`、`worktree_ready`、`worktree_failed`、`verify`、`merge`、`integration`、`land`、`trunk_advance`、`merge_failed`、`review`、`auto_accept`、`manager_review`、`verdict`、`block`、`unblock`、`continue`、`halt`、`resume`、`pending`、`center`、`nudge`、`spin`、`evidence_swept`、`mail`（移出台账的信，全文）、`ns`（NS 的新建、移除、回来，NS 和 agent 改名）、`open` / `close`（gsdv 开始、结束管理这个工作区）、`phase`（变更或 M 的标记进入概览的另一段：`of`、`phase`、`why`；结束时 `phase` 为 null）。
+- `<nmk 目录>` = `<store 目录>/nmk/<工作区路径的 xxh3>/`，里面有：`ledger.json`、`done/`（做完的变更和问题，一件一个文件）、`events.jsonl`、`worktrees/<change>`、`tmp/<agent>`、`spec/<repo-key>`（规格检出）、`say/<名字>.md`（gsdv 自动发进对话的内容，对话里只有一行 `Read this first: 路径`；7 天没写过的由 gsdv 自己删，`nmk_say.rs`）、`trial/<repo-key>/<分支键>`（试用树）、`runs/<repo-key>/r…`（跑测试的目录）、`evidence/<change>/…`（UI 用例的证据，测试的日志和报告）。
+- `events.jsonl`（`nmk_journal.rs`）：一行一个事件，`at` 是 Unix 毫秒，`time` 是带 UTC 偏移的本地时间（与 `gsdv.log` 一致），超出大小后轮转；`log` 命令从尾部倒着读。事件名：`busy`、`idle`、`start`、`stop`、`not_ready`、`session`、`cmd`、`worktree_prepare`、`worktree_ready`、`worktree_failed`、`verify`、`merge`、`integration`、`land`、`trunk_advance`、`merge_failed`、`review`、`manager_review`、`verdict`、`block`、`unblock`、`continue`、`halt`、`resume`、`pending`、`center`、`nudge`、`spin`、`evidence_swept`、`mail`（移出台账的信，全文）、`ns`（NS 的新建、移除、回来，NS 和 agent 改名）、`open` / `close`（gsdv 开始、结束管理这个工作区）、`phase`（变更或 M 的标记进入概览的另一段：`of`、`phase`、`why`；结束时 `phase` 为 null）。
 - **字节精确**（`nmk_git.rs`）：gsdv 的每条 git 命令都不读全局和系统配置（`GIT_CONFIG_GLOBAL=/dev/null`、`GIT_CONFIG_NOSYSTEM`），用 `-c` 覆盖仓库配置里会改字节或执行代码的键，属性从空树读（`GIT_ATTR_SOURCE`），去掉继承的 `GIT_*` 变量。保留用户的仓库文件系统事实，以及全局配置里的 `core.excludesFile`、`safe.directory`、`user.name` / `user.email`（gsdv 以用户身份提交）。K 在自己的 worktree 里跑的 git 仍用用户的配置。
 
 ## 哪个 E2E 覆盖什么
@@ -395,13 +443,14 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 | `block` / `continue`、合入被用户检出挡住、台账里没有交付的合入被拒 | `nmk_block_wait.sh` |
 | 联合验收：谁负责、缺 case 不能开工、交付被挡、返工重新挡住、只有验收没有代码的 step | `nmk_joint.sh` |
 | 每个变更一个 worktree | `nmk_worktree.sh` |
-| `--cmd` 门槛、自动验收、合入队列、落地前重跑、`depend`、手动暂停挡住合入和 `--cmd`、M 被停时照样合入、证据过期清理 | `nmk_verify.sh` |
-| `--cmd` / `--on` / `--note` 证明、NMK 自己的文件不进分支 | `nmk_reported_cases.sh` |
+| 测试过了才记下、M 读代码验收、合入队列、合入前跑测试、`depend`、手动暂停挡住合入和测试、M 被停时照样合入、证据过期清理 | `nmk_verify.sh` |
+| `--run` / `--ui` / `--note` 证明、NMK 自己的文件不进分支 | `nmk_reported_cases.sh` |
 | 手写提交的 step 没有 case ID：`start` 到合入勾选、中途手写新 case、验证段写坏在 `start` 被拒 | `nmk_reported_cases.sh` |
-| 重启后未答的问题；`--cmd` 途中关掉工作区、`kill -9` gsdv 后的清理与重跑 | `nmk_restart.sh` |
+| 重启后未答的问题；测试途中关掉工作区、`kill -9` gsdv 后的清理与重跑 | `nmk_restart.sh` |
 | 多仓库：规格分支、目标分支、跨仓库不串 | `nmk_multirepo.sh` |
 | 用户的 git 设置（`core.autocrlf`、sparse checkout） | `nmk_autocrlf.sh` |
-| 测试机租约闸门与 `gsdv lease` | `workspace_lease.sh` |
+| 工作区的闸门（测试机租约、反复验证）与 `gsdv lease` | `workspace_lease.sh` |
+| `gsdv verify`：`tests/e2e/` 的脚本和工作区自己的 `verify-*` 目标怎么列、怎么跑、怎么判 | `verify_scripts.sh` |
 | TUI 视图、Web 页面 | `tui_nmk.sh`、`web_nmk_page.sh` |
 | 角色设置（保存前的询问、重启）、换供应商的交接与 `history`、单个 agent 重启 / 新会话 / 停止、手动暂停、翻页键、点路径 | `tui_nmk_agents.sh` |
 | git 机制 | `git_byte_exact.sh`、`git_trunk_advance.sh`、`git_advance_unchecked.sh`、`git_spec_checkout.sh`、`cow_clone.sh`、`codex_trust.sh` |

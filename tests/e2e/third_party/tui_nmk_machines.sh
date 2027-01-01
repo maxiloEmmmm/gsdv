@@ -12,7 +12,7 @@ exec ruby - "$@" <<'RUBY'
 require File.expand_path('tests/e2e/fixtures/nmk_v2_docs.rb')
 
 LEDGER = {agents: {'m1' => {ns: 'main', role: 'm', label: 'lab'}}, serials: {m: 1}}.freeze
-RECORD = "## gsdv\n\n测试机租约：gsdv（机器登记在 .gsdv/machines.json，在工作区根目录用 make lease-* 申请和释放）\n"
+RECORD = "## gsdv\n\n测试机租约：gsdv（机器登记在 .gsdv/machines.json，在工作区根目录用 make lease-* 申请和释放）\n#{LeaseGate::VERIFY_LINE}\n"
 
 class NmkV2Tui
   # The gsdv binary copy of the run.
@@ -53,7 +53,7 @@ NmkV2Tui.run('tui-nmk-machines', LEDGER) do |t|
   t.find_text(/▾ lab1 .*● Free/, 5)
   puts 'ok leases: who, what for, since when; an opened machine says what is held'
 
-  File.write(agents, "## gsdv\n\n测试机租约：只在本机测试\n")
+  File.write(agents, "## gsdv\n\n#{LeaseGate::LINE}\n")
   t.find_text('This workspace tests on', 5)
   puts 'ok local: no machines'
 end

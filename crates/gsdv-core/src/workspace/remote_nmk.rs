@@ -655,7 +655,7 @@ async fn nmk_overview_handler(
 /// Handles `GET /api/nmk/overview/ws`: the overview, then again each time it changed. Time going
 /// on is no change: the page moves its own now line.
 ///
-/// Example: c14's `--cmd` starts -> one more frame.
+/// Example: c14's tests start -> one more frame.
 async fn nmk_overview_ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<RemoteApiState>,

@@ -7,8 +7,8 @@
 #   2. 20 `declare` in one turn give 20 K a worktree each (20 distinct trees on 20 branches);
 #      `status` lists the 5 changes without K;
 #   3. the 20 K read 3 times each at once (60 reads): none refused for a sibling's count;
-#   4. the 20 K deliver at once (`--cmd`): all accepted; as each lands its K takes one of the
-#      5 left (空位即补) until all 25 landed, within GSDV_E2E_CAPACITY_SECS (default 300);
+#   4. the 20 K deliver at once (`--run`): all taken, the M accepts each once its tests passed; as each lands its K takes one of the
+#      5 left (空位即补) until all 25 landed, within GSDV_E2E_CAPACITY_SECS (default 300); the M is asked about other code main got for one change at a time, at most once each;
 #   5. afterwards nothing is open, no 停摆 / 有在途变更没人做, and M got at most one nudge in
 #      flight at a time (never more nudges than inbox reads + 1).
 # Prints the timings (declare, deliver, all landed). Example: sh tests/e2e/third_party/nmk_capacity.sh [gsdv binary]
@@ -82,14 +82,17 @@ begin
     k, step = k_of.fetch(c)
     tree = File.join(scene.nmk_dir, 'worktrees', c)
     scene.commit(tree, "src/#{c}.txt", "#{c}\n")
-    {argv: ['--json', 'result', 'done', '--case', scene.case_of(step), '--cmd', "test -f src/#{c}.txt", '--change', c], as: k}
+    {argv: ['--json', 'result', 'done', '--case', scene.case_of(step), '--run', "test -f src/#{c}.txt", '--change', c], as: k}
   end
   t2 = clock.()
   batch.(k_of.keys.map { |c| deliver.(c) }, 180)
   t_deliver = clock.() - t2
   refilled = []
+  accepted = []
+  went_on = 0
   loop do
-    landed = scene.ledger['changes'].select { |_, ch| ch['landed_at'] }.keys
+    changes = scene.ledger['changes']
+    landed = changes.select { |_, ch| ch['landed_at'] }.keys
     break if landed.size == COUNT
     check.(clock.() - t2 < LIMIT, "all landed within #{LIMIT} s", [landed.size, refilled])
     free = landed.map { |c| k_of[c]&.first }.compact - k_of.reject { |c, _| landed.include?(c) }.values.map(&:first)
@@ -102,11 +105,23 @@ begin
       refilled << [k, c]
       batch.([deliver.(c)])
     end
+    # The M accepts in one turn whatever passed its tests.
+    due = changes.filter_map do |c, ch|
+      last = ch['reviews'].to_a.last.to_h
+      [c, last['round']] if last['status'] == 'pending' && ch['verify'].nil? && !accepted.include?(c)
+    end
+    accepted.concat(due.map(&:first))
+    batch.(due.map { |c, round| {argv: ['--json', 'accept', c, round.to_s]} }) if due.any?
+    # Each landing is other code for the accepted ones behind it: the M lets them go on, one by one.
+    asked = accepted.select { |c| scene.asked?(c) }
+    check.(asked.size <= 1, 'the M is asked about one change at a time', asked)
+    went_on += [scene.run('m1', asked.map { |c| {argv: ['continue', c]} })].flatten.count { |row| row['status'].zero? } if asked.any?
     sleep 0.5
   end
   t_all = clock.() - t2
   check.(refilled.size == COUNT - KS, '5 refills', refilled)
-  puts "ok 20 delivered at once (#{t_deliver.round(1)} s); refilled #{refilled.map { |k, c| "#{k}→#{c}" }.join(' ')}; all 25 landed in #{t_all.round(1)} s"
+  check.(went_on <= COUNT, 'the M is asked at most once per change', went_on)
+  puts "ok 20 delivered at once (#{t_deliver.round(1)} s); refilled #{refilled.map { |k, c| "#{k}→#{c}" }.join(' ')}; all 25 landed in #{t_all.round(1)} s, the M let accepted ones go on #{went_on} times"
 
   # 5. Nothing open, nothing marked; nudges never piled up.
   m = m1.(->(m) { m['flights'].empty? })

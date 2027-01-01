@@ -6,6 +6,7 @@ use super::*;
 use crate::nmk_block::{BlockedAction, Blocks, WaitTarget};
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_ledger::{MailKind, QState};
+use crate::nmk_verify::Ran;
 use serde_json::json;
 
 /// How a hold's targets are written.
@@ -255,12 +256,14 @@ impl WorkspaceRuntime {
     }
 
     /// M's `continue C`: redo once every hold of the change that waits for nothing (gsdv's own:
-    /// a refused landing, a failed worktree). A landing is tried again; held work is released
-    /// (a worktree is built again when its K asks). Example: c84's landing held -> tried again.
+    /// a refused landing, a failed worktree). A landing is tried again, once `tests` passed; held
+    /// work is released (a worktree is built again when its K asks). Example: c84's landing held
+    /// -> tried again.
     pub(super) fn nmk_continue(
         &mut self,
         index: usize,
         change: &str,
+        tests: Vec<Ran>,
     ) -> Result<Vec<String>, String> {
         let ledger = self.nmk_ledger(index)?;
         let record = ledger
@@ -278,6 +281,12 @@ impl WorkspaceRuntime {
                 "{change} has nothing held that waits for you: holds waiting for changes or questions go on by themselves"
             ));
         }
+        let lands = held
+            .iter()
+            .any(|(action, _)| *action == BlockedAction::Land);
+        if !lands && !tests.is_empty() {
+            return Err(format!("{change} 现在不是在等合入，没有要先跑的测试"));
+        }
         let path = self.slots[index].data.path.clone();
         let mut continued = Vec::new();
         for (action, reason) in held {
@@ -291,6 +300,9 @@ impl WorkspaceRuntime {
                 BlockedAction::Land => format!("合入（{reason}）"),
                 BlockedAction::Work | BlockedAction::Worktree => reason,
             });
+        }
+        if lands {
+            self.nmk_go_on(index, change, tests);
         }
         self.nmk_line(index).tick_retry_at.clear();
         self.nmk_probe_repos(index);

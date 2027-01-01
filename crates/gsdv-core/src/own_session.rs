@@ -7,7 +7,7 @@
 use tokio::process::Command;
 
 /// Start `command` in a session of its own, without a controlling terminal. For everything that
-/// runs code of the user: `--cmd` runs, extra tools, the user's own git and ssh setup.
+/// runs code of the user: NMK's test runs, extra tools, the user's own git and ssh setup.
 /// Example: `sh -c "zsh -ic true"` -> zsh finds no terminal and leaves gsdv's alone; `kill 0` in
 /// it reaches only its own processes.
 pub fn own_session(command: &mut Command) -> &mut Command {

@@ -154,7 +154,7 @@ terminal 绘制路径不能 drain PTY runtime events。绘制路径可以画已�
 PTY reader 解析时持有模拟器锁，UI 出帧要等它。`status_pty.rs` 让 reader 每 2ms 至少放一次锁，所以这个
 等待与一次 `read` 的解析同量级（没有它时，子程序刷 REP 序列能让一帧等 4 秒多）。
 
-gsdv 替用户跑的命令（`--cmd`、外置工具、用户自己的 git / ssh 配置）用 `own_session.rs` 放进自己的会话。
+gsdv 替用户跑的命令（NMK 的测试、外置工具、用户自己的 git / ssh 配置）用 `own_session.rs` 放进自己的会话。
 留在 gsdv 的会话里，脚本中的一个交互式 shell 就能抢走终端的前台，gsdv 下一次读键盘会被 SIGTTIN 整个停住。
 
 ## 写外层终端（TUI）

@@ -9,7 +9,7 @@
 #      reason;
 #   3. mail on c3 unread while c3 moves from k3 to k4 reaches k4 only, once; with no K
 #      declared on c4, its mail is M's to read in full; two mails with the same text both come;
-#   5. a cancel takes what the change delivered with it: a running `--cmd` ends with everything it
+#   5. a cancel takes what the change delivered with it: a running test ends with everything it
 #      started, a round the M reads is superseded and the delivery that waited behind it goes on; a
 #      change being squashed right now is not cancelled, it lands;
 #   6. a step deleted (`spec drop`) while its change is landing: a landing that is overtaken by the
@@ -91,7 +91,7 @@ begin
   check.(scene.ledger.dig('changes', c2, 'blocks').to_a.empty?, 'c2 hold released')
   k2 = scene.json('m1', ['whoami'], as: 'k2')
   check.(k2['unread'] == 1, 'k2 still has its one unread mail', k2)
-  row = scene.run('m1', {argv: ['result', 'done', '--case', 'c001', '--cmd', 'true', '--change', c1], as: 'k1'})
+  row = scene.run('m1', {argv: ['result', 'done', '--case', 'c001', '--run', 'true', '--change', c1], as: 'k1'})
   check.(row['status'] == 1, 'result on a cancelled change refused', row)
   puts 'ok cancel: question withdrawn, K reads it once, the change waiting on it released, result refused'
 
@@ -108,8 +108,8 @@ begin
   row = scene.run('c-main', ['cancel', c4, ' '])
   check.(row['status'] != 0, 'a cancel without a reason refused', row)
   scene.commit(tree.(c5), 'src/e.txt', "e\n")
-  scene.json('m1', ['result', 'done', '--case', 'c005', '--cmd', 'test -f src/e.txt', '--change', c5], as: 'k5')
-  scene.wait_for('c5 landed', 120) { scene.ledger.dig('changes', c5, 'landed_at') }
+  scene.json('m1', ['result', 'done', '--case', 'c005', '--run', 'test -f src/e.txt', '--change', c5], as: 'k5')
+  scene.land(c5)
   row = scene.run('c-main', ['cancel', c5, 'late'])
   check.(row['status'] == 1, 'a landed change cannot be cancelled', row)
   puts 'ok refusals: other NS, M, K, twice, no reason, landed'
@@ -145,7 +145,7 @@ begin
   scene.open('c-main')
   rows = ->(ev, id) { scene.journal.select { |r| r['ev'] == ev && r['change'] == id } }
   deliver = lambda do |k, id, step, command|
-    row = scene.run('m1', {argv: ['--json', 'result', 'done', '--case', scene.case_of(step), '--cmd', command, '--change', id], as: k})
+    row = scene.run('m1', {argv: ['--json', 'result', 'done', '--case', scene.case_of(step), '--run', command, '--change', id], as: k})
     check.(row['status'].zero?, "#{id} delivered", row)
   end
   sleeping = -> { system('pgrep', '-qf', 'sleep 300.56') }
@@ -153,10 +153,10 @@ begin
   scene.commit(tree.(c6), 'src/zeta.txt', "zeta\n")
   deliver.('k6', c6, 'sf0006', 'sleep 300.56; true')
   scene.wait_for('the gate runs') { sleeping.() }
-  check.(scene.run('c-main', ['cancel', c6, '不做了'])['status'].zero?, 'cancelled while its --cmd runs')
+  check.(scene.run('c-main', ['cancel', c6, '不做了'])['status'].zero?, 'cancelled while its tests run')
   scene.wait_for('its command is gone', 15) { !sleeping.() }
   scene.wait_for('no run left in the ledger') { scene.ledger.dig('changes', c6, 'verify').nil? }
-  puts 'ok cancel: the running --cmd is stopped'
+  puts 'ok cancel: the running test is stopped'
 
   # c7 and c8 write the same new file: c8 waits behind c7 in the trial worktree.
   scene.json('m1', ['declare', 'k7', c7])
@@ -193,8 +193,10 @@ begin
   drop_while_landing = lambda do |k, id, step, file|
     scene.json('m1', ['declare', k, id])
     scene.commit(tree.(id), file, "#{id}\n")
-    File.write(hold, '')
     deliver.(k, id, step, "test -f #{file}")
+    scene.pending_round(id)
+    File.write(hold, '')
+    scene.accept(id)
     scene.wait_for("#{id} is about to move its branch") { File.exist?(hold + '.hit') }
     row = scene.run('c-main', ['spec', 'drop', scene.node(step), '--why', '不要了'])
     check.(row['status'].zero?, "#{step} deleted while #{id} lands", row)

@@ -3,10 +3,10 @@
 # ledger with the fake provider v2: an M and its K each ask the user; after gsdv restarts, the
 # M's `inbox` still lists both (its own and its K's) and the K's `--as k1 inbox` lists its own;
 # a withdrawn question leaves both lists.
-# A workspace closed while a `--cmd` runs and opened again: the closed one's run ends, the recorded
+# A workspace closed while its tests run and opened again: the closed one's run ends, the recorded
 # one runs once more and the change lands; the first run's end starts nothing.
-# gsdv killed with SIGKILL during a `--cmd` and started again: the command and the process it
-# detached end, its checkout goes with its git record, a checkout an older gsdv left (no lock file)
+# gsdv killed with SIGKILL during a test and started again: the command and the process it
+# detached end, its checkout goes with its git record and its $TMPDIR, a checkout an older gsdv left (no lock file)
 # goes too, the recorded run is done again and lands. A run another gsdv is still doing (its lock is
 # held) keeps its checkout, record and process.
 # Example: sh tests/e2e/third_party/nmk_restart.sh [gsdv binary]
@@ -72,7 +72,7 @@ begin
   scene.json('m1', ['start', scene.node('sa0001')])
   scene.json('m1', %w[declare k1 c1])
   scene.commit(File.join(scene.nmk_dir, 'worktrees', 'c1'), 'src/a.txt', "a\n")
-  scene.json('m1', ['result', 'done', '--case', 'c001', '--cmd', 'sleep 8; test -f src/a.txt'], as: 'k1')
+  scene.json('m1', ['result', 'done', '--case', 'c001', '--run', 'sleep 8; test -f src/a.txt'], as: 'k1')
   runs = -> { scene.journal.select { |row| row['ev'] == 'verify' && row['state'] == 'running' }.map { |row| row['attempt'] } }
   scene.wait_for('the gate runs') { runs.().size == 1 && scene.ledger.dig('changes', 'c1', 'verify', 'state') == 'running' }
   # Pick `item` in the menu of the first workspace row (its name is cut off on screen).
@@ -90,10 +90,10 @@ begin
   scene.keys('-l', scene.workspace)
   scene.keys('Enter')
   scene.wait_for('the recorded gate runs again') { runs.().size >= 2 }
-  scene.wait_for('c1 landed', 40) { scene.ledger.dig('changes', 'c1', 'landed_at') }
+  scene.land('c1')
   sleep 9
   check.(runs.().size == 2, 'one run per opening, none after the landing', runs.())
-  puts 'ok reopened: the recorded --cmd ran once more, the closed workspace\'s run started nothing'
+  puts 'ok reopened: the recorded run was done once more, the closed workspace\'s run started nothing'
 rescue
   puts(scene.screen) rescue nil
   raise
@@ -111,16 +111,16 @@ begin
   scene.json('m1', ['start', scene.node('sa0001')])
   scene.json('m1', %w[declare k1 c1])
   scene.commit(File.join(scene.nmk_dir, 'worktrees', 'c1'), 'src/a.txt', "a\n")
-  ran, go = %w[ran go].map { |name| File.join(scene.run_dir, name) }
+  ran, go, scratch = %w[ran go scratch].map { |name| File.join(scene.run_dir, name) }
   # The pid of the shell and of a process it leaves in a session of its own, then a long wait.
   detach = %q(ruby -e 'fork { Process.setsid; puts Process.pid; $stdout.close; sleep }')
-  scene.json('m1', ['result', 'done', '--case', 'c001', '--cmd', "echo $$ >> #{ran}; [ -f #{go} ] || { #{detach} >> #{ran}; sleep 300; }; test -f src/a.txt"], as: 'k1')
+  scene.json('m1', ['result', 'done', '--case', 'c001', '--run', "echo \"$TMPDIR\" >> #{scratch}; echo $$ >> #{ran}; [ -f #{go} ] || { #{detach} >> #{ran}; sleep 300; }; test -f src/a.txt"], as: 'k1')
   pids = scene.wait_for('the gate runs') { File.file?(ran) && File.read(ran).split.map(&:to_i).then { |all| all if all.size == 2 } }
   alive = ->(pid) { Process.kill(0, pid) && true rescue false }
-  checkouts = -> { Dir.glob(File.join(scene.nmk_dir, 'runs', '*', 'r*')).sort }
+  checkouts = -> { Dir.glob(File.join(scene.nmk_dir, 'runs', '*', 'r*')).reject { |path| path.end_with?('.tmp') }.sort }
   records = -> { scene.git('worktree', 'list', '--porcelain').scan(%r{/runs/[^/]+/(r\h+)$}).flatten.sort }
-  tree = checkouts.().find { |path| File.directory?(path) && !path.end_with?('.tmp') }
-  check.(checkouts.() == [tree, tree + '.lock', tree + '.tmp'] && records.() == [File.basename(tree)], 'one run, one checkout', checkouts.())
+  tree = checkouts.().find { |path| File.directory?(path) }
+  check.(checkouts.() == [tree, tree + '.lock'] && records.() == [File.basename(tree)], 'one run, one checkout', checkouts.())
   scene.wait_for('the run is in the ledger') { scene.ledger.dig('changes', 'c1', 'verify', 'state') == 'running' }
 
   gsdv = Integer(IO.popen(['tmux', '-L', scene.socket, 'display-message', '-p', '-t', scene.pane, '#{pane_pid}'], &:read))
@@ -130,7 +130,7 @@ begin
   E2eCleanup.wait_exited(rest.first(1))
   scene.stop
   # The shell goes with gsdv's own terminal (SIGHUP); what it detached does not.
-  check.(alive.(pids.last) && File.directory?(tree), 'the kill left a process and the checkout', [pids, checkouts.()])
+  check.(alive.(pids.last) && File.directory?(tree) && File.directory?(File.read(scratch).strip), 'the kill left a process, the checkout and its $TMPDIR', [pids, checkouts.()])
 
   # What an older gsdv left, and a run another gsdv is doing right now.
   runs = File.dirname(tree)
@@ -144,13 +144,15 @@ begin
 
   File.write(go, '')
   scene.start
-  scene.wait_for('c1 landed', 60) { scene.ledger.dig('changes', 'c1', 'landed_at') }
+  scene.land('c1')
   check.(pids.none?(&alive), 'nothing of the killed run still runs', pids.select(&alive))
   check.(File.read(ran).split.size == 3, 'the run was done once more', File.read(ran))
   scene.wait_for('the left checkouts are gone') { checkouts.() == [live, live + '.lock'] }
   check.(records.() == [File.basename(live)], 'and their git records', records.())
   check.(alive.(theirs) && File.directory?(File.join(live, 'gsdv-spec')), 'the other gsdv\'s run is untouched')
-  puts 'ok killed during a --cmd: processes, checkouts and git records gone after the restart, the run done again; another gsdv\'s run untouched'
+  tmps = File.readlines(scratch, chomp: true)
+  check.(tmps.size == 2 && tmps.none? { |path| File.exist?(path) }, 'the $TMPDIR of both runs is gone', tmps.select { |path| File.exist?(path) })
+  puts 'ok killed during a test: processes, checkouts, $TMPDIR and git records gone after the restart, the run done again; another gsdv\'s run untouched'
   puts 'PASS nmk_restart'
 rescue
   puts(scene.screen) rescue nil

@@ -1,4 +1,4 @@
-//! The checkouts of `--cmd` runs, `<nmk dir>/runs/<repo-key>/r<id>`: the one place that creates
+//! The checkouts of test runs, `<nmk dir>/runs/<repo-key>/r<id>`: the one place that creates
 //! them, removes them after the run, and clears what a killed gsdv left behind.
 //!
 //! A run holds an exclusive file lock on `r<id>.lock` beside its checkout from before the checkout
@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-/// Process marker name of every `--cmd` run, as an agent's ID is of its processes.
+/// Process marker name of every test run, as an agent's ID is of its processes.
 const MARKER: &str = "verify";
 
 /// The candidate checked out in a detached worktree of its own, removed after the run. No pool
@@ -140,7 +140,7 @@ async fn git_dir(tree: &Path) -> Option<PathBuf> {
     dir.is_dir().then(|| dir.to_owned())
 }
 
-/// End the processes of `workspace`'s `--cmd` runs nobody waits for any more, e.g. after gsdv was
+/// End the processes of `workspace`'s test runs nobody waits for any more, e.g. after gsdv was
 /// killed during `cargo test` -> cargo and all it started are gone; the runs of another gsdv go on.
 pub async fn stop_orphans(workspace: &Path) {
     let prefix = nmk_procs::agent_prefix(workspace, MARKER);

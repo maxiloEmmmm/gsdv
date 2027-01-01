@@ -1,9 +1,8 @@
-//! Which cases may not be delivered with `--note` (verification v2). A note is only K's word; a
-//! case about a test machine needs evidence taken there (`--on`), so a note may not stand in
-//! for it. One rule, decided here: `--note` is refused for a case that a delivery of this
-//! change already verified `--on` a machine, and for a case whose text names a test machine of
-//! the `## 测试环境` lines holding for its step (its own and those above it, a narrower key
-//! winning).
+//! Which cases may not be delivered with `--note`. A note is only K's word; a case about a test
+//! machine needs a test run there (`--run … --machine`), so a note may not stand in for it. One
+//! rule, decided here: `--note` is refused for a case that a delivery of this change already
+//! verified on a machine, and for a case whose text names a test machine of the `## 测试环境`
+//! lines holding for its step (its own and those above it, a narrower key winning).
 //! The runtime gathers the names and the history; nobody's judgment is involved.
 use std::collections::BTreeSet;
 
@@ -106,7 +105,7 @@ pub fn refusal(
     let (machine, why) = match before {
         Some(machine) => (
             machine,
-            format!("case {case} 在这个变更里已经在 {machine} 上用 --on 验过"),
+            format!("case {case} 在这个变更里已经在 {machine} 上验过"),
         ),
         None => {
             let machine = named(text, machines)?;
@@ -117,6 +116,6 @@ pub fn refusal(
         }
     };
     Some(format!(
-        "{why}，不能用 --note：在 {machine} 上部署你的分支、验过后用 `--case {case} --on {machine} --evidence 文件` 交付"
+        "{why}，不能用 --note：写成能反复跑的测试，用 `--case {case} --run 测试 --machine {machine}` 交付；是 UI 用例就用 `--case {case} --ui \"怎么看的，看到什么\"`"
     ))
 }

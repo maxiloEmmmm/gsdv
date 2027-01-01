@@ -312,7 +312,7 @@ pub(super) fn draw(
             true,
         );
         y += 1;
-        let note = i18n::text(language, "Landing and --cmd runs wait; agents keep running");
+        let note = i18n::text(language, "Landing and test runs wait; agents keep running");
         put(
             frame,
             TuiRect::new(area.x, y, area.width, 1),
@@ -760,6 +760,10 @@ fn m_lines(model: &NmkView, ns: &NsView, width: u16, language: AppLanguage) -> V
                 flight,
                 language,
             ));
+            if let Some(at) = &flight.at {
+                let at = shorten(at, usize::from(width.saturating_sub(6)));
+                lines.push(Line::plain(format!("      {at}"), DIM, false));
+            }
         }
         if let Some(status) = model.statuses.get(&m.id) {
             lines.push(Line::plain(format!("   {status}"), DIM, false));

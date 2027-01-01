@@ -7,6 +7,7 @@
 use super::{AgentRole, Ledger, LedgerError, MailKind, main_agent_id};
 use super::{at_or_below, doc_parent, document_of, is_k_label, require_text};
 use crate::nmk_model::NmkRequirement;
+use crate::workspace_env::Missing;
 use serde::{Deserialize, Serialize};
 
 /// Who asked, e.g. K {m: "m1", label: "k13"}; a Main and an N never ask here.
@@ -55,8 +56,8 @@ impl Asker {
 pub enum QKind {
     /// A plain question answered in text.
     Ask,
-    /// The workspace precondition: the test-machine lease is not settled. In the oldest NS, at
-    /// most one; settling the lease closes it, not an answer.
+    /// The workspace precondition: how it uses test machines, or who runs the tests that can be run
+    /// again, is not settled. In the oldest NS, at most one; settling both closes it, not an answer.
     Gate,
     /// Steps no M owns: the answer gives the document and what is under it to an M. gsdv keeps
     /// its text current and takes it back when its reason goes (`which_m.rs`).
@@ -175,6 +176,41 @@ pub enum Answerer {
     Agent(String),
     /// The N of this document, which has none yet, e.g. "shop#p1/t1".
     NewN(String),
+}
+
+/// What the gate item asks and its detail for what is `missing`. Example: verify only ->
+/// ("能反复跑的测试怎么跑还没定：…", "…执行 `gsdv verify setup gsdv`…").
+fn gate_words(missing: Missing) -> (&'static str, String) {
+    let text = match (missing.lease, missing.verify) {
+        (true, true) => {
+            "测试机租约和能反复跑的测试都还没定：要不要用测试机，测试用 gsdv 自带的方式跑还是工作区自己提供？"
+        }
+        (false, true) => "能反复跑的测试怎么跑还没定：用 gsdv 自带的方式，还是工作区自己提供？",
+        _ => "测试机租约还没定：这个工作区要不要用测试机，怎么用？",
+    };
+    let mut detail = String::from(
+        "定下来之前只有这个 NS 的主对话能用，其他 NS 的主对话、所有 N 和 M 都不启动。\n",
+    );
+    if missing.lease {
+        detail.push_str(
+            "可以只在本机测试；或用 gsdv 的租约（机器登记在 .gsdv/machines.json）；\
+             或用工作区 Makefile 自己的租约目标。",
+        );
+    }
+    if missing.lease && missing.verify {
+        detail.push('\n');
+    }
+    if missing.verify {
+        detail.push_str(
+            "能反复跑的测试，K 写好、跑过才能交付；测过以后目标分支进了别的代码，由 M 定要不要再跑。两种方式选一种：\n\
+             - gsdv 自带的：测试脚本放在项目的 tests/e2e/ 里，也可以是一条命令，什么都不用装；\
+             用例全是界面的工作区也选它。执行 `gsdv verify setup gsdv`。\n\
+             - 工作区自己提供：工作区 Makefile 里写好 verify-list、verify-run、verify-show 三个目标，\
+             输出格式见 `gsdv nmk rules`。\n",
+        );
+    }
+    detail.push_str("定好后 gsdv 自动移除这一项。");
+    (text, detail)
 }
 
 impl Ledger {
@@ -339,7 +375,7 @@ impl Ledger {
         list
     }
 
-    /// The pending gate item, e.g. Some("d3") while the test-machine lease is not settled.
+    /// The pending gate item, e.g. Some("d3") while the workspace's choices are not settled.
     pub fn pending_gate(&self) -> Option<&str> {
         self.questions
             .iter()
@@ -347,25 +383,41 @@ impl Ledger {
             .map(|(id, _)| id.as_str())
     }
 
-    /// Raise the workspace's gate item in the oldest NS, once: a pending one is returned as it is.
-    /// Example: lease not settled -> "d3"; again, also after a restart -> "d3".
-    pub fn raise_gate(&mut self, at: u64) -> Result<String, LedgerError> {
-        if let Some(id) = self.pending_gate() {
-            return Ok(id.to_owned());
+    /// Whether the gate item stands as `missing` needs it. Example: d3 asks for both: Some(both) ->
+    /// true, Some(verify only) and None -> false; no item: None -> true.
+    pub fn gate_says(&self, missing: Option<Missing>) -> bool {
+        let item = self.pending_gate().and_then(|id| self.questions.get(id));
+        match (missing, item) {
+            (Some(missing), Some(item)) => {
+                let (text, detail) = gate_words(missing);
+                item.text == text && item.detail.as_ref() == Some(&detail)
+            }
+            (missing, item) => missing.is_none() && item.is_none(),
         }
-        let mut draft = QuestionDraft::ask(
-            Asker::Gsdv,
-            None,
-            "测试机租约还没定：这个工作区要不要用测试机，怎么用？",
-        );
-        draft.kind = QKind::Gate;
-        draft.detail = Some(
-            "定下来之前只有这个 NS 的主对话能用，其他 NS 的主对话、所有 N 和 M 都不启动。\n\
-             可以只在本机测试；或用 gsdv 的租约（机器登记在 .gsdv/machines.json）；\
-             或用工作区 Makefile 自己的租约目标。定好后 gsdv 自动移除这一项。"
-                .to_owned(),
-        );
-        self.ask(draft, at)
+    }
+
+    /// Raise the workspace's gate item in the oldest NS for what is `missing`, once: a pending one
+    /// is returned, saying what is missing now and, when that changed, to be told anew.
+    /// Example: both missing -> "d3"; again, also after a restart -> "d3"; the lease settled ->
+    /// "d3", which asks only who runs the tests.
+    pub fn raise_gate(&mut self, missing: Missing, at: u64) -> Result<String, LedgerError> {
+        let (text, detail) = gate_words(missing);
+        let Some(id) = self.pending_gate().map(str::to_owned) else {
+            let mut draft = QuestionDraft::ask(Asker::Gsdv, None, text);
+            draft.kind = QKind::Gate;
+            draft.detail = Some(detail);
+            return self.ask(draft, at);
+        };
+        if !self.gate_says(Some(missing)) {
+            if let Some(item) = self.questions.get_mut(&id) {
+                item.text = text.to_owned();
+                item.detail = Some(detail);
+            }
+            for agent in self.agents.values_mut() {
+                agent.told.remove(&id);
+            }
+        }
+        Ok(id)
     }
 
     /// A pending question, e.g. "d155" -> Ok; answered -> Err(QuestionClosed).

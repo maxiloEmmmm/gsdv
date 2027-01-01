@@ -24,9 +24,9 @@ raw = -> { JSON.parse(File.read(scene.ledger_path)) }
 start = ->(step, k) { scene.json('m1', ['start', scene.node(step)])['change'].tap { |c| scene.json('m1', ['declare', k, c]) } }
 land = lambda do |step, k, c|
   scene.commit(File.join(scene.nmk_dir, 'worktrees', c), "#{step}.txt", "#{c}\n")
-  row = scene.run('m1', {argv: ['result', "done with #{c}", '--case', scene.case_of(step), '--cmd', 'true', '--change', c], as: k})
+  row = scene.run('m1', {argv: ['result', "done with #{c}", '--case', scene.case_of(step), '--run', 'true', '--change', c], as: k})
   check.(row['status'].zero?, "#{c} delivered", row)
-  scene.wait_for("#{c} landed", 120) { scene.ledger.dig('changes', c, 'landed_at') }
+  scene.land(c)
 end
 begin
   scene.start
@@ -59,7 +59,7 @@ begin
   kept = JSON.parse(File.read(file.(a)))
   check.(kept.dig('delivery', 'text') == "done with #{a}" && kept['reviews'].size == 1, 'the file holds it', kept)
   told = scene.run('m1', ['change', a])['out']
-  ["结果：done with #{a}", '验收 #1 已通过', "case #{scene.case_of('sa0001')} --cmd true", '已合入', '已答：只要一个，按日期命名'].each { |word| check.(told.include?(word), "change says #{word}", told) }
+  ["结果：done with #{a}", '验收 #1 已通过', "case #{scene.case_of('sa0001')} --run true：通过", '已合入', '已答：只要一个，按日期命名'].each { |word| check.(told.include?(word), "change says #{word}", told) }
   shown = scene.json('m1', ['change', a])['change']
   check.(shown['delivery'] == kept['delivery'] && shown['reviews'] == kept['reviews'], 'change --json as before', shown)
   row = scene.run('m1', ['accept', a, '1'])

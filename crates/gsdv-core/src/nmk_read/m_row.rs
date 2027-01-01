@@ -56,6 +56,10 @@ pub struct Flight {
     /// only in an M's row ([`m_rows`]); of several such K gsdv cannot tell which one works.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub working: bool,
+    /// What gsdv's run of its tests is at, e.g. "lab1 · 1/3 · 重启后还在：重启". Set only in an
+    /// M's row ([`m_rows`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
 }
 
 impl Flight {
@@ -149,6 +153,7 @@ pub fn flight(ledger: &Ledger, id: &str, change: &Change) -> Flight {
             .count(),
         unclaimed,
         working: false,
+        at: None,
     }
 }
 
@@ -178,6 +183,7 @@ pub fn m_rows(
                         && live.activity.in_turn()
                         && flight.k.is_some()
                         && flight.state == ChangeState::Developing;
+                    flight.at = marks.verifying.get(change_id).cloned();
                     flight
                 })
                 .collect();

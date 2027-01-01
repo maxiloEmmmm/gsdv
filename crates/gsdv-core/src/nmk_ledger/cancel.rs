@@ -18,7 +18,7 @@ pub struct Cancelled {
 
 impl Ledger {
     /// Cancel an open change: closed from now on, its pending questions withdrawn (their
-    /// askers read it in the one mail on the change to its M), its `--cmd` run, pending round,
+    /// askers read it in the one mail on the change to its M), its run of tests, pending round,
     /// delivery and holds gone, out of the land queue.
     /// Example: ("c34", "n1", "不做了", at) with k13 on it and d5 pending -> {m1, [d5], k13,
     /// seq}; a landed change -> Err(ChangeClosed).

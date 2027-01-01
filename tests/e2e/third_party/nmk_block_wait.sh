@@ -25,13 +25,13 @@ steps = {'sa0001' => 'Alpha', 'sb0002' => 'Beta', 'sc0003' => 'Gamma', 'sd0004' 
 scene = NmkScene.new('block', ms: %w[m1 m2], steps: steps, files: {'src/x.txt' => "x\n"})
 check = scene.method(:check)
 tree = ->(change) { File.join(scene.nmk_dir, 'worktrees', change) }
-landed = ->(c, s = 120) { scene.wait_for("#{c} landed", s) { scene.ledger.dig('changes', c, 'landed_at') } }
+landed = ->(c) { scene.landed(c) }
 met = ->(c) { scene.ledger['mail'].to_a.count { |m| m['kind'] == 'dependency_met' && m['change'] == c } }
 blocks = ->(c) { scene.ledger.dig('changes', c, 'blocks').to_a }
 deliver = lambda do |k, c, step, file|
   scene.commit(tree.(c), file, "#{c}\n") unless file.nil?
   probe = file ? "test -f #{file}" : 'true'
-  scene.run('m1', {argv: ['--json', 'result', 'done', '--case', scene.case_of(step), '--cmd', probe, '--change', c], as: k})
+  scene.run('m1', {argv: ['--json', 'result', 'done', '--case', scene.case_of(step), '--run', probe, '--change', c], as: k})
 end
 begin
   # Xi comes after Nu.
@@ -55,14 +55,14 @@ begin
   sleep 1
   check.(met.(b).zero? && !blocks.(b).empty?, 'one of two done: still held', blocks.(b))
   deliver.('k1', a, 'sa0001', 'src/a.txt')
-  landed.(a)
+  scene.land(a)
   scene.wait_for('b released') { met.(b) == 1 }
   check.(blocks.(b).empty?, 'hold gone', blocks.(b))
   read = scene.json('m1', ['inbox'], as: 'k2')
   check.(read['mail'].count { |m| m['kind'] == 'dependency_met' } == 1, 'k2 reads one DependencyMet', read)
   row = deliver.('k2', b, 'sb0002', nil)
   check.(row['status'].zero?, 'k2 delivers after the release', row)
-  landed.(b)
+  scene.land(b)
   puts 'ok block --wait: result refused naming both; one done keeps it; both -> one mail, then delivered'
 
   # 2. Re-block replaces; refusals.
@@ -96,11 +96,11 @@ begin
   # 3. Landing held for another change.
   scene.json('m1', ['block', d, '--hold', 'land', '--wait', e])
   deliver.('k4', d, 'sd0004', 'src/d.txt')
-  scene.wait_for('d accepted') { scene.journal.any? { |r| r['ev'] == 'auto_accept' && r['change'] == d } }
+  scene.accept(d)
   sleep 2
   check.(!scene.ledger.dig('changes', d, 'landed_at'), 'held landing waits', blocks.(d))
   deliver.('k5', e, 'se0005', 'src/e.txt')
-  landed.(e)
+  scene.land(e)
   landed.(d)
   puts 'ok block --hold land: accepted, landed only after its target landed'
 
@@ -112,7 +112,7 @@ begin
   scene.open('m1')
   check.(blocks.(f).first['waits_for'].map { |w| w.values.first } == [h], 'the hold survived', blocks.(f))
   deliver.('k7', h, 'sg0007', 'src/h.txt')
-  landed.(h)
+  scene.land(h)
   scene.wait_for('f released after the restart') { met.(f) == 1 && blocks.(f).empty? }
   puts 'ok restart: hold kept, released by a landing after the restart'
 
@@ -121,6 +121,7 @@ begin
   scene.json('m1', ['block', f, '--hold', 'land', '--wait', question])
   row = deliver.('k6', f, 'sf0006', 'src/f.txt')
   check.(row['status'].zero?, 'k6 delivers', row)
+  scene.accept(f)
   scene.wait_for('f accepted, waiting to land') { scene.ledger['land_queue'].to_a.include?(f) }
   scene.stop
   saved = scene.ledger
@@ -147,6 +148,7 @@ begin
   scene.git('commit', '-qam', 'x by k8', dir: tree.(t))
   row = deliver.('k8', t, 'sh0008', nil)
   check.(row['status'].zero?, 'k8 delivers', row)
+  scene.accept(t)
   held = scene.wait_for('landing paused', 90) { blocks.(t).find { |bl| bl['action'] == 'land' || bl.dig('action', 'land') } }
   check.(held['reason'].include?('user-main') && held['reason'].include?('src/x.txt'), 'pause names the worktree and path', held)
   mine = scene.json('m1', ['inbox'])

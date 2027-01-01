@@ -161,8 +161,12 @@ fn answer_reaches_a_k_on_its_change_and_an_m_in_its_mailbox() {
 #[test]
 fn the_gate_item_is_raised_once_and_only_gsdv_closes_it() {
     let mut ledger = setup();
-    let d1 = ledger.raise_gate(2).unwrap();
-    assert_eq!(ledger.raise_gate(3).unwrap(), d1);
+    let missing = crate::workspace_env::Missing {
+        lease: true,
+        verify: true,
+    };
+    let d1 = ledger.raise_gate(missing, 2).unwrap();
+    assert_eq!(ledger.raise_gate(missing, 3).unwrap(), d1);
     assert_eq!(ledger.questions[&d1].ns, FIRST_NS);
     let open = Err(LedgerError::GateOpen(d1.clone()));
     assert_eq!(ledger.answer("c-main", &d1, "lab1", 4), open);

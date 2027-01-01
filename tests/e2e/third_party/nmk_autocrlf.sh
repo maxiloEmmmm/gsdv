@@ -62,10 +62,10 @@ begin
   File.binwrite(File.join(tree, 'src', 'mixed.txt'), MIXED)
   scene.git('-c', 'core.autocrlf=false', 'add', '--', 'src/mixed.txt', dir: tree)
   scene.git('commit', '-qm', 'mixed line ends', dir: tree)
-  row = scene.run('m1', {argv: ['--json', 'result', 'done', '--case', scene.case_of('sa0001'), '--cmd', 'true',
+  row = scene.run('m1', {argv: ['--json', 'result', 'done', '--case', scene.case_of('sa0001'), '--run', 'true',
                                 '--change', c1], as: 'k1'})
   check.(row['status'].zero?, 'result', row)
-  scene.wait_for("#{c1} landed", 120) { scene.ledger.dig('changes', c1, 'landed_at') }
+  scene.land(c1)
   check.(blob.('src/mixed.txt') == MIXED, 'delivery landed byte for byte', blob.('src/mixed.txt'))
   check.(blob.('src/crlf.txt') == CRLF, 'trunk CRLF file untouched', blob.('src/crlf.txt'))
   check.(scene.git('show', "main:gsdv-spec/ps/#{NmkScene::PROJECT}/#{NmkScene::TASK}").include?('## [x]sa0001'), 'step checked off')

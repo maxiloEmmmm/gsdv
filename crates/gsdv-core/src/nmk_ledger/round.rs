@@ -32,11 +32,20 @@ impl super::Change {
             .filter(|review| review.status == ReviewStatus::Pending)
     }
 
-    /// Whether its last round was accepted (landing or landed), e.g. auto-accepted c4 -> true.
+    /// Whether its last round was accepted (landing or landed), e.g. accepted c4 -> true.
     pub fn accepted(&self) -> bool {
         self.reviews
             .last()
             .is_some_and(|review| review.status == ReviewStatus::Accepted)
+    }
+
+    /// Whether the accepted change waits for its M's word on what it was told of (see
+    /// [`crate::nmk_verify::NmkVerified::shown`]). Example: main moved under accepted c4 -> true.
+    pub fn judged(&self) -> bool {
+        self.accepted()
+            && self
+                .current()
+                .is_some_and(|delivery| delivery.verified.shown.is_some())
     }
 
     /// The delivery in play: recorded and neither replaced, returned, voided nor in conflict.
@@ -75,7 +84,7 @@ impl super::Change {
             })
     }
 
-    /// Take everything it delivered out of play: its `--cmd` run, its pending round
+    /// Take everything it delivered out of play: its run of tests, its pending round
     /// (superseded) and its delivery. A newer `result`, an amendment and a cancel do this.
     /// Example: c4 round 1 pending -> round 1 superseded, delivery withdrawn, no run.
     pub(super) fn withdraw(&mut self) {
@@ -122,7 +131,7 @@ impl Ledger {
     }
 
     /// Refuse more work (`result`, `depend`, `block`) on an accepted or closed change, whose
-    /// delivery is settled, and on one whose document is inactive. Example: c4 auto-accepted and landing -> Err("c4 已验收，正在合入：
+    /// delivery is settled, and on one whose document is inactive. Example: c4 accepted and landing -> Err("c4 已验收，正在合入：
     /// …"); c4 developing -> Ok.
     pub fn refuse_settled(&self, change: &str) -> Result<(), String> {
         let record = self
@@ -151,7 +160,7 @@ impl Ledger {
         ))
     }
 
-    /// Record the `--cmd` run of a new `result`: what the change delivered before is out of play
+    /// Record the run of tests of a new `result`: what the change delivered before is out of play
     /// from here on, also when this run fails. Example: c4 round 1 pending, a new result ->
     /// round 1 superseded, its gate queued.
     pub fn queue_gate(&mut self, change: &str, run: NmkVerifyRun) {
@@ -211,6 +220,16 @@ impl Ledger {
             manager_review: None,
         });
         Ok(round)
+    }
+
+    /// The M is told of `tree`, the candidate its change would land as now: until it says go, this
+    /// is not yet what may land. Example: main got src/b.rs since c4's tests -> shown.
+    pub fn show_candidate(&mut self, change: &str, tree: &str) {
+        if let Some(record) = self.changes.get_mut(change)
+            && let Some(delivery) = &mut record.delivery
+        {
+            delivery.verified.shown = Some(tree.to_owned());
+        }
     }
 
     /// Why round `round` takes no verdict, None when it waits for one: only the last round,
@@ -299,7 +318,7 @@ impl Ledger {
         }
         let review = record.reviews.last_mut()?;
         match review.status {
-            // Its `--cmd` cases passed since they last failed.
+            // Its tests passed since they last failed.
             ReviewStatus::Pending => record.verify_failures.clear(),
             ReviewStatus::Accepted => {}
             ReviewStatus::Returned { .. } | ReviewStatus::Superseded => return None,

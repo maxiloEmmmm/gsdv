@@ -70,6 +70,7 @@ pub mod task;
 pub mod workflow;
 pub mod workflow_docs;
 pub mod workflow_load;
+pub mod verify;
 pub mod workspace_env;
 pub mod workspace_repos;
 

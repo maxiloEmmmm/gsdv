@@ -128,7 +128,7 @@ NmkV2Tui.run('pending-auto', LEDGER, 'GSDV_NMK_PENDING_CLICK_SECS' => LYING.to_s
   told = []
   shown = false
   while now.() < start + 3 * LYING + 1
-    seen = t.screen.include?('lease is not settled yet')
+    seen = t.screen.include?('how this workspace runs its tests')
     told << now.() - start if seen && !shown
     shown = seen
     sleep 0.1

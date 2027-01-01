@@ -12,9 +12,9 @@ use super::*;
 use crate::nmk_block::{BlockedAction, Blocks, PREREQ_PREFIX};
 use crate::nmk_integration::{self, Entry, Synced};
 use crate::nmk_journal::{self, NmkEvent};
-use crate::nmk_ledger::{Change, Delivery, Integrated, LaneKey, Ledger, MailKind, MergeStatus};
+use crate::nmk_ledger::{Delivery, Integrated, LaneKey, Ledger, MailKind, MergeStatus};
 use crate::nmk_trunk::{Advanced, Squashed};
-use crate::nmk_verify::{NmkVerifyRun, NmkVerifyState, Purpose};
+use crate::nmk_verify::{NmkVerifyRun, NmkVerifyState, Purpose, Ran};
 use crate::{nmk_branch, nmk_git, nmk_spec, nmk_trunk, nmk_worktree};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -53,9 +53,8 @@ pub enum Landed {
     },
     /// It no longer merges into the branch, e.g. "conflicts in src/a.rs".
     Conflict(String),
-    /// The candidate differs from the one the `--cmd` cases passed on in paths they may read:
-    /// run them first.
-    NeedsCheck,
+    /// The branch got code nobody judged together with this change: its M says whether it lands.
+    News(News),
     /// Uncommitted edits in a checkout of the branch touch these paths; held until continued.
     Blocked(PathBuf, Vec<String>),
     /// The branch moved under the job (the user committed); tried again on the new head.
@@ -71,6 +70,8 @@ pub struct LaneOutput {
     ticked: Vec<(String, bool)>,
     /// Trial rebuild outcome.
     synced: Option<Synced>,
+    /// What the branch got since the tests of each delivery waiting for the trial worktree.
+    news: Vec<(String, News)>,
     /// Branch head the job saw last, e.g. after its own squash commit.
     head: Option<String>,
 }
@@ -103,9 +104,8 @@ struct LandInput {
     /// The lane's branch is the repository's spec branch: the check-off goes in with the
     /// squash; otherwise it follows on the spec branch's own lane.
     tick_here: bool,
-    /// The delivery has `--cmd` cases: the tree they passed on (None inside: not known); None
-    /// without any.
-    tested_tree: Option<Option<String>>,
+    /// The code it may land as without a word of its M; None: it has no tests, nobody is asked.
+    judged: Option<String>,
 }
 
 /// Deliveries a lane's trial worktree should hold, in its current order then newcomers by
@@ -165,11 +165,93 @@ fn awaiting<'a>(ledger: &'a mut Ledger, entry: &Integrated) -> Option<&'a mut De
     change.delivery.as_mut().filter(|_| awaits)
 }
 
-/// Whether a `--cmd` case may read a changed path: anything but another step's document.
-/// Example: ("gsdv-spec/t002.md", own "gsdv-spec/t001.md") -> false; "gsdv-spec/docs/a.md" -> true.
-fn check_relevant(path: &str, own_document: &str) -> bool {
-    use crate::workflow_docs::{SpecFile, spec_file};
-    spec_file(path) != Some(SpecFile::Document) || path == own_document
+/// Code a target branch got since a change was tested, or since its M last let it go on.
+/// Example: {9c03…, [src/a.rs, src/b.rs], [c4 k2m9aa: 归档]}.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct News {
+    /// The change squashed onto the target as it is now: what would land.
+    pub tree: String,
+    /// What differs from the code known so far; never empty.
+    files: Vec<String>,
+    /// Subjects of the commits that brought it, newest first, at most [`COMMITS_TOLD`].
+    commits: Vec<String>,
+}
+
+/// Commits named in what an M is told of its target branch.
+const COMMITS_TOLD: usize = 5;
+
+impl News {
+    /// In words, e.g. "动了 src/a.rs 等 3 个文件（c4 k2m9aa: 归档；c7 …）".
+    pub fn words(&self) -> String {
+        let files = nmk_branch::sample(&self.files);
+        match self.commits.as_slice() {
+            [] => format!("动了 {files}"),
+            commits => format!("动了 {files}（{}）", commits.join("；")),
+        }
+    }
+}
+
+/// What the target at `old` brought into `candidate` (the delivered `head` squashed onto it) that
+/// the tree `judged` does not have; requirement documents are no code. None: nothing.
+/// Example: c4 landed src/b.rs after c5's tests passed -> {[src/b.rs], [c4 …]}.
+async fn news(
+    repo: &Path,
+    old: &str,
+    head: &str,
+    candidate: &str,
+    judged: &str,
+) -> anyhow::Result<Option<News>> {
+    let tree = format!("{candidate}^{{tree}}");
+    let tree = nmk_git::git(repo, &["rev-parse", &tree], &[]).await?;
+    let mut files = nmk_trunk::changed_paths(repo, judged, &tree).await?;
+    files.retain(|path| !path.starts_with("gsdv-spec/"));
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let base = nmk_git::git(repo, &["merge-base", old, head], &[]).await?;
+    let range = format!("{base}..{old}");
+    let count = format!("-n{COMMITS_TOLD}");
+    let mut args = vec!["log", "--format=%s", &count, &range, "--"];
+    args.extend(files.iter().take(PATHS_ASKED).map(String::as_str));
+    let commits = nmk_git::git(repo, &args, &[]).await?;
+    Ok(Some(News {
+        tree,
+        files,
+        commits: commits.lines().map(str::to_owned).collect(),
+    }))
+}
+
+/// Paths `git log` is asked about at once, so that its command line stays short.
+const PATHS_ASKED: usize = 200;
+
+/// A delivery waiting for the trial worktree whose tests passed, e.g. c5 at 9f1e2a on 4be1….
+struct Tested {
+    /// The change.
+    change: String,
+    /// Its delivered head.
+    head: String,
+    /// The tree its tests passed on.
+    tree: String,
+}
+
+/// The [`News`] of each of `tested` on the target at `old`; one that does not merge has none.
+/// Example: c5 tested before c4 landed src/b.rs -> [(c5, src/b.rs)].
+async fn all_news(
+    repo: &Path,
+    old: &str,
+    tested: &[Tested],
+) -> anyhow::Result<Vec<(String, News)>> {
+    let mut all = Vec::new();
+    for one in tested {
+        let candidate = nmk_trunk::squash_commit(repo, old, &one.head, "NMK candidate").await?;
+        let Squashed::Commit(candidate, _) = candidate else {
+            continue;
+        };
+        if let Some(news) = news(repo, old, &one.head, &candidate, &one.tree).await? {
+            all.push((one.change.clone(), news));
+        }
+    }
+    Ok(all)
 }
 
 /// The step document of `base` with the step checked off, as a commit on `base`; None when
@@ -190,8 +272,8 @@ async fn tick_commit(repo: &Path, base: &str, spec: &StepSpec) -> anyhow::Result
 
 /// Squash a change's accepted commit into one commit on the lane's branch, put the step's
 /// check-off on top when the branch is the spec branch, and advance the branch in one step
-/// (with every checkout of it). A change with `--cmd` cases whose candidate differs from the
-/// tree they passed on, in paths they may read, asks for them to run first. When only the step
+/// (with every checkout of it). A change with tests whose candidate has other code than its M
+/// knows of waits for the M. When only the step
 /// document is in the way, the code lands alone and the check-off waits. A delivery that changed
 /// nothing squashes nothing and only checks off. Example: c84 on main 1b42a4e -> commit
 /// 7c0d9e1 + check-off; c4 with an empty delivery -> check-off only.
@@ -217,22 +299,10 @@ async fn land(repo: &Path, branch: &str, input: &LandInput) -> Result<Landed, an
     } else {
         squash
     };
-    if !files.is_empty()
-        && let Some(tested) = &input.tested_tree
+    if let (false, Some(head), Some(judged)) = (files.is_empty(), &input.head, &input.judged)
+        && let Some(news) = news(repo, &old, head, &base, judged).await?
     {
-        let tree = nmk_git::git(repo, &["rev-parse", &format!("{base}^{{tree}}")], &[]).await?;
-        let own = input.spec.as_ref().map(|spec| spec.document.as_str());
-        let need = match tested {
-            None => true,
-            Some(tested) if tested == &tree => false,
-            Some(tested) => nmk_trunk::changed_paths(repo, tested, &tree)
-                .await?
-                .iter()
-                .any(|path| check_relevant(path, own.unwrap_or_default())),
-        };
-        if need {
-            return Ok(Landed::NeedsCheck);
-        }
+        return Ok(Landed::News(news));
     }
     let mut document = None;
     let mut tip = None;
@@ -386,7 +456,6 @@ impl WorkspaceRuntime {
     fn nmk_land_input(&self, index: usize, change_id: &str, tick_here: bool) -> Option<LandInput> {
         let change = self.nmk_ledger(index).ok()?.changes.get(change_id)?;
         let delivery = change.landing().ok()?;
-        let verified = &delivery.verified;
         Some(LandInput {
             change: change_id.to_owned(),
             head: (delivery.merge != MergeStatus::Empty).then(|| delivery.head.clone()),
@@ -394,7 +463,7 @@ impl WorkspaceRuntime {
             spec: self.nmk_step_spec(index, change_id),
             snapshots: self.nmk_snapshot_repos(index, change_id),
             tick_here,
-            tested_tree: (!verified.commands().is_empty()).then(|| verified.tree.clone()),
+            judged: delivery.verified.tree.clone(),
         })
     }
 
@@ -517,7 +586,7 @@ impl WorkspaceRuntime {
 
     /// The next job of one lane: its first landing in acceptance order (held changes and
     /// those of an inactive document are skipped, a joint acceptance whose parts landed again since is
-    /// sent back, a change whose landing `--cmd` run runs is waited for: strict FIFO per lane; a
+    /// sent back, a change whose tests run before landing is waited for, unless they wait for a machine; a
     /// change with prerequisites not done is held), else the check-offs it owes unless they
     /// failed a moment ago, else a rebuild when its trial worktree is stale.
     /// Example: [c4 held, c6 in its landing run, c9] -> None for landings.
@@ -536,15 +605,30 @@ impl WorkspaceRuntime {
                 .cloned()
                 .collect()
         };
+        // Ms still to say whether a change of theirs lands as the target is now.
+        let mut deciding = BTreeSet::new();
         for id in queue {
             let ledger = self.nmk_ledger(index).ok()?;
             let change = &ledger.changes[&id];
-            let held =
-                change.blocks.held(&BlockedAction::Land).is_some() || !ledger.active(&change.node);
-            if held {
+            let block = change.blocks.held(&BlockedAction::Land);
+            if change.judged() && block.is_some_and(|block| block.waits_for.is_empty()) {
+                deciding.insert(change.m.clone());
+            }
+            if block.is_some() || !ledger.active(&change.node) {
+                continue;
+            }
+            // One question at a time: landing this one would make that M's answer stale, and the
+            // M would be asked about this one as well. 25 accepted changes -> 24 questions.
+            let asks = change
+                .current()
+                .is_some_and(|delivery| delivery.verified.tree.is_some());
+            if asks && change.verify.is_none() && deciding.contains(&change.m) {
                 continue;
             }
             if change.verify.is_some() {
+                if self.nmk_verify_waits(index, &id) {
+                    continue;
+                }
                 break;
             }
             // Never checked off as if it were in: its M has to see to it.
@@ -559,6 +643,10 @@ impl WorkspaceRuntime {
             // It was tried with parts that are not the ones it would land next to.
             if self.nmk_return_joint(index, &id) {
                 continue;
+            }
+            // What its M wants to pass first, now that it is next: on the target as it lands on.
+            if self.nmk_run_asked(index, &id) {
+                break;
             }
             return Some(LaneJob::Land(id));
         }
@@ -657,6 +745,24 @@ impl WorkspaceRuntime {
         self.nmk_line(index)
             .merging
             .insert(key.clone(), job.clone());
+        let Ok(ledger) = self.nmk_ledger(index) else {
+            return;
+        };
+        let tested: Vec<Tested> = entries
+            .iter()
+            .filter_map(|entry| {
+                let delivery = ledger.changes.get(&entry.change_id)?.current()?;
+                let waits = matches!(
+                    delivery.merge,
+                    MergeStatus::Queued | MergeStatus::Waiting { .. }
+                );
+                Some(Tested {
+                    change: entry.change_id.clone(),
+                    head: entry.head.clone(),
+                    tree: delivery.verified.tree.clone().filter(|_| waits)?,
+                })
+            })
+            .collect();
         let sink = self.nmk_line_sink();
         let lane = job.clone();
         crate::task::spawn_on(&self.background_runtime, async move {
@@ -696,6 +802,7 @@ impl WorkspaceRuntime {
                 )
                 .await?;
                 out.synced = Some(synced);
+                out.news = all_news(&repo, &head, &tested).await?;
                 Ok(out)
             }
             .await;
@@ -763,7 +870,7 @@ impl WorkspaceRuntime {
                     ledger.lane_mut(&key).head = head;
                 }
                 if let Some(synced) = out.synced.take() {
-                    self.nmk_apply_synced(index, &key, synced);
+                    self.nmk_apply_synced(index, &key, synced, out.news);
                 }
             }
             Err(error) => self.nmk_lane_failed(index, &key, &job, &error),
@@ -826,7 +933,13 @@ impl WorkspaceRuntime {
     /// now; deliveries left out only because other pending ones overlap them wait; the rest no
     /// longer merge into the branch and go back to their K.
     /// Example: the user committed on main where c4 also writes -> c4 bounced.
-    fn nmk_apply_synced(&mut self, index: usize, key: &LaneKey, synced: Synced) {
+    fn nmk_apply_synced(
+        &mut self,
+        index: usize,
+        key: &LaneKey,
+        synced: Synced,
+        mut news: Vec<(String, News)>,
+    ) {
         let path = self.slots[index].data.path.clone();
         self.nmk_line(index).trials_checked.insert(key.clone());
         nmk_journal::record(
@@ -883,7 +996,9 @@ impl WorkspaceRuntime {
                 NmkEvent::Merge,
                 json!({"change": change_id, "outcome": "integrated"}),
             );
-            self.nmk_route_result(index, &change_id);
+            let at = news.iter().position(|(change, _)| *change == change_id);
+            let news = at.map(|at| news.swap_remove(at).1);
+            self.nmk_route_result(index, &change_id, news);
         }
     }
 
@@ -938,8 +1053,77 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Finish a landing: the change is in its target branch (Landed mail on it), its `--cmd`
-    /// cases run first, it is held until its M (mailed) continues it, or it no longer merges and
+    /// Hold the landing of an accepted change for its M's word on `tree`, the candidate as it is
+    /// now; `why` opens the mail. Its `continue` lands it, or runs tests first.
+    /// Example: main got src/b.rs -> c5 held, m1 reads [合入受阻].
+    pub(super) fn nmk_ask_m(&mut self, index: usize, change_id: &str, tree: &str, why: &str) {
+        let Ok(ledger) = self.nmk_ledger_mut(index) else {
+            return;
+        };
+        ledger.show_candidate(change_id, tree);
+        let Some(change) = ledger.changes.get(change_id) else {
+            return;
+        };
+        let m = change.m.clone();
+        let text = format!(
+            "{why}\n要不要再跑测试由你定：不用就 `gsdv nmk continue {change_id}`，直接合入；要就 `gsdv nmk continue {change_id} --run 测试 [--machine 机器]`，可以几个，别的变更的测试也行，过了自动合入，没过退回给 K。"
+        );
+        let now = crate::file_sink::now_ms();
+        let _ = ledger.append_mail(&m, None, MailKind::LandHeld, &text, now);
+        let reason = why.lines().next().unwrap_or_default();
+        self.nmk_hold(index, change_id, BlockedAction::Land, reason);
+    }
+
+    /// An accepted change goes on to land: as what its M was told of, or once the `tests` it named
+    /// passed, which run when its turn comes. The caller runs the lanes.
+    /// Example: (c5, [tasks on lab1]) -> c5 lands after them.
+    pub(super) fn nmk_go_on(&mut self, index: usize, change_id: &str, tests: Vec<Ran>) {
+        let Ok(ledger) = self.nmk_ledger_mut(index) else {
+            return;
+        };
+        let Some(delivery) = ledger
+            .changes
+            .get_mut(change_id)
+            .and_then(|change| change.delivery.as_mut())
+        else {
+            return;
+        };
+        if tests.is_empty() {
+            delivery.verified.go_on();
+        } else {
+            delivery.verified.ask(tests);
+        }
+    }
+
+    /// Start the run of the tests an accepted change has to pass before it lands; false when none
+    /// is left. Example: c5 with tasks on lab1 asked and c4 just landed -> tasks run on main with c4.
+    fn nmk_run_asked(&mut self, index: usize, change_id: &str) -> bool {
+        let delivery = self
+            .nmk_ledger(index)
+            .ok()
+            .and_then(|ledger| ledger.changes.get(change_id))
+            .and_then(|change| change.landing().ok())
+            .filter(|delivery| !delivery.verified.runs().is_empty());
+        let Some(delivery) = delivery else {
+            return false;
+        };
+        let run = NmkVerifyRun {
+            purpose: Purpose::Land,
+            plan: delivery.plan,
+            head: delivery.head.clone(),
+            text: delivery.text.clone(),
+            empty: delivery.merge == MergeStatus::Empty,
+            verified: delivery.verified.clone(),
+            state: NmkVerifyState::Queued,
+            attempt: 0,
+            errors: 0,
+        };
+        self.nmk_verify_queue(index, change_id, run);
+        true
+    }
+
+    /// Finish a landing: the change is in its target branch (Landed mail on it), its M is asked
+    /// about what the branch got meanwhile, it is held until its M (mailed) continues it, or it no longer merges and
     /// its accepted round turns into a return. A change cancelled while it was squashed (its step
     /// was deleted) landed all the same once it is in; otherwise nothing is left to do for it.
     /// Example: c4 landed -> its landing hold is gone.
@@ -1020,25 +1204,13 @@ impl WorkspaceRuntime {
                     (self.present)(Presentation::Refresh(path.clone()));
                 }
             }
-            Landed::NeedsCheck => {
-                let Ok(ledger) = self.nmk_ledger(index) else {
-                    return;
-                };
-                let Some(Ok(delivery)) = ledger.changes.get(change_id).map(Change::landing) else {
-                    return;
-                };
-                let run = NmkVerifyRun {
-                    purpose: Purpose::Land,
-                    plan: delivery.plan,
-                    head: delivery.head.clone(),
-                    text: delivery.text.clone(),
-                    empty: false,
-                    verified: delivery.verified.clone(),
-                    state: NmkVerifyState::Queued,
-                    attempt: 0,
-                    errors: 0,
-                };
-                self.nmk_verify_queue(index, change_id, run);
+            Landed::News(news) => {
+                let why = format!(
+                    "{change_id} 已验收，还没合入：{} 又进了别的代码，{}。",
+                    key.branch,
+                    news.words()
+                );
+                self.nmk_ask_m(index, change_id, &news.tree, &why);
             }
             Landed::Blocked(checkout, paths) => {
                 // What the user has to do comes first: the overview shows as much as fits.

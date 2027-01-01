@@ -33,10 +33,10 @@ pub struct Change {
     /// Its one delivery: the last `result` recorded, in play or not ([`Change::current`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<Delivery>,
-    /// The `--cmd` run in flight (gate or landing), written before it starts.
+    /// The run of tests in flight (gate or landing), written before it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<crate::nmk_verify::NmkVerifyRun>,
-    /// Summaries of consecutive failed `--cmd` runs, cleared when it lands.
+    /// Summaries of consecutive failed runs, cleared when it lands.
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub verify_failures: VecDeque<String>,
     /// Held actions of this change with their reasons, e.g. its landing.

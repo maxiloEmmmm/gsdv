@@ -51,14 +51,24 @@ impl WorkspaceRuntime {
     /// Handle lease work. Example: acquire lab1 -> read machines.json, then take it and save.
     pub(super) fn nmk_lease(&mut self, event: LeaseEvent) {
         match event {
-            // setup writes the lease files: the gate's job task owns them.
+            // setup writes the gate's files: its job task owns them.
             LeaseEvent::Request(
                 Request {
                     workspace,
                     command: Command::Setup { choice },
                 },
                 reply,
-            ) => self.workspace_env_setup(&workspace, choice, reply),
+            ) => {
+                let record = move |root: &Path| crate::workspace_env::setup(root, choice);
+                self.workspace_env_setup(&workspace, record, reply);
+            }
+            LeaseEvent::Request(
+                Request {
+                    workspace,
+                    command: Command::VerifySetup,
+                },
+                reply,
+            ) => self.workspace_env_setup(&workspace, crate::workspace_env::setup_verify, reply),
             LeaseEvent::Request(request, reply) => self.lease_read(request, reply),
             LeaseEvent::Read(read) => self.lease_apply(*read),
         }
@@ -157,7 +167,9 @@ impl WorkspaceRuntime {
                 resources,
             } => state.release(&machine, &holder, resources),
             // Routed to the gate's job task before any read.
-            Command::Setup { .. } => Err("setup is not a lease operation".into()),
+            Command::Setup { .. } | Command::VerifySetup => {
+                Err("setup is not a lease operation".into())
+            }
         };
         match outcome {
             Ok((value, true)) => {

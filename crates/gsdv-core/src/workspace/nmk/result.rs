@@ -1,12 +1,13 @@
 //! K's `result` on its change's branch: the ledger is checked in the drain, the branch in the
-//! background (committed, only its own commits, no force-added ignored files, merges into the
+//! background (its K gave the test machines back, committed, only its own commits, no force-added ignored files, merges into the
 //! trunk, no requirement document changed), and only then is the result recorded and the K
 //! answered. A refusal leaves the ledger untouched, so the K fixes what it says and runs
 //! `result` again.
 //!
 //! A result names every case of its step with how it was verified
-//! ([`crate::nmk_verify`]); the background part also keeps each `--on` case's evidence. Its
-//! `--cmd` cases run after the reply (verify.rs); without any, the delivery is recorded at once.
+//! ([`crate::nmk_verify`]); the background part also keeps each `--ui` case's evidence. Its
+//! tests run after the reply (verify.rs), except those an agent ran on exactly this code already
+//! ([`crate::nmk_verify::ran`]); with none left, the delivery is recorded at once.
 use super::cmd::{Later, Out, refuse};
 use super::*;
 use crate::nmk_block::{BlockedAction, Blocks};
@@ -14,10 +15,10 @@ use crate::nmk_branch::{self, Checked};
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_ledger::Ledger;
 use crate::nmk_verify::{
-    NmkCaseClaim, NmkCaseProof, NmkVerified, NmkVerifyRun, NmkVerifyState, Purpose,
+    NmkCaseClaim, NmkCaseProof, NmkVerified, NmkVerifyRun, NmkVerifyState, Purpose, Ran,
 };
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a result needs checked in the background, e.g. c12's step cases.
 #[derive(Debug, Clone)]
@@ -27,7 +28,7 @@ struct CaseCheck {
     source: super::case_ids::StepCases,
     /// Stable leaf step ID, e.g. "marjie".
     step: String,
-    /// The K's claims as written, e.g. [("55b0", Cmd(…))].
+    /// The K's claims as written, e.g. [("55b0", Run {…})].
     claims: Vec<(String, NmkCaseClaim)>,
     /// Where this result's evidence is kept, e.g. `<store>/evidence/c12/r1f2e`.
     evidence: PathBuf,
@@ -78,7 +79,16 @@ pub struct ResultCheck {
     /// What the branch check found, or why the result was refused before it.
     outcome: Result<Checked, String>,
     /// Its proofs by case, or why a case was refused.
-    proofs: Result<BTreeMap<String, NmkCaseProof>, String>,
+    proofs: Result<Proofs, String>,
+}
+
+/// The proofs of a result, e.g. {55b0: Run, passed on 4be1…}.
+#[derive(Default)]
+struct Proofs {
+    /// By case.
+    cases: BTreeMap<String, NmkCaseProof>,
+    /// The delivered code as a tree when tests among them ran on it already.
+    tree: Option<String>,
 }
 
 /// The step ID of a node, e.g. "shop#p1/t1/marjie" -> "marjie".
@@ -108,10 +118,9 @@ fn refuse_result(ledger: &Ledger, change_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Why M reads the diff of a delivery before it merges, or None: only tests (or other
-/// non-product paths) changed, a case was declared with `--on` or `--note`, or the step has no
-/// cases at all, so nothing was verified.
-/// Example: (["tests/e2e/a.sh"], {}) -> Some("改动全在测试路径（tests/e2e/a.sh）").
+/// What the M should mind when it reads the code of a delivery, or None: only tests (or other
+/// non-product paths) changed, or the step has no cases at all, so nothing was verified.
+/// Example: (["tests/e2e/a.sh"], {a1: …}) -> Some("改动全在测试路径（tests/e2e/a.sh）").
 fn review_reason(files: &[String], cases: &BTreeMap<String, NmkCaseProof>) -> Option<String> {
     let mut why = Vec::new();
     if cases.is_empty() {
@@ -120,32 +129,12 @@ fn review_reason(files: &[String], cases: &BTreeMap<String, NmkCaseProof>) -> Op
     if crate::nmk_test_paths::test_only(files) {
         why.push(format!("改动全在测试路径（{}）", nmk_branch::sample(files)));
     }
-    let on: Vec<String> = cases
-        .iter()
-        .filter_map(|(id, proof)| match proof {
-            NmkCaseProof::On { machine, evidence } => {
-                Some(format!("{id}（{machine}，证据 {}）", evidence.join(" ")))
-            }
-            _ => None,
-        })
-        .collect();
-    if !on.is_empty() {
-        why.push(format!("有 --on 的 case：{}", on.join("、")));
-    }
-    let notes: Vec<&str> = cases
-        .iter()
-        .filter(|(_, proof)| matches!(proof, NmkCaseProof::Note(_)))
-        .map(|(id, _)| id.as_str())
-        .collect();
-    if !notes.is_empty() {
-        why.push(format!("有 --note 的 case：{}", notes.join("、")));
-    }
     (!why.is_empty()).then(|| why.join("；"))
 }
 
 /// Read the step's committed cases on the spec branch and match the K's claims to them; a
 /// `--note` for a machine case is refused ([`crate::nmk_note_guard`]).
-/// Example: step marjie with cases {55b0, fe85}, claims [55b0 cmd, fe85 on] -> resolved by ID.
+/// Example: step marjie with cases {55b0, fe85}, claims [55b0 run, fe85 ui] -> resolved by ID.
 async fn read_claims(check: &CaseCheck) -> Result<Vec<(String, NmkCaseClaim)>, String> {
     let document = check
         .source
@@ -166,7 +155,7 @@ async fn read_claims(check: &CaseCheck) -> Result<Vec<(String, NmkCaseClaim)>, S
         };
         if crate::nmk_spec::is_joint_case(&case.title) {
             return Err(format!(
-                "case {id} 是联合验收，不能用 --note：要真的装到一起跑过，用 --on 机器 --evidence 文件，或 --cmd"
+                "case {id} 是联合验收，不能用 --note：要真的装到一起跑过，用 --run 测试 [--machine 机器]，UI 用例用 --ui"
             ));
         }
         let text = format!("{}\n{}", case.title, case.body);
@@ -178,8 +167,8 @@ async fn read_claims(check: &CaseCheck) -> Result<Vec<(String, NmkCaseClaim)>, S
     Ok(resolved)
 }
 
-/// Turn resolved claims into proofs: `--on` cases keep their evidence, `--cmd` and `--note`
-/// cases are recorded as they are. Example: [55b0 cmd, fe85 on lab1] -> {55b0: Cmd, fe85: On}.
+/// Turn resolved claims into proofs: `--ui` cases keep their evidence, the others are recorded as
+/// they are. Example: [55b0 run, fe85 ui] -> {55b0: Run without a result, fe85: Ui}.
 async fn prove(
     check: &CaseCheck,
     claims: Vec<(String, NmkCaseClaim)>,
@@ -187,16 +176,22 @@ async fn prove(
     let mut proofs = BTreeMap::new();
     for (case, claim) in claims {
         let proof = match claim {
-            NmkCaseClaim::Cmd(command) => NmkCaseProof::Cmd(command),
+            NmkCaseClaim::Run { test, machine } => NmkCaseProof::Run(Ran {
+                test,
+                machine,
+                result: None,
+            }),
             NmkCaseClaim::Note(text) => NmkCaseProof::Note(text),
-            NmkCaseClaim::On { machine, evidence } => {
-                let kept = crate::nmk_verify::keep_evidence(&check.evidence.join(&case), &evidence)
-                    .await
-                    .map_err(|error| format!("case {case}：{error}"))?;
-                NmkCaseProof::On {
-                    machine,
-                    evidence: kept,
-                }
+            NmkCaseClaim::Ui { text, evidence } if evidence.is_empty() => NmkCaseProof::Ui {
+                text,
+                evidence: Vec::new(),
+            },
+            NmkCaseClaim::Ui { text, evidence } => {
+                let evidence =
+                    crate::nmk_verify::keep_evidence(&check.evidence.join(&case), &evidence)
+                        .await
+                        .map_err(|error| format!("case {case}：{error}"))?;
+                NmkCaseProof::Ui { text, evidence }
             }
         };
         proofs.insert(case, proof);
@@ -207,7 +202,7 @@ async fn prove(
 impl WorkspaceRuntime {
     /// K `k` of M `m` delivers `change_id`: refused at once when the ledger says no, else
     /// checked in the background (the reply waits). Example: k13 `result c34 "done" --case a1
-    /// --cmd "make t"` -> gate queued.
+    /// --run tasks` -> gate queued.
     pub(super) fn nmk_result(
         &mut self,
         index: usize,
@@ -228,8 +223,23 @@ impl WorkspaceRuntime {
         };
         let path = self.slots[index].data.path.clone();
         let sink = self.nmk_line_sink();
+        let events = self.app_event_tx.clone();
+        let m = self.nmk_ledger(index).map_err(refuse)?.changes[change_id]
+            .m
+            .clone();
+        // As `gsdv lease --as kNN` names it.
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let holder = format!("{name}/{m}/{k}");
         crate::task::spawn_on(&self.background_runtime, async move {
-            let claims = read_claims(&begin.cases).await;
+            // The next run on the machine, its M's for one, would wait for a K that is gone.
+            let held = crate::verify::hold::held_by(&events, &path, &holder).await;
+            let claims = match held.as_slice() {
+                [] => read_claims(&begin.cases).await,
+                held => Err(format!(
+                    "你（{holder}）还占着测试机 {}：先还掉（release），再 result",
+                    held.join("、")
+                )),
+            };
             let outcome = match &claims {
                 Ok(_) => nmk_branch::check_result(
                     &begin.tree,
@@ -242,10 +252,24 @@ impl WorkspaceRuntime {
                 Err(refusal) => Err(refusal.clone()),
             };
             let proofs = match (claims, &outcome) {
-                (Ok(claims), Ok(Checked::Ready(..))) => prove(&begin.cases, claims).await,
+                (Ok(claims), Ok(Checked::Ready(head, _))) => {
+                    match prove(&begin.cases, claims).await {
+                        Ok(mut cases) => {
+                            let ran = crate::nmk_verify::ran::take_over(
+                                &path,
+                                &begin.tree,
+                                head,
+                                &mut cases,
+                            );
+                            let tree = ran.await;
+                            Ok(Proofs { cases, tree })
+                        }
+                        Err(refusal) => Err(refusal),
+                    }
+                }
                 (Err(refusal), _) => Err(refusal),
                 // The branch is refused for its own reason: nothing to prove.
-                (Ok(_), _) => Ok(BTreeMap::new()),
+                (Ok(_), _) => Ok(Proofs::default()),
             };
             sink(line::LineDone::Result(Box::new(ResultCheck {
                 path,
@@ -346,6 +370,7 @@ impl WorkspaceRuntime {
             .flat_map(|delivery| delivery.verified.cases.iter())
             .filter_map(|(case, proof)| match proof {
                 NmkCaseProof::On { machine, .. } => Some((case.clone(), machine.clone())),
+                NmkCaseProof::Run(ran) => Some((case.clone(), ran.machine.clone()?)),
                 _ => None,
             })
             .collect();
@@ -363,7 +388,7 @@ impl WorkspaceRuntime {
     }
 
     /// Finish a `result` after its checks: record it (the ledger is checked again, it may have
-    /// moved meanwhile), queue its `--cmd` run, or refuse with what to fix; answer the K.
+    /// moved meanwhile), queue the run of its tests, or refuse with what to fix; answer the K.
     /// Example: k3's branch clean and merging -> queued for the trial worktree.
     pub(super) fn nmk_result_checked(&mut self, check: ResultCheck) {
         let ResultCheck {
@@ -397,7 +422,7 @@ impl WorkspaceRuntime {
         text: &str,
         plan: u64,
         branch: &str,
-        proofs: Result<BTreeMap<String, NmkCaseProof>, String>,
+        proofs: Result<Proofs, String>,
         outcome: Result<Checked, String>,
     ) -> Result<Out, String> {
         let path = self.slots[index].data.path.clone();
@@ -436,7 +461,7 @@ impl WorkspaceRuntime {
             }
             Checked::Ready(head, files) => (head, files),
         };
-        let cases = proofs?;
+        let Proofs { cases, tree } = proofs?;
         // A part may have been taken up again meanwhile.
         if let Some(waits) = self.nmk_hold_joint(index, change_id) {
             return Err(waits);
@@ -481,7 +506,9 @@ impl WorkspaceRuntime {
             text: text.to_owned(),
             empty: files.is_empty(),
             verified: NmkVerified {
-                tree: None,
+                tree,
+                shown: None,
+                asked: Vec::new(),
                 cases,
                 review,
                 joint,
@@ -490,12 +517,30 @@ impl WorkspaceRuntime {
             attempt: 0,
             errors: 0,
         };
-        if !run.verified.commands().is_empty() {
+        let runs = run.verified.runs();
+        let run_before = run.verified.tree.is_some();
+        if !runs.is_empty() {
             // The run is in the ledger before it starts; the result is recorded once it passes.
             self.nmk_verify_queue(index, change_id, run);
+            let machines: BTreeSet<&str> = runs
+                .iter()
+                .filter_map(|case| case.machine.as_deref())
+                .collect();
+            let taken = if run_before {
+                "其余的用你在这份代码上跑过的结果。"
+            } else {
+                ""
+            };
+            let held = if machines.is_empty() {
+                String::new()
+            } else {
+                let names = machines.into_iter().collect::<Vec<_>>().join("、");
+                format!("{names} 由 gsdv 占用来跑，你还占着就现在还掉。")
+            };
             return Ok(Out {
                 text: format!(
-                    "gsdv 正在跑 {change_id} 的 --cmd；没通过会作为信挂在 {change_id} 上。结束本轮。"
+                    "gsdv 正在跑 {change_id} 的 {} 条测试；{taken}没通过会作为信挂在 {change_id} 上，所有结果一次给全。{held}结束本轮。",
+                    runs.len()
                 ),
                 json: json!({"change": change_id, "branch": branch, "verify": "running"}),
             });
@@ -505,7 +550,15 @@ impl WorkspaceRuntime {
         self.nmk_delivery_verified(index, change_id, run);
         self.nmk_run_merge(index);
         Ok(Out {
-            text: format!("{change_id} 已交付（{} 个文件）。结束本轮。", files.len()),
+            text: format!(
+                "{change_id} 已交付（{} 个文件）。{}结束本轮。",
+                files.len(),
+                if run_before {
+                    "测试用你在这份代码上跑过的结果，gsdv 不再跑。"
+                } else {
+                    ""
+                }
+            ),
             json: json!({"change": change_id, "branch": branch, "files": files.len(),
                     "recorded": recorded, "review": review}),
         })

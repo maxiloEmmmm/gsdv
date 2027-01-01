@@ -8,7 +8,7 @@ use super::view::View;
 use crate::nmk_block::{BlockedAction, WaitTarget};
 use crate::nmk_ledger::{Change, MergeStatus, ReviewStatus};
 use crate::nmk_read::flight;
-use crate::nmk_verify::NmkCaseProof;
+use crate::nmk_verify::CaseResult;
 use serde::Serialize;
 use serde_json::json;
 
@@ -71,7 +71,7 @@ pub(super) fn run(view: &View, id: &str) -> Handled {
     spec(&mut text, view, change);
     delivery(&mut text, change);
     reviews(&mut text, view, change);
-    verify(&mut text, change);
+    verify(&mut text, change, view.marks.verifying.get(id));
     holds(&mut text, view, id, change);
     let waited_by = waited_by(view, id);
     if !waited_by.is_empty() {
@@ -177,7 +177,7 @@ fn spec(text: &mut String, view: &View, change: &Change) {
 }
 
 /// The delivery with its proofs and where it stands. Example: "\n交付 plan 1 @ 3f2a9c1 · 已进试
-/// 合并（2 个文件）\n  case a1 --cmd make t\n结果：导出完成".
+/// 合并（2 个文件）\n  case a1 --run tasks：通过\n结果：导出完成".
 fn delivery(text: &mut String, change: &Change) {
     if let Some(delivery) = &change.delivery {
         text.push_str(&format!(
@@ -187,17 +187,15 @@ fn delivery(text: &mut String, change: &Change) {
             merge_text(&delivery.merge)
         ));
         for (case, proof) in &delivery.verified.cases {
-            let proof = match proof {
-                NmkCaseProof::Cmd(command) => format!("--cmd {command}"),
-                NmkCaseProof::On { machine, evidence } => {
-                    format!("--on {machine}（证据：{}）", evidence.join(" "))
-                }
-                NmkCaseProof::Note(note) => format!("--note {note}"),
-            };
-            text.push_str(&format!("\n  case {case} {proof}"));
+            text.push_str(&format!("\n  case {case} {}", proof.words()));
+        }
+        for ran in &delivery.verified.asked {
+            let words = ran.result.as_ref().map(CaseResult::words);
+            let words = words.unwrap_or_else(|| "在跑".to_owned());
+            text.push_str(&format!("\n  合入前 {}：{words}", ran.name()));
         }
         if let Some(review) = &delivery.verified.review {
-            text.push_str(&format!("\n  M 看 diff：{review}"));
+            text.push_str(&format!("\n  M 要注意：{review}"));
         }
         text.push_str(&format!("\n结果：{}", delivery.text));
     }
@@ -232,22 +230,27 @@ fn reviews(text: &mut String, view: &View, change: &Change) {
             review.summary,
             fmt::ago(view.now, review.at)
         ));
-        if let Some(reason) = &review.manager_review {
-            text.push_str(&format!(" · M 看 diff：{reason}"));
+        if let Some(reason) = review.manager_review.as_ref().filter(|why| !why.is_empty()) {
+            text.push_str(&format!(" · M 要注意：{reason}"));
         }
     }
 }
 
-/// The `--cmd` run in flight and the failed ones, e.g. "\n验证 gate running（plan 1 @ 3f2a9c1）".
-fn verify(text: &mut String, change: &Change) {
+/// The run of tests in flight with what it is at, and the failed ones, e.g. "\n验证 gate running
+/// （plan 1 @ 3f2a9c1）：lab1 · 1/3 · 重启后还在：重启".
+fn verify(text: &mut String, change: &Change, at: Option<&String>) {
     if let Some(run) = &change.verify {
         text.push_str(&format!(
-            "\n验证 {} {}（plan {} @ {}）",
+            "\n验证 {} {}（plan {} @ {}）{}",
             run.purpose.name(),
             serde_tag(&run.state),
             run.plan,
-            short(&run.head)
+            short(&run.head),
+            at.map_or(String::new(), |at| format!("：{at}"))
         ));
+        for case in run.verified.runs() {
+            text.push_str(&format!("\n  case {} --run {}", case.id, case.test));
+        }
     }
     for failure in &change.verify_failures {
         let first = failure.lines().next().unwrap_or_default();

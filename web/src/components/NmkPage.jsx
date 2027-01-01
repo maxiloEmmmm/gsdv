@@ -705,6 +705,7 @@ export default defineComponent({
               key={flight.change}
             >
               {flight.change} {flight.state_text} {flight.working ? "◐" : ""}
+              {flight.at ? <div class="nmk-page__status-line">{flight.at}</div> : null}
             </div>
           ))}
           {statuses?.[m.id] ? <div class="nmk-page__status-line">{statuses[m.id]}</div> : null}

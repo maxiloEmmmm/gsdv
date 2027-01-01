@@ -1,16 +1,17 @@
-//! The runtime side of [`crate::workspace_env`]: one job task per workspace runs its lease gate
+//! The runtime side of [`crate::workspace_env`]: one job task per workspace runs its gate's
 //! file work in order, the only writer of those files: a check after a workflow load of a
 //! workspace whose NMK engine passed its git check (keeping gsdv's set current), and
-//! `gsdv lease setup` from the socket. The drain owns the gate ([`WorkspaceNodes`]'s
-//! `lease_gate`) and its 待确认 item in NS Main: raised when a check finds the lease unsettled,
-//! withdrawn as soon as one passes. Until then only Main's main dialogue runs.
+//! `gsdv lease setup` and `gsdv verify setup` from the socket. The drain owns the gate
+//! ([`WorkspaceNodes`]'s `lease_gate`) and its 待确认 item in NS Main: raised when a check finds
+//! something the user has to choose, saying what is left, withdrawn as soon as one passes. Until
+//! then only Main's main dialogue runs.
 use super::*;
 use crate::lease_cli::Reply;
 use crate::workspace::nmk_entry::EngineStage;
-use crate::workspace_env::{Check, Gate, Setup};
+use crate::workspace_env::{Check, Gate, Missing};
 use tokio::sync::{mpsc, oneshot};
 
-/// One workspace's lease gate file work (runtime state of its NMK view).
+/// One workspace's gate file work (runtime state of its NMK view).
 #[derive(Default)]
 pub struct EnvState {
     /// A check is queued or running.
@@ -21,12 +22,16 @@ pub struct EnvState {
     jobs: Option<mpsc::UnboundedSender<Job>>,
 }
 
+/// Records a choice of the user in the workspace root and returns the recorded line, e.g.
+/// [`crate::workspace_env::setup_verify`].
+type Record = Box<dyn FnOnce(&Path) -> std::io::Result<&'static str> + Send>;
+
 /// Work for the job task, run in the order sent.
 enum Job {
     /// Check the gate ([`crate::workspace_env::sync`]).
     Sync,
-    /// Record the user's choice ([`crate::workspace_env::setup`]), then reply to the caller.
-    Setup(Setup, oneshot::Sender<Reply>),
+    /// Record the user's choice, then reply to the caller.
+    Setup(Record, oneshot::Sender<Reply>),
 }
 
 /// A finished job, handed back to the drain.
@@ -58,13 +63,13 @@ impl WorkspaceRuntime {
         self.workspace_env_job(index, Job::Sync);
     }
 
-    /// `gsdv lease setup` arrived: queue it on the workspace's job task. Example: Local for an
-    /// open NMK workspace -> AGENTS.md records local-only, the caller gets the line, the gate
-    /// is checked again; a workspace not open -> Err at once.
+    /// `gsdv lease setup` or `gsdv verify setup` arrived: queue it on the workspace's job task.
+    /// Example: `setup(…, Local)` for an open NMK workspace -> AGENTS.md records local-only, the
+    /// caller gets the line, the gate is checked again; a workspace not open -> Err at once.
     pub(super) fn workspace_env_setup(
         &mut self,
         workspace: &Path,
-        choice: Setup,
+        record: impl FnOnce(&Path) -> std::io::Result<&'static str> + Send + 'static,
         reply: oneshot::Sender<Reply>,
     ) {
         let open = self
@@ -77,11 +82,12 @@ impl WorkspaceRuntime {
             )));
             return;
         };
-        self.workspace_env_job(index, Job::Setup(choice, reply));
+        self.workspace_env_job(index, Job::Setup(Box::new(record), reply));
     }
 
-    /// A job finished. Example: Synced(Ok(Ask)) -> Discussing, the gate item d3 is raised;
-    /// Synced(Ok(Passed)) -> every agent may start, d3 is gone; SetUp(Ok(line)) -> the caller gets the line, the gate is checked again.
+    /// A job finished. Example: Synced(Ok(Ask(both))) -> Discussing, the gate item d3 is raised;
+    /// Synced(Ok(Passed)) -> every agent may start, d3 is gone; SetUp(Ok(line)) -> the caller
+    /// gets the line, the gate is checked again.
     pub(super) fn workspace_env_done(&mut self, path: &Path, done: EnvDone) {
         let Some(index) = self.slot_index_by_path(path) else {
             return;
@@ -104,11 +110,15 @@ impl WorkspaceRuntime {
         let again = std::mem::take(&mut view.env.again);
         match result {
             Ok(check) => {
-                view.lease_gate = match check {
-                    Check::Passed => Gate::Passed,
-                    Check::Ask => Gate::Discussing,
+                let missing = match check {
+                    Check::Passed => None,
+                    Check::Ask(missing) => Some(missing),
                 };
-                self.workspace_env_item(index);
+                view.lease_gate = match missing {
+                    None => Gate::Passed,
+                    Some(_) => Gate::Discussing,
+                };
+                self.workspace_env_item(index, missing);
                 self.nmk_resume_held(index);
             }
             Err(error) => {
@@ -124,31 +134,27 @@ impl WorkspaceRuntime {
         self.mark_render_dirty();
     }
 
-    /// Bring the gate's 待确认 item in line with the gate; the ledger is edited only when it
-    /// differs. Example: Discussing without an item -> d3 in NS Main; Passed with d3 pending
-    /// -> d3 withdrawn by gsdv; Discussing with d3 (also from before a restart) -> nothing.
-    fn workspace_env_item(&mut self, index: usize) {
-        let passed = self.slots[index]
-            .nmk
-            .as_ref()
-            .is_some_and(|view| view.lease_gate.passed());
+    /// Bring the gate's 待确认 item in line with what is `missing`; the ledger is edited only when
+    /// it differs. Example: both missing without an item -> d3 in NS Main; then only the lease
+    /// settled -> d3 says what is left; nothing missing with d3 pending -> d3 withdrawn by gsdv;
+    /// the same missing with d3 (also from before a restart) -> nothing.
+    fn workspace_env_item(&mut self, index: usize, missing: Option<Missing>) {
         let item = match self.nmk_ledger(index) {
+            Ok(ledger) if ledger.gate_says(missing) => return,
             Ok(ledger) => ledger.pending_gate().map(str::to_owned),
             Err(_) => return,
         };
-        if passed == item.is_none() {
-            return;
-        }
         let at = crate::file_sink::now_ms();
         let Ok(ledger) = self.nmk_ledger_mut(index) else {
             return;
         };
-        let changed = match item {
-            Some(id) => ledger.withdraw(&id, "gsdv", "测试机租约已定", at).map(drop),
-            None => ledger.raise_gate(at).map(drop),
+        let changed = match (missing, item) {
+            (Some(missing), _) => ledger.raise_gate(missing, at).map(drop),
+            (None, Some(id)) => ledger.withdraw(&id, "gsdv", "都定好了", at).map(drop),
+            (None, None) => Ok(()),
         };
         if let Err(error) = changed {
-            log::warn!("NMK could not update the lease gate's item: {error}");
+            log::warn!("NMK could not update the workspace gate's item: {error}");
         }
     }
 
@@ -170,7 +176,7 @@ impl WorkspaceRuntime {
 }
 
 /// The job task of one workspace: each job's blocking IO in order, its result to the drain.
-/// Example: [Sync, Setup(Local)] -> Synced, then SetUp.
+/// Example: [Sync, Setup(…)] -> Synced, then SetUp.
 fn spawn_jobs(
     runtime: &Arc<tokio::runtime::Runtime>,
     path: PathBuf,
@@ -187,8 +193,8 @@ fn spawn_jobs(
                         .map_err(|error| error.to_string())
                         .and_then(|result| result.map_err(|error| error.to_string())),
                 ),
-                Job::Setup(choice, reply) => EnvDone::SetUp(
-                    crate::task::spawn_blocking(move || crate::workspace_env::setup(&dir, choice))
+                Job::Setup(record, reply) => EnvDone::SetUp(
+                    crate::task::spawn_blocking(move || record(&dir))
                         .await
                         .map_err(|error| error.to_string())
                         .and_then(|result| result.map_err(|error| error.to_string())),

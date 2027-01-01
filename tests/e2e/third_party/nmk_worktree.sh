@@ -81,7 +81,7 @@ begin
   blocks = scene.ledger.dig('changes', 'c3', 'blocks')
   check.(blocks.size == 1 && blocks.first['reason'].start_with?('worktree: ') && blocks.first['action'] == 'worktree',
          'c3 held once with the reason', blocks)
-  result = scene.run('m1', {argv: ['result', 'x', '--case', scene.case_of('sc0003'), '--cmd', 'true'], as: 'k15'})
+  result = scene.run('m1', {argv: ['result', 'x', '--case', scene.case_of('sc0003'), '--run', 'true'], as: 'k15'})
   check.(result['status'] == 1 && result['err'].include?('c3 的工作被挡住'), 'result while held is refused', result)
   File.delete(tree.('c3'))
   fixed = scene.json('m1', %w[worktree c3], as: 'k15')
@@ -101,9 +101,9 @@ begin
   # 5. One K on two changes, uncommitted work in both: each lands alone.
   File.write(File.join(tree.('c1'), 'a1-more.txt'), "more alpha\n")
   File.write(File.join(tree.('c4'), 'd4.txt'), "delta\n")
-  row = scene.run('m1', {argv: ['result', 'alpha', '--case', scene.case_of('sa0001'), '--cmd', 'test -f a1.txt'], as: 'k13'})
+  row = scene.run('m1', {argv: ['result', 'alpha', '--case', scene.case_of('sa0001'), '--run', 'test -f a1.txt'], as: 'k13'})
   check.(row['status'] == 1 && row['err'].include?('--change C'), 'k13 with two changes names one', row)
-  row = scene.run('m1', {argv: ['result', 'alpha', '--case', scene.case_of('sa0001'), '--cmd', 'test -f a1.txt', '--change', 'c1'], as: 'k13'})
+  row = scene.run('m1', {argv: ['result', 'alpha', '--case', scene.case_of('sa0001'), '--run', 'test -f a1.txt', '--change', 'c1'], as: 'k13'})
   check.(row['status'] == 1 && row['err'].include?('commit your work first'), 'uncommitted work in c1 refused', row)
   scene.git('add', '-A', dir: tree.('c1'))
   scene.git('commit', '-qm', 'alpha more', dir: tree.('c1'))
@@ -111,10 +111,10 @@ begin
   scene.git('add', '-A', dir: tree.('c4'))
   scene.git('commit', '-qm', 'delta', dir: tree.('c4'))
   [%w[c1 sa0001 a1.txt], %w[c4 sd0004 d4.txt]].each do |change, step, file|
-    reply = scene.json('m1', ['result', "#{change} done", '--case', scene.case_of(step), '--cmd', "test -f #{file}", '--change', change], as: 'k13')
+    reply = scene.json('m1', ['result', "#{change} done", '--case', scene.case_of(step), '--run', "test -f #{file}", '--change', change], as: 'k13')
     check.(reply['verify'] == 'running', "#{change} gate running", reply)
   end
-  %w[c1 c4].each { |change| scene.wait_for("#{change} landed", 120) { scene.ledger.dig('changes', change, 'landed_at') } }
+  %w[c1 c4].each { |change| scene.land(change) }
   landings = scene.journal.select { |row| row['ev'] == 'trunk_advance' }.to_h { |row| [row['change'], row['new']] }
   files = ->(commit) { scene.git('diff-tree', '--no-commit-id', '--name-only', '-r', "#{commit}~1", commit).split("\n").sort }
   c1_files = files.(scene.git('rev-list', '-1', '--grep', '^c1 ', 'main'))
@@ -129,12 +129,12 @@ begin
   scene.json('m1', %w[declare k17 c6])
   %w[c5 c6].each { |change| scene.commit(tree.(change), "#{change}.txt", "#{change}\n") }
   { 'c5' => %w[k16 se0005], 'c6' => %w[k17 sf0006] }.each do |change, (k, step)|
-    scene.json('m1', ['result', 'done', '--case', scene.case_of(step), '--cmd', "sleep 4; test -f #{change}.txt", '--change', change], as: k)
+    scene.json('m1', ['result', 'done', '--case', scene.case_of(step), '--run', "sleep 4; test -f #{change}.txt", '--change', change], as: k)
   end
   %w[c5 c6].each { |change| File.write(File.join(tree.(change), 'late.txt'), "late #{change}\n") }
   held = File.join(scene.workspace, '.git', 'worktrees', 'c6', 'index.lock')
   File.write(held, '')
-  %w[c5 c6].each { |change| scene.wait_for("#{change} landed", 60) { scene.ledger.dig('changes', change, 'landed_at') } }
+  %w[c5 c6].each { |change| scene.land(change) }
   branches = -> { scene.git('for-each-ref', '--format=%(refname:short)', 'refs/heads/nmk').split }
   scene.wait_for('c5 archived') { !branches.().include?('nmk/main/c5') && !File.exist?(tree.('c5')) }
   check.(scene.git('show', 'nmk/archive/c5:late.txt') == 'late c5', 'the archive tag holds the late work')

@@ -9,7 +9,7 @@ use serde_json::json;
 
 impl WorkspaceRuntime {
     /// Close `change` for good and let the lanes go on: its delivery leaves the trial worktree,
-    /// the changes queued behind it land (its `--cmd` run is stopped after the event, see
+    /// the changes queued behind it land (its run of tests is stopped after the event, see
     /// `nmk_end_stale_runs`). Example: ("c22", "n1", "不做了") accepted before c23 -> c22
     /// cancelled, c23 lands.
     pub(super) fn nmk_cancel_change(

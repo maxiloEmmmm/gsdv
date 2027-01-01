@@ -309,7 +309,7 @@ NmkV2Tui.run('tui-nmk-agents', LEDGER) do |t|
   t.saved('paused by the user') { |l| l.dig('environment_pause', 'reported_by') == 'user' }
   t.check(t.events('halt').last['by'] == 'user', 'journal: halt by the user', t.events('halt'))
   t.find_text('NMK paused by you')
-  t.find_text('Landing and --cmd runs wait')
+  t.find_text('Landing and test runs wait')
   t.check(t.alive?(t.pids('n1').last), 'agents keep running')
   t.click_text('[Confirm resume]', offset: 1)
   t.saved('no pause') { |l| l['environment_pause'].nil? }

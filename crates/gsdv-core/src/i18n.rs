@@ -56,7 +56,7 @@ fn chinese_text(source: &'static str) -> &'static str {
         "start {detail} (its process ended: {status})" => "启动 {detail}（进程已退出：{status}）",
         "{detail} has no git identity" => "{detail} 没有 git 身份",
         "look at {detail}'s terminal: it never connected" => "看 {detail} 的终端：一直没连上",
-        "settle the test-machine lease" => "先定测试机租约",
+        "settle the test machines and how tests run" => "先定测试机和测试怎么跑",
         "confirm the resume (paused: {detail})" => "确认恢复（已暂停：{detail}）",
         "no K on it yet" => "等派工",
         "no K on it yet, {detail} is idle" => "等派工，{detail} 空闲",
@@ -968,9 +968,9 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Cancel" => "取消",
         "OK" => "确定",
         "NMK paused by you" => "NMK 已手动暂停",
-        "Landing and --cmd runs wait; agents keep running" => "合入和 --cmd 停下，agent 照常运行",
-        "Pause this workspace? Landing and --cmd runs stop until you confirm the resume; agents keep running." => {
-            "暂停这个工作区？合入和 --cmd 停下，直到你点「确认恢复」；agent 照常运行。"
+        "Landing and test runs wait; agents keep running" => "合入和跑测试停下，agent 照常运行",
+        "Pause this workspace? Landing and test runs stop until you confirm the resume; agents keep running." => {
+            "暂停这个工作区？合入和跑测试停下，直到你点「确认恢复」；agent 照常运行。"
         }
         "Role settings" => "角色设置",
         "Save and restart {agents} now?" => "保存并立刻重启 {agents}？",
@@ -1046,7 +1046,7 @@ fn japanese_text(source: &'static str) -> &'static str {
         }
         "{detail} has no git identity" => "{detail} に git の身元がない",
         "look at {detail}'s terminal: it never connected" => "{detail} の端末を確認：未接続",
-        "settle the test-machine lease" => "テスト機のリースを決める",
+        "settle the test machines and how tests run" => "テスト機とテストの実行方法を決める",
         "confirm the resume (paused: {detail})" => "再開を確認（一時停止：{detail}）",
         "no K on it yet" => "割り当て待ち",
         "no K on it yet, {detail} is idle" => "割り当て待ち、{detail} は空き",
@@ -2002,11 +2002,11 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Cancel" => "キャンセル",
         "OK" => "OK",
         "NMK paused by you" => "NMK は手動で一時停止中",
-        "Landing and --cmd runs wait; agents keep running" => {
-            "マージと --cmd は停止、agent は動作継続"
+        "Landing and test runs wait; agents keep running" => {
+            "マージとテストは停止、agent は動作継続"
         }
-        "Pause this workspace? Landing and --cmd runs stop until you confirm the resume; agents keep running." => {
-            "この作業領域を一時停止しますか？再開を確認するまでマージと --cmd は止まり、agent は動作し続けます。"
+        "Pause this workspace? Landing and test runs stop until you confirm the resume; agents keep running." => {
+            "この作業領域を一時停止しますか？再開を確認するまでマージとテストは止まり、agent は動作し続けます。"
         }
         "Role settings" => "ロール設定",
         "Project document" => "プロジェクト文書",

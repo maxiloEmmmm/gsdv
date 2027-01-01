@@ -240,7 +240,7 @@ fn closing(id: &str, question: &Question) -> String {
             };
             format!("{give}，用户说不做用 `gsdv nmk answer {id} --no <原因>`")
         }
-        // Settling the lease closes it (`workspace_env`); `answer` is refused.
-        QKind::Gate => "按结论做一种：只在本机测试就执行 `gsdv lease setup local`；用 gsdv 的租约就执行 `gsdv lease setup gsdv`；工作区自己提供就和用户把工作区 Makefile 的 lease-acquire、lease-release、lease-take、lease-list 四个目标写好。定好后 gsdv 自动移除这一项，不用 `answer`".to_owned(),
+        // Settling what it asks closes it (`workspace_env`); `answer` is refused.
+        QKind::Gate => "先问用户，他答了再做，文档里写着测试机也不算他答了。说明里还没定的逐项定下来。测试机租约：只在本机测试 `gsdv lease setup local`；用 gsdv 的租约 `gsdv lease setup gsdv`；工作区自己提供就和用户把工作区 Makefile 的 lease-acquire、lease-release、lease-take、lease-list 四个目标写好。反复验证：gsdv 自带的 `gsdv verify setup gsdv`；工作区自己提供就写好三个 verify-* 目标。定好后 gsdv 自动移除这一项，不用 `answer`".to_owned(),
     }
 }

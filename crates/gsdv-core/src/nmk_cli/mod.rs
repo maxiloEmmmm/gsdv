@@ -13,7 +13,7 @@ mod skills_test;
 
 use crate::agent::AgentKind;
 use crate::nmk_socket::CallFlags;
-use crate::nmk_verify::NmkCaseClaim;
+use crate::nmk_verify::{NmkCaseClaim, Ran};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,7 +23,7 @@ pub use common::StateFilter;
 pub use plain::parse_agent;
 
 /// Every command an NMK agent (or its provider hook) sends, grouped by the role that may run
-/// it. Example: `gsdv nmk --as k13 result "done" --case a1 --cmd "make t"` -> Result.
+/// it. Example: `gsdv nmk --as k13 result "done" --case a1 --run tasks` -> Result.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
@@ -303,6 +303,8 @@ pub enum Command {
         change: String,
         /// The round, e.g. 2.
         round: u64,
+        /// `--run TEST [--machine M]` (repeatable): to pass before it lands.
+        tests: Vec<Ran>,
     },
     /// M: send such a round back to its K.
     Return {
@@ -365,10 +367,12 @@ pub enum Command {
         /// `--wait ID` (repeatable, at least one).
         waits: Vec<String>,
     },
-    /// M: retry gsdv's held action on a change once its cause is gone.
+    /// M: go on with gsdv's held action on a change: its cause is gone, or it may land.
     Continue {
         /// The change.
         change: String,
+        /// `--run TEST [--machine M]` (repeatable): to pass before it lands.
+        tests: Vec<Ran>,
     },
     /// M or K: stop the whole workspace (disk full, toolchain broken).
     Halt {
@@ -384,7 +388,7 @@ pub enum Command {
     Result {
         /// What was done.
         text: String,
-        /// `--case ID` with `--cmd`, `--on … --evidence …` or `--note`.
+        /// `--case ID` with `--run`, `--ui` or `--note`.
         cases: Vec<(String, NmkCaseClaim)>,
         /// `--change C`.
         change: Option<String>,
@@ -615,15 +619,16 @@ M:
   declarations
   ask QUESTION [--option A]… [--recommend A] [--detail-file F] [--change C]
   withdraw D REASON
-  accept C ROUND | return C ROUND FEEDBACK   a round gsdv handed you to read the diff
+  accept C ROUND [--run TEST [--machine M]]…   a round gsdv handed you to read: it lands, after these passed
+  return C ROUND FEEDBACK                  or back to its K
   block C REASON --wait ID…
   block C --hold land --wait ID…
-  continue C
+  continue C [--run TEST [--machine M]]…   go on with what gsdv holds; a landing after these passed
   halt REASON
 K (always with --as kNN):
   inbox
   worktree [C | --change C]
-  result TEXT (--case ID (--cmd CMD | --on MACHINE --evidence FILE… | --note TEXT))… [--change C]
+  result TEXT (--case ID (--run TEST [--machine M] | --ui TEXT [--evidence FILE]… | --note TEXT))… [--change C]
   depend [ID…] [--change C]
   ask QUESTION [--option A]… [--recommend A] [--detail-file F] [--change C]
   withdraw D REASON
@@ -746,7 +751,9 @@ pub fn parse(args: &[&str]) -> Result<Command> {
         bail!("arguments must contain text");
     }
     // Told only that it is unknown here, an agent concluded that gsdv has no panels.
-    if let Some(verb @ ("panel" | "watch" | "chart-check" | "lease")) = args.first().copied() {
+    if let Some(verb @ ("panel" | "watch" | "chart-check" | "lease" | "verify")) =
+        args.first().copied()
+    {
         bail!(
             "`{verb}` is a command of gsdv itself: `\"${{GSDV_BIN:-gsdv}}\" {verb} …`, without `nmk`"
         );
@@ -803,6 +810,31 @@ fn repeated<'a>(args: &[&'a str], name: &str) -> (Vec<&'a str>, Vec<&'a str>) {
         }
     }
     (values, rest)
+}
+
+/// The `--run TEST [--machine M]` groups an M adds to `accept` or `continue`; nothing else may be
+/// there. Example: ["--run", "tasks", "--machine", "lab1"] -> [tasks on lab1]; ["now"] -> Err.
+fn tests(args: &[&str]) -> Result<Vec<Ran>> {
+    let mut tests: Vec<Ran> = Vec::new();
+    let (pairs, left) = args.as_chunks::<2>();
+    for [flag, value] in pairs {
+        match (*flag, tests.last_mut()) {
+            ("--run", _) => tests.push(Ran {
+                test: (*value).to_owned(),
+                machine: None,
+                result: None,
+            }),
+            ("--machine", Some(ran)) if ran.machine.is_none() => {
+                ran.machine = Some((*value).to_owned());
+            }
+            ("--machine", _) => bail!("--machine goes once after --run TEST"),
+            _ => bail!("unexpected {flag}: only `--run TEST [--machine M]` may follow"),
+        }
+    }
+    match left {
+        [] => Ok(tests),
+        [word, ..] => bail!("unexpected {word}: only `--run TEST [--machine M]` may follow"),
+    }
 }
 
 /// Split leading positional words from the `--flag` words after them, e.g. ["c4", "done",

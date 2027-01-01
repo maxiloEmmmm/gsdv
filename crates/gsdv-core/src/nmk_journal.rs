@@ -32,7 +32,7 @@ pub enum NmkEvent {
     WorktreeReady,
     /// The attempt failed; the change is held with the reason, e.g. {"change":"c34","error":"…"}.
     WorktreeFailed,
-    /// A `--cmd` run of a delivery (gate) or a landing changed state, e.g. {"change":"c34",
+    /// A run of a delivery's tests (gate) or a landing changed state, e.g. {"change":"c34",
     /// "purpose":"gate","state":"running"} or {"verdict":"failed","case":"a1"}.
     Verify,
     /// A delivery was checked or merged into the trial worktree, e.g. {"change":"c34",
@@ -52,8 +52,6 @@ pub enum NmkEvent {
     MergeFailed,
     /// A review round opened, e.g. {"change":"c34","round":1}.
     Review,
-    /// gsdv accepted a round by itself, e.g. {"change":"c34","round":1}.
-    AutoAccept,
     /// A round went to its M to read the diff, e.g. {"change":"c34","round":1,"why":"…"}.
     ManagerReview,
     /// A round was decided, e.g. {"change":"c34","round":1,"by":"m1","accepted":false}.
@@ -137,7 +135,6 @@ impl NmkEvent {
             Self::TrunkRewritten => "trunk_rewritten",
             Self::MergeFailed => "merge_failed",
             Self::Review => "review",
-            Self::AutoAccept => "auto_accept",
             Self::ManagerReview => "manager_review",
             Self::Verdict => "verdict",
             Self::Block => "block",

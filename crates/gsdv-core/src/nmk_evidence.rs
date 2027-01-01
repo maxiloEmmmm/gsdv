@@ -1,6 +1,7 @@
 //! Expiry of verification evidence (`<nmk dir>/evidence/<change>/…`): a change that landed or
 //! was cancelled more than [`KEEP_MS`] ago loses its folder. Its evidence was all taken before
 //! it closed, so it is at least as old. Open changes and folders the ledger does not know stay.
+//! Runs of `gsdv verify run` ([`crate::nmk_verify::ran`]) go once nothing of that code ran for as long.
 use crate::nmk_ledger::Ledger;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -61,4 +62,30 @@ pub async fn sweep(dir: &Path, expired: &BTreeSet<String>) -> Vec<String> {
     }
     gone.sort();
     gone
+}
+
+/// Delete the kept runs of code nothing ran on for [`KEEP_MS`]. Example: evidence/ran/4be1… last
+/// written 8 days ago -> gone.
+pub async fn sweep_ran(dir: &Path) {
+    let root = dir.join("evidence").join(crate::nmk_verify::ran::FOLDER);
+    let Ok(mut entries) = tokio::fs::read_dir(&root).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        // Of the entry itself: a symlink is not a folder here.
+        let Ok(meta) = entry.metadata().await else {
+            continue;
+        };
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age.as_millis() > u128::from(KEEP_MS));
+        if meta.is_dir()
+            && old
+            && let Err(error) = tokio::fs::remove_dir_all(entry.path()).await
+        {
+            log::warn!("NMK could not expire {}: {error}", entry.path().display());
+        }
+    }
 }

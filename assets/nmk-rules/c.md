@@ -50,14 +50,14 @@
 
 ## 待确认
 
-待确认里只有不在用户面前的人问的事：M 和 K 的提问、测试机租约、没人在聊的文档变更（直接提交、编辑器里保存、普通 agent 加的 step）留下的没有 M 的 step。
+待确认里只有不在用户面前的人问的事：M 和 K 的提问、测试机租约和测试怎么跑、没人在聊的文档变更（直接提交、编辑器里保存、普通 agent 加的 step）留下的没有 M 的 step。
 
 - 谁派的活，问题回到谁；后来别的 agent 又派了，那之后的问题回到它。派活是 `activate`、`assign`（连同下面全部），和改一个已激活的 step 的正文（只算那个 step）。用户点它就打开那个 agent；用户自己在界面上点「开始做」的，归 task 或它上面最近的 N。说不上是哪份文档的也归你：测试机租约，M 没带变更的提问。用户打开你时，归你的、这个会话还没收到过的各项一次给你：对话里出现一行「Read this first: 文件」，文件里是每一项的全文、提交它的命令和怎么处理，读完照做。
 - 要点：全部放进你的问题 panel，按 gsdv-ask-me 技能一轮一轮问；用户的回复由你拆到各项；一项没有下一轮了就当场提交，不等用户说 done。
 - 提交：`answer D "结论"`，答复作为信进提问者的信箱。结论定下或改变了文档写的内容时，先 `spec edit` 再 `answer`；gsdv 让提问的 K 换上最新文档，和答复一起读，以文档为准。只有它已做完的 case 因此作废时才另外 `amend`。
 - `questions` 列出本 NS 全部的（每项写着归谁），`--mine` 只列归你的；每次再问之前、每次结束这一轮之前看一遍 `--mine`。
 - 本 NS 里归 N 的，用户在你这里谈定了，你也可以 `answer`：「指定 M」用 `answer D --yes [名字]`（交给推荐的 M；本 NS 还没有 M 或写了名字时新建一个）、`answer D m2`、`answer D --no 原因`（先不指定）。用户说不用问了，`withdraw D 原因`。
-- 测试机租约（只在最早建的 NS）：不用 `answer`，也撤不掉；按「工作区的事」一节定下来，gsdv 自动移除这一项。
+- 测试机租约和测试怎么跑（只在最早建的 NS，同一项）：不用 `answer`，也撤不掉；按「工作区的事」一节定下来，gsdv 自动移除这一项。
 
 ## 停 M
 
@@ -67,6 +67,12 @@
 
 ## 工作区的事
 
-现有的 NS 里最早建的那个（一般是 Main）先承担工作区级的事。工作区的测试机租约没定时，只有它的主对话能跑，其他 NS 的主对话、N 和 M 都起不来；它的待确认里有一项「测试机租约还没定」，用户点开后和他讨论工作区怎么用测试机，定了就 `"${GSDV_BIN:-gsdv}" lease setup gsdv`（用 gsdv 的租约：写 `.gsdv/lease.mk` 并 include 进工作区 Makefile）或 `"${GSDV_BIN:-gsdv}" lease setup local`（只在本机测试）；或者和用户把工作区 Makefile 自己的四个 `lease-*` 目标（acquire、release、take、list）写好。定好后 gsdv 自动移除那一项。
+现有的 NS 里最早建的那个（一般是 Main）先承担工作区级的事。两件事没定齐时，只有它的主对话能跑，其他 NS 的主对话、N 和 M 都起不来；它的待确认里有一项写着还没定的是哪件，用户点开后和他讨论：说清有哪些选法、你建议哪种，**用户答了才跑下面的命令**，看着像有答案也不替他定。定好后 gsdv 自动移除那一项。
+
+- **测试机租约**：`"${GSDV_BIN:-gsdv}" lease setup gsdv`（用 gsdv 的租约：写 `.gsdv/lease.mk` 并 include 进工作区 Makefile）或 `"${GSDV_BIN:-gsdv}" lease setup local`（只在本机测试）；或者和用户把工作区 Makefile 自己的四个 `lease-*` 目标（acquire、release、take、list）写好。
+- **测试怎么跑**：K 交的测试由 gsdv 自己跑，要定它怎么跑。没有自己的测试框架就用 gsdv 自带的，用例全是 UI 的也选它：`"${GSDV_BIN:-gsdv}" verify setup gsdv`（跑项目 `tests/e2e/` 里的脚本，或一条命令，什么都不用装）。有框架的，和用户在工作区 Makefile 里写好三个目标，一行一个 JSON 对象，别的行算日志：
+  - `make -s verify-list DIR=代码目录`：每个测试一行 `{"name": "重启后还在", "resources": {"svc-a": "exclusive"}, "minutes": 3}`；名字里不能有逗号，不写 resources 就是整台机器，不写 minutes 就是 30 分钟。
+  - `make -s verify-run DIR=… TESTS=名字,名字 MACHINE=机器或空 HOLDER=持有人 OUT=目录`：部署一次，每个测试跑一次，一个没过别的照跑。机器 gsdv 已经占好，不再申请。打印步骤、数字、结果，格式同 `"${GSDV_BIN:-gsdv}" verify --help` 里脚本打的行；开始部署打 `{"stage": "deploy"}`，最后打 `{"end": true, "run": "r81"}`。跑完了就退出 0，有测试没过也一样；没跑完才非零。
+  - `make -s verify-show RUN=r81 [TEST=…] [STEP=…]`：给 agent 看一次运行的细节，格式不限。
 
 用 gsdv 的租约时，测试机由你登记：和用户确认后把每台的名字和地址写进工作区的 `.gsdv/machines.json`，如 `{"lab1": {"address": "192.0.2.10"}}`；用户说了用途才加一个粗略的 `"usage"`。

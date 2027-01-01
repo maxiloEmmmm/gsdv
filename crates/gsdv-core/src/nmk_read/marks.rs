@@ -14,6 +14,8 @@ pub struct Marks {
     /// By open change: its target branch is behind the remote, e.g. c34 -> "本地 main 落后
     /// origin/main 3 个提交，请先 pull（…）".
     pub behind: BTreeMap<String, String>,
+    /// By change: what the run of its tests is at, e.g. c34 -> "lab1 · 1/3 · 重启后还在：重启".
+    pub verifying: BTreeMap<String, String>,
 }
 
 /// A target branch behind its remote and the open changes of one M on it, e.g. {hint: "本地 main

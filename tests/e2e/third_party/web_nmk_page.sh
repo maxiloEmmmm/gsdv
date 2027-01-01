@@ -261,7 +261,7 @@ begin
     runs = -> { (File.readlines("#{t.run_dir}/runs") rescue []).size }
     agents = File.join(t.workspace, 'AGENTS.md')
     before = [agents, File.join(t.workspace, 'Makefile')].to_h { |path| [path, (File.read(path) rescue nil)] }
-    File.write(agents, "## gsdv\n\n测试机租约：工作区 Makefile（自带）\n")
+    File.write(agents, "## gsdv\n\n测试机租约：工作区 Makefile（自带）\n#{LeaseGate::VERIFY_LINE}\n")
     File.write(before.keys.last, "lease-acquire lease-release lease-take:\n\t@true\nlease-list:\n\t@echo x >> #{t.run_dir}/runs\n\t@cat #{t.run_dir}/list.json\n")
     list.call(lab.call('lab1'), lab.call('lab2', held))
     labs = socket("/api/nmk/machines/ws?#{query}")

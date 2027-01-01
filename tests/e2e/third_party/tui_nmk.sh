@@ -20,7 +20,7 @@
 #      and F7 closes it (journal `center`);
 #   8. the overview page (second run): opening it starts no process and leaves the ledger as it is;
 #      tab counts; next steps in the order of their prerequisites; zoom brings back what landed
-#      before the window, pan leaves and returns to now; a change whose `--cmd` failed once, that
+#      before the window, pan leaves and returns to now; a change whose test failed once, that
 #      was asked about and landed, on the page while it happens: the click on 「For you」 is the
 #      待确认 click, the strip tells its story, Enter opens its document; the story is still there
 #      after a restart.
@@ -423,7 +423,7 @@ NmkV2Tui.run('tui-overview', PAST) do |t|
   t.check(!line.('c10 Alpha').to_s.empty?, 'c10 has a row', t.screen)
   t.check(!t.screen.include?('m1 is idle'), 'm1 has work in hand', t.screen)
   phases = -> { t.events('phase').select { |row| row['of'] == 'c10' }.map { |row| row['phase'] } }
-  k1.call('result', 'done', '--case', 'c001', '--cmd', 'false')
+  k1.call('result', 'done', '--case', 'c001', '--run', 'false')
   t.wait_for('back in development') { t.events('phase').last.then { |row| row['of'] == 'c10' && row['phase'] == 'dev' && row['why'] == {'case' => '重名'} } }
   k1.call('ask', '覆盖还是改名？', '--option', '覆盖', '--option', '改名')
   asked = t.find_text('For you: 覆盖还是改名？')
@@ -440,7 +440,9 @@ NmkV2Tui.run('tui-overview', PAST) do |t|
   t.keys('F7')
   open_page.call
   t.wait_for('no question on the page') { !t.screen.include?('For you:') }
-  k1.call('result', 'done', '--case', 'c001', '--cmd', 'test -f src/alpha.txt')
+  k1.call('result', 'done', '--case', 'c001', '--run', 'test -f src/alpha.txt')
+  t.saved('c10 delivered to m1') { |l| l.dig('changes', 'c10', 'reviews').to_a.last.to_h['status'] == 'pending' }
+  t.check(t.run('m1', ['accept', 'c10', '1'])['status'].zero?, 'm1 accepts c10')
   t.saved('c10 landed') { |l| l.dig('changes', 'c10', 'landed_at') }
   t.find_text('2/5')
   seen = phases.call

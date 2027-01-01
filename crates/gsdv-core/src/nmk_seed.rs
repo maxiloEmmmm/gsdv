@@ -1,4 +1,4 @@
-//! Warm build state for a tree gsdv creates where builds run (a K's worktree, a `--cmd` run
+//! Warm build state for a tree gsdv creates where builds run (a K's worktree, a run of tests
 //! checkout, a lane's trial tree): the shared checkout's git-ignored entries
 //! (`target/`, `node_modules/`, `.venv/`, `dist/`, …, whatever the repository ignores) are
 //! cloned copy-on-write into the same relative paths before anything builds there, so the first

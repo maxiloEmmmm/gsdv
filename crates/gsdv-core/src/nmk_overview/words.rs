@@ -55,7 +55,7 @@ pub fn why(why: &Why, name: &dyn Fn(&str) -> String, language: AppLanguage) -> S
             }
             Down::Identity => with("{detail} has no git identity", m),
             Down::Unconnected => with("look at {detail}'s terminal: it never connected", m),
-            Down::Lease => text("settle the test-machine lease"),
+            Down::Lease => text("settle the test machines and how tests run"),
         },
         Why::Paused(reason) => with("confirm the resume (paused: {detail})", reason),
         Why::Changes(ids) => ids.iter().map(|id| name(id)).collect::<Vec<_>>().join("、"),

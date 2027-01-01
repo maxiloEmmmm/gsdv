@@ -86,8 +86,8 @@ impl Sandbox {
     }
 
     /// Write the store the app loads at start. Example: `{"workspaces": [{"path": ws}]}`.
-    /// Every workspace in N:M:K mode (`nmk_settings`) records local-only testing
-    /// ([`lease_gate_local`]), so gsdv's test-machine lease question does not hold M back.
+    /// Every workspace in N:M:K mode (`nmk_settings`) records how it tests
+    /// ([`lease_gate_local`]), so gsdv's question about that does not hold M back.
     pub fn write_store(&self, store: &Value) {
         for workspace in store["workspaces"].as_array().into_iter().flatten() {
             if let (Some(path), Some(_)) =
@@ -419,9 +419,10 @@ pub fn wheel_with(
     harness.step();
 }
 
-/// Record 「测试机租约：只在本机测试」 in a fixture workspace's AGENTS.md `## gsdv` (kept when a
-/// choice is there) and keep the file out of git status when the workspace is a repository.
-/// Example: `lease_gate_local(ws)` -> ws/AGENTS.md "## gsdv\n\n测试机租约：只在本机测试\n".
+/// Record 「测试机租约：只在本机测试」 and 「反复验证：gsdv…」 in a fixture workspace's AGENTS.md
+/// `## gsdv` (kept when choices are there), which passes gsdv's gate, and keep the file out of git
+/// status when the workspace is a repository. Example: `lease_gate_local(ws)` -> ws/AGENTS.md
+/// "## gsdv\n\n测试机租约：只在本机测试\n反复验证：gsdv（…）\n".
 pub fn lease_gate_local(workspace: &Path) {
     let path = workspace.join("AGENTS.md");
     let text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -433,7 +434,10 @@ pub fn lease_gate_local(workspace: &Path) {
         };
         std::fs::write(
             &path,
-            format!("{text}{gap}## gsdv\n\n测试机租约：只在本机测试\n"),
+            format!(
+                "{text}{gap}## gsdv\n\n测试机租约：只在本机测试\n\
+                 反复验证：gsdv（项目 tests/e2e/ 里的脚本，或一条命令）\n"
+            ),
         )
         .expect("AGENTS.md");
     }
@@ -448,7 +452,7 @@ pub fn lease_gate_local(workspace: &Path) {
     }
 }
 
-/// Keep gsdv's lease check of `workspace` unanswered: AGENTS.md becomes a pipe its read waits on.
+/// Keep gsdv's check of `workspace` unanswered: AGENTS.md becomes a pipe its read waits on.
 /// Call it before the app starts. Example: `lease_gate_hold(ws)`, then [`lease_gate_pass`].
 pub fn lease_gate_hold(workspace: &Path) {
     let path = workspace.join("AGENTS.md");
@@ -457,7 +461,8 @@ pub fn lease_gate_hold(workspace: &Path) {
     assert!(made.expect("mkfifo").success(), "mkfifo {}", path.display());
 }
 
-/// Let the held check read 「只在本机测试」, which AGENTS.md is a plain file with from now on.
+/// Let the held check read the choices of [`lease_gate_local`]; AGENTS.md is a plain file with
+/// them from now on.
 /// Example: `lease_gate_pass(ws)` -> the gate passes.
 pub fn lease_gate_pass(workspace: &Path) {
     let path = workspace.join("AGENTS.md");

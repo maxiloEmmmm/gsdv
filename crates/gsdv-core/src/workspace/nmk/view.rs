@@ -62,6 +62,7 @@ impl WorkspaceRuntime {
         Marks {
             no_identity: self.nmk_identity_marks(index),
             behind: self.nmk_behind_marks(index),
+            verifying: self.nmk_verifying(index),
         }
     }
 
@@ -98,6 +99,7 @@ impl WorkspaceRuntime {
         view.identity.hash_into(&mut hasher);
         view.remotes.hash_into(&mut hasher);
         view.center.hash(&mut hasher);
+        self.nmk_verifying(index).hash(&mut hasher);
         let revision = view.shown_revision();
         revision.map(|shown| shown.stamp()).hash(&mut hasher);
         let key = hasher.finish();

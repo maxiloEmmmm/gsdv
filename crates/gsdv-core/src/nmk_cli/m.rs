@@ -1,6 +1,6 @@
 //! Parsing of M's commands (inbox, ask, withdraw and halt are shared with its K): inbox, start,
 //! declare, declarations, ask, withdraw, accept, return, block, continue, halt.
-use super::{Command, DETAIL_LIMIT, bounded_text, flags, repeated, round, text_of};
+use super::{Command, DETAIL_LIMIT, bounded_text, flags, repeated, round, tests, text_of};
 use anyhow::{Result, anyhow, bail};
 
 /// Parse an M command; None when the verb is not one. Example: ["declare", "k13", "c34",
@@ -25,11 +25,16 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
             reason: text(reason),
         }),
         ("withdraw", _) => Err(anyhow!("expected `withdraw D REASON`")),
-        ("accept", [change, number]) => round(number).map(|round| Command::Accept {
-            change: text(change),
-            round,
+        ("accept", [change, number, rest @ ..]) => round(number).and_then(|round| {
+            Ok(Command::Accept {
+                change: text(change),
+                round,
+                tests: tests(rest)?,
+            })
         }),
-        ("accept", _) => Err(anyhow!("expected `accept C ROUND`")),
+        ("accept", _) => Err(anyhow!(
+            "expected `accept C ROUND [--run TEST [--machine M]]…`"
+        )),
         ("return", [change, number, feedback]) => round(number).map(|round| Command::Return {
             change: text(change),
             round,
@@ -37,10 +42,11 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
         }),
         ("return", _) => Err(anyhow!("expected `return C ROUND FEEDBACK`")),
         ("block", rest) => block(rest),
-        ("continue", [change]) => Ok(Command::Continue {
+        ("continue", [change, rest @ ..]) => tests(rest).map(|tests| Command::Continue {
             change: text(change),
+            tests,
         }),
-        ("continue", _) => Err(anyhow!("expected `continue C`")),
+        ("continue", _) => Err(anyhow!("expected `continue C [--run TEST [--machine M]]…`")),
         ("halt", [reason]) => Ok(Command::Halt {
             reason: text(reason),
         }),

@@ -124,7 +124,10 @@ pub async fn check_result(
         )));
     }
     let head = git(tree, &["rev-parse", "HEAD"], &[]).await?;
-    let own = own_commits(tree, trunk, &head).await?;
+    // One commit of the trunk for every check: another change may land meanwhile, and its check-off
+    // would look like an edit of this branch.
+    let at = git(tree, &["rev-parse", &format!("{trunk}^{{commit}}")], &[]).await?;
+    let own = own_commits(tree, &at, &head).await?;
     for (change, other) in others {
         let name = format!("{HEADS}{other}");
         let (exists, sha, _) = git_exit(tree, &["rev-parse", "--verify", "-q", &name], &[]).await?;
@@ -132,7 +135,7 @@ pub async fn check_result(
             continue;
         }
         // The commit, not the name: the other change may land and its branch go meanwhile.
-        let theirs = own_commits(tree, trunk, sha.trim()).await?;
+        let theirs = own_commits(tree, &at, sha.trim()).await?;
         if let Some(shared) = theirs.iter().find(|sha| own.contains(sha)) {
             return Ok(Checked::Refused(format!(
                 "{branch} contains commit {} of {change} ({other}); merge only {trunk} into your branch, never another change's branch. Rebuild the branch without it",
@@ -140,7 +143,7 @@ pub async fn check_result(
             )));
         }
     }
-    let added_range = format!("{trunk}...{head}");
+    let added_range = format!("{at}...{head}");
     let added = git(
         tree,
         &["diff", "--name-only", "-z", "--diff-filter=A", &added_range],
@@ -156,7 +159,7 @@ pub async fn check_result(
             )));
         }
     }
-    let merged = match nmk_trunk::merge_tree(tree, trunk, &head).await? {
+    let merged = match nmk_trunk::merge_tree(tree, &at, &head).await? {
         // Only old copies of N's documents conflict: the candidate takes the trunk's (O-69).
         Merged::Clean(merged) | Merged::TrunkSpec(merged, _) => merged,
         Merged::Conflict(conflicts) => {
@@ -170,7 +173,7 @@ pub async fn check_result(
         }
     };
     // What landing the branch would change: the candidate tree against the trunk's.
-    let trunk_tree = format!("{trunk}^{{tree}}");
+    let trunk_tree = format!("{at}^{{tree}}");
     let files = nmk_trunk::changed_paths(tree, &trunk_tree, &merged).await?;
     // Documents change only through N's spec commands, on the spec branch (2.5).
     let spec: Vec<String> = files

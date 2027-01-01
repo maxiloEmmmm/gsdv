@@ -116,7 +116,7 @@ impl WorkspaceRuntime {
     }
 
     /// Note what entered another phase since the last look, once the M processes are in line with
-    /// the ledger (before that every M looks down). Example: c34's `--cmd` failed on 「重名」 -> a
+    /// the ledger (before that every M looks down). Example: c34's tests failed on 「重名」 -> a
     /// row {"of":"c34","phase":"dev","why":{"case":"重名"}}; c34 landed -> {"of":"c34",
     /// "phase":null}; nothing new -> nothing.
     pub(super) fn nmk_note_phases(&mut self, index: usize) {

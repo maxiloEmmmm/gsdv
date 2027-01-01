@@ -158,7 +158,11 @@ fn a_removed_ns_is_gone_from_everything_and_comes_back_whole() {
     ledger.assign(TASK, "m1", 1).unwrap();
     ledger.open_change("m1", A1, "做", 1).unwrap();
     ledger.follow_active(&[], 1);
-    ledger.raise_gate(1).unwrap();
+    let missing = crate::workspace_env::Missing {
+        lease: true,
+        verify: false,
+    };
+    ledger.raise_gate(missing, 1).unwrap();
     let gone = ledger.remove_ns("main", &docs, 2).unwrap();
     assert_eq!(gone, ["c-main", "m1", "n1"]);
 
