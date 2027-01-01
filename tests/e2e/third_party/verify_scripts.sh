@@ -9,7 +9,8 @@
 # deploy   a deployment that fails: every script test broken with its last lines, a command runs.
 # hang     a script over its limit gets SIGTERM and cleans up, is broken; the next script runs and
 #          still finds the server the deployment left; afterwards nothing of the run is left.
-# stop     SIGTERM to `gsdv verify run`: the script cleans up, no process is left, exit 1.
+# stop     SIGTERM to `gsdv verify run`: it names who sent it, the script cleans up, no process is
+#          left, exit 1.
 # own      verify-list / verify-run of a Makefile that assigns the same variables itself: values
 #          with spaces, quotes and `$` arrive unchanged; a test without a result when it exits
 #          non-zero is broken, one that has its result keeps it.
@@ -215,6 +216,7 @@ END
   wait "$runner" || status=$?
   [ "$status" = 1 ] || fail "exited $status"
   has 'the run was stopped'
+  has "收到 SIGTERM（来自进程 $$："
   [ -e "$out/cleaned" ] || fail 'the script could not clean up'
   ! kill -0 "$(cat "$out/pid")" 2>/dev/null || fail 'the script outlived the run'
   echo 'PASS stop'

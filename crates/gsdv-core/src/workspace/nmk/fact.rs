@@ -47,7 +47,7 @@ impl WorkspaceRuntime {
     /// mail reaches it) and a change whose narrower node states the same key (that line wins
     /// there). Returns ("change", "change（node：line）" for each skipped by a narrower line).
     /// Example: fact 测试机：lab-b on task t1 replacing 测试机：lab-a, c3 on a step of it -> c3
-    /// reads "[约定更新] 订单导出 · 测试机：lab-b（取代 测试机：lab-a）…" -> (["c3"], []).
+    /// reads "订单导出 · 测试机：lab-b（取代 测试机：lab-a）…" -> (["c3"], []).
     pub(super) fn nmk_deliver_fact(
         &mut self,
         index: usize,
@@ -107,12 +107,12 @@ impl WorkspaceRuntime {
                 continue;
             }
             let text = format!(
-                "[约定更新] {label} · {line}{instead}\n用户定的常设事实，{by} 已写进「{label}」的 `## {section}`。照此继续 {change}（plan {plan} 不变），不用回复。"
+                "{label} · {line}{instead}\n用户定的常设事实，{by} 已写进「{label}」的 `## {section}`。照此继续 {change}（plan {plan} 不变），不用回复。"
             );
             let at = crate::file_sink::now_ms();
             let sent = self.nmk_ledger_mut(index).and_then(|ledger| {
                 ledger
-                    .append_mail(&m, Some(&change), MailKind::DocChange, &text, at)
+                    .append_mail(&m, Some(&change), MailKind::Fact, &text, at)
                     .map_err(|error| error.to_string())
             });
             match sent {

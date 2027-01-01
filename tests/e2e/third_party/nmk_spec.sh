@@ -215,7 +215,9 @@ NmkV2Tui.run('spec', LEDGER) do |t|
   row = t.run('n1', ['fact', '测试机：lab-b', '--scope', 'workspace#p001/t001'])
   t.check(row['status'].zero? && row['out'].include?('已发给在做的变更：c1'), 'fact reply', row)
   t.check(t.on_main(TASK).include?('测试机：lab-b'), 'the fact is in the task document')
-  t.saved('the fact mailed on c1') { |l| mail.call(l).any? { |m| m['change'] == 'c1' && m['text'].include?('[约定更新]') } }
+  t.saved('the fact mailed on c1') { |l| mail.call(l).any? { |m| m['change'] == 'c1' && m['kind'] == 'fact' } }
+  row = t.run('m1', ['inbox'])
+  t.check(row['out'].include?('叫醒 k1：c1') && row['out'].include?('[约定更新]') && !row['out'].include?('declare'), 'a fact wakes the K and asks for no declare', row)
   row = t.run('n1', ['amend', 'c1', '关闭改成最小化'])
   t.check(row['status'] == 1 && row['err'].include?('--invalidates'), 'amend without --invalidates refused', row)
   row = t.run('n1', ['amend', 'c1', '--invalidates', '不存在', '关闭改成最小化'])

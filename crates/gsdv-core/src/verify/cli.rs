@@ -5,7 +5,7 @@ use crate::nmk_procs;
 use crate::nmk_verify::{CaseResult, ran};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
 /// Usage text.
@@ -44,8 +44,10 @@ directory: every test, or one test's steps, numbers and log. setup records that 
 workspace's tests its own way (AGENTS.md `## gsdv`); run it inside a gsdv terminal.
 ";
 
-/// Set by SIGINT, SIGTERM and SIGHUP: stop the run and let the tests clean up.
-static STOP: AtomicBool = AtomicBool::new(false);
+/// The SIGINT, SIGTERM or SIGHUP that came: stop the run and let the tests clean up. 0: none yet.
+static STOP: AtomicI32 = AtomicI32::new(0);
+/// The process that sent [`STOP`], e.g. 812; 0: the terminal or the kernel.
+static STOPPER: AtomicI32 = AtomicI32::new(0);
 /// How often [`STOP`] is looked at.
 const STOP_POLL: Duration = Duration::from_millis(200);
 
@@ -270,7 +272,7 @@ fn run_tests(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
         let run = super::run(by, &ask, &listed, &mut heard, &mut kept);
         tokio::pin!(run);
         let stop = async {
-            while !STOP.load(Ordering::Relaxed) {
+            while STOP.load(Ordering::Acquire) == 0 {
                 tokio::time::sleep(STOP_POLL).await;
             }
         };
@@ -278,7 +280,7 @@ fn run_tests(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
             report = &mut run => return report,
             () = stop => {}
         }
-        eprintln!("停止中：测试最多有 30 秒清理");
+        eprintln!("收到 {}，停止中：测试最多有 30 秒清理", stop_cause());
         drop(keep);
         run.await
     })?;
@@ -343,19 +345,55 @@ fn known(by: By, listed: &[Listed], tests: &[String]) -> Result<(), String> {
 /// them. Example: Ctrl-C during tasks.sh -> tasks.sh gets SIGTERM and time to clean up.
 #[cfg(unix)]
 fn catch_signals() {
-    /// Only an atomic store, which a signal handler may do.
-    extern "C" fn stop(_signal: libc::c_int) {
-        STOP.store(true, Ordering::Relaxed);
+    /// Only atomic stores, which a signal handler may do.
+    extern "C" fn stop(signal: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+        // SAFETY: with SA_SIGINFO the kernel passes a valid siginfo_t.
+        STOPPER.store(unsafe { (*info).si_pid() }, Ordering::Relaxed);
+        STOP.store(signal, Ordering::Release);
     }
+    // SAFETY: sigaction is plain data; all-zero is an empty mask without flags.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = stop as *const () as libc::sighandler_t;
+    action.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART;
     for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
         // SAFETY: the handler is async-signal-safe and lives as long as the process.
         unsafe {
-            libc::signal(
-                signal,
-                stop as extern "C" fn(libc::c_int) as libc::sighandler_t,
-            );
+            libc::sigaction(signal, &action, std::ptr::null_mut());
         }
     }
+}
+
+/// Which signal stopped the run and who sent it, as far as that process still runs: whoever reads
+/// the log later has no other way to find out. Example: `kill 4711` typed in a shell of pid 812 ->
+/// "SIGTERM（来自进程 812：-zsh）"; Ctrl-C -> "SIGINT".
+#[cfg(unix)]
+fn stop_cause() -> String {
+    let signal = match STOP.load(Ordering::Acquire) {
+        libc::SIGINT => "SIGINT",
+        libc::SIGHUP => "SIGHUP",
+        _ => "SIGTERM",
+    };
+    let pid = STOPPER.load(Ordering::Relaxed);
+    if pid <= 0 {
+        return signal.to_owned();
+    }
+    let sender = std::process::Command::new("ps")
+        .args(["-o", "args=", "-p", &pid.to_string()])
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .unwrap_or_default();
+    if sender.is_empty() {
+        format!("{signal}（来自进程 {pid}，已经退出）")
+    } else {
+        let sender: String = sender.chars().take(200).collect();
+        format!("{signal}（来自进程 {pid}：{sender}）")
+    }
+}
+
+/// Off Unix nothing is caught. Example: never called.
+#[cfg(not(unix))]
+fn stop_cause() -> String {
+    String::new()
 }
 
 /// Off Unix Ctrl-C ends the process as usual.

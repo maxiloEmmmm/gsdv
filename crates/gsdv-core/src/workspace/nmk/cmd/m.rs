@@ -106,6 +106,7 @@ pub(super) fn ended(change: &Change) -> Option<&'static str> {
 pub(super) fn kind_label(kind: MailKind) -> &'static str {
     match kind {
         MailKind::DocChange => "文档变更",
+        MailKind::Fact => "约定更新",
         MailKind::Assigned => "接手",
         MailKind::Request => "请求",
         MailKind::Answer => "答复",

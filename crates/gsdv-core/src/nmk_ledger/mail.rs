@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 pub enum MailKind {
     /// A spec node the M owns changed: the work trigger.
     DocChange,
+    /// A standing fact (machine, account, agreement) covering the change was written: the change's
+    /// document and plan stay as they are.
+    Fact,
     /// A Main gave the M a node: its unfinished steps, now the M's.
     Assigned,
     /// A step a plain agent handed over (`gsdv spec submit`).
