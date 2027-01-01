@@ -86,7 +86,7 @@ for _ in $(seq 1 200); do
 done
 pane="$(tmux_capture "$socket_name" "$target")"
 for label in 'Network Proxy' 'Enable proxy' 'Proxy URL' 'Mirror protocol' 'Additional no_proxy' 'Web password' \
-  'Codex extras' 'for new chats' 'Plugins ' 'openai-docs' 'skill-creator' 'skill-installer' 'imagegen '; do
+  'Codex extras' 'for new chats' 'Plugins ' 'openai-docs' 'skill-creator' 'skill-installer' 'imagegen ' 'Skill texts '; do
   grep -F "$label" <<<"$pane" >/dev/null || {
     printf 'FAIL: proxy form is missing %s\n%s\n' "$label" "$pane" >&2
     exit 1
@@ -159,7 +159,7 @@ for _ in $(seq 1 200); do
   sleep 0.02
 done
 cat "$codex_config"
-[[ "$(head -4 "$codex_config")" == $'# mine\n[features]\nhooks = true # keep\nplugins = false' ]] \
+[[ "$(head -5 "$codex_config")" == $'# mine\n[features]\nhooks = true # keep\nplugins = false\nomit_skill_descriptions = false' ]] \
   && [[ "$(grep -c 'enabled = false' "$codex_config")" == 3 ]] \
   && ! grep -F imagegen "$codex_config" >/dev/null \
   && [[ "$(ls -l "$codex_config" | cut -c1-10)" == '-rw-------' ]] || {

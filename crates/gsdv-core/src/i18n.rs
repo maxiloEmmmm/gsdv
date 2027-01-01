@@ -658,6 +658,8 @@ fn chinese_text(source: &'static str) -> &'static str {
         "skill-installer (install skills)" => "skill-installer（装技能）",
         "imagegen (generate images)" => "imagegen（生成图片）",
         "imagegen only" => "只留 imagegen",
+        "Tell Codex what each skill is for" => "把技能简介发给 Codex",
+        "Skill texts" => "发技能简介",
         "[Save, imagegen only]" => "[保存，只留 imagegen]",
         "Edits Codex's config.toml, for new chats." => {
             "改的是 Codex 的 config.toml，新开的对话生效。"
@@ -1652,6 +1654,8 @@ fn japanese_text(source: &'static str) -> &'static str {
         "skill-installer (install skills)" => "skill-installer（スキル導入）",
         "imagegen (generate images)" => "imagegen（画像生成）",
         "imagegen only" => "imagegen だけ残す",
+        "Tell Codex what each skill is for" => "スキルの説明を Codex に渡す",
+        "Skill texts" => "スキルの説明",
         "[Save, imagegen only]" => "[保存、imagegen だけ残す]",
         "Edits Codex's config.toml, for new chats." => {
             "Codex の config.toml を変更します。新しい会話から有効です。"

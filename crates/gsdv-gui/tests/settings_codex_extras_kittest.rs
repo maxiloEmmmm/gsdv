@@ -55,8 +55,10 @@ fn codex_extras_are_switched_in_its_own_config() {
     wait_for(&mut gui, "only images", 20, |_| {
         let text = std::fs::read_to_string(&config).unwrap();
         let off = ["openai-docs", "skill-creator", "skill-installer"];
-        (off.iter()
-            .all(|name| text.contains(&format!(".system/{name}/SKILL.md")))
+        (text.contains("\nomit_skill_descriptions = false\n")
+            && off
+                .iter()
+                .all(|name| text.contains(&format!(".system/{name}/SKILL.md")))
             && !text.contains("imagegen")
             && text.matches("enabled = false").count() == 3)
             .then_some(())

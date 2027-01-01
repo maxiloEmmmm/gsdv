@@ -1,5 +1,5 @@
-//! What Codex brings along by itself (plugins, its built-in skills) and the switches for it in Codex's own
-//! `config.toml`. The file is the only place they are kept: Settings shows what it says and edits just these
+//! What Codex brings along by itself (plugins, its built-in skills), whether it tells the model what each skill
+//! is for, and the switches for both in Codex's own `config.toml`. The file is the only place they are kept: Settings shows what it says and edits just these
 //! keys; the rest of the file stays as the user wrote it.
 use std::path::{Path, PathBuf};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, value};
@@ -17,16 +17,20 @@ pub enum CodexExtra {
     SkillInstaller,
     /// The skill that generates bitmap images.
     Imagegen,
+    /// Every skill comes with its description, not only its name; `features.omit_skill_descriptions = false`.
+    /// Without it the model chooses a skill by the name alone.
+    Descriptions,
 }
 
 impl CodexExtra {
     /// In the order Settings shows them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Plugins,
         Self::OpenaiDocs,
         Self::SkillCreator,
         Self::SkillInstaller,
         Self::Imagegen,
+        Self::Descriptions,
     ];
 
     /// Its words in Settings, a key of `i18n`. Example: Imagegen -> "imagegen (generate images)".
@@ -37,18 +41,32 @@ impl CodexExtra {
             Self::SkillCreator => "skill-creator (write skills)",
             Self::SkillInstaller => "skill-installer (install skills)",
             Self::Imagegen => "imagegen (generate images)",
+            Self::Descriptions => "Tell Codex what each skill is for",
         }
     }
 
     /// Its name alone, where there is little room. Example: Plugins -> "Plugins", a key of `i18n`.
     pub fn name(self) -> &'static str {
-        self.skill().unwrap_or("Plugins")
+        match self {
+            Self::Descriptions => "Skill texts",
+            _ => self.skill().unwrap_or("Plugins"),
+        }
     }
 
-    /// The name of a built-in skill; the plugins are none. Example: OpenaiDocs -> Some("openai-docs").
+    /// Its key under `[features]`, what the key says when the thing is on, and whether it is on without the key.
+    /// Example: Plugins -> Some(("plugins", true, true)); a skill -> None.
+    fn feature(self) -> Option<(&'static str, bool, bool)> {
+        match self {
+            Self::Plugins => Some(("plugins", true, true)),
+            Self::Descriptions => Some(("omit_skill_descriptions", false, false)),
+            _ => None,
+        }
+    }
+
+    /// The name of a built-in skill; the others are none. Example: OpenaiDocs -> Some("openai-docs").
     fn skill(self) -> Option<&'static str> {
         match self {
-            Self::Plugins => None,
+            Self::Plugins | Self::Descriptions => None,
             Self::OpenaiDocs => Some("openai-docs"),
             Self::SkillCreator => Some("skill-creator"),
             Self::SkillInstaller => Some("skill-installer"),
@@ -59,11 +77,12 @@ impl CodexExtra {
 
 /// Which of them are on, in the order of `CodexExtra::ALL`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CodexExtras([bool; 5]);
+pub struct CodexExtras([bool; 6]);
 
 impl CodexExtras {
-    /// Only images: what the button in Settings asks for.
-    pub const ONLY_IMAGEGEN: Self = Self([false, false, false, false, true]);
+    /// Of the plugins and skills only images, and the skills that are left with their descriptions: what the
+    /// button in Settings asks for.
+    pub const ONLY_IMAGEGEN: Self = Self([false, false, false, false, true, true]);
 
     /// Example: ONLY_IMAGEGEN.is_on(Plugins) -> false.
     pub fn is_on(&self, extra: CodexExtra) -> bool {
@@ -77,7 +96,7 @@ impl CodexExtras {
     }
 }
 
-/// Read the switches of the user's Codex. Blocking. Example: no config.toml -> all on, as Codex has it.
+/// Read the switches of the user's Codex. Blocking. Example: no config.toml -> all on but the descriptions, as Codex has it.
 pub fn load() -> Result<CodexExtras, String> {
     let path = path()?;
     let text = read(&path)?;
@@ -145,22 +164,21 @@ fn replace(path: &Path, text: &str) -> std::io::Result<()> {
     written
 }
 
-/// What a config says. Example: `[features]\nplugins = false` -> plugins off, the rest on.
+/// What a config says. Example: `[features]\nplugins = false` -> plugins off, the skills on, no descriptions.
 fn extras(doc: &DocumentMut) -> CodexExtras {
     CodexExtras(CodexExtra::ALL.map(|extra| {
-        match extra.skill() {
-            None => doc
+        if let Some((key, when_on, unset)) = extra.feature() {
+            return doc
                 .get("features")
                 .and_then(Item::as_table_like)
-                .and_then(|features| features.get("plugins"))
-                .and_then(Item::as_bool)
-                .unwrap_or(true),
-            Some(name) => entries(doc)
-                .into_iter()
-                .rfind(|entry| names(*entry, name))
-                .and_then(|entry| entry.get("enabled")?.as_bool())
-                .unwrap_or(true),
+                .and_then(|features| features.get(key)?.as_bool())
+                .map_or(unset, |says| says == when_on);
         }
+        entries(doc)
+            .into_iter()
+            .rfind(|entry| extra.skill().is_some_and(|name| names(*entry, name)))
+            .and_then(|entry| entry.get("enabled")?.as_bool())
+            .unwrap_or(true)
     }))
 }
 
@@ -173,13 +191,16 @@ fn apply(doc: &mut DocumentMut, want: CodexExtras, skills: &Path) {
         if now.is_on(extra) == on {
             continue;
         }
-        let Some(name) = extra.skill() else {
+        if let Some((key, when_on, _)) = extra.feature() {
             if doc.get("features").is_none() {
                 doc.insert("features", Item::Table(Table::new()));
             }
             if let Some(features) = doc["features"].as_table_like_mut() {
-                set(features, "plugins", on);
+                set(features, key, on == when_on);
             }
+            continue;
+        }
+        let Some(name) = extra.skill() else {
             continue;
         };
         let mut found = false;

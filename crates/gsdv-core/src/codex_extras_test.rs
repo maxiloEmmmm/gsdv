@@ -17,7 +17,7 @@ fn only_these_switches_change_and_the_rest_stays_as_written() {
     let after = edited(text, CodexExtras::ONLY_IMAGEGEN);
     assert_eq!(
         after,
-        "# mine\nmodel = \"m\"\n\n[features]\n\nhooks = true # keep\nplugins = false # off?\n\n[agents]\nn = 10\n\n[[skills.config]]\npath = \"/h/.codex/skills/.system/skill-creator/SKILL.md\"\nenabled = false\n\n[[skills.config]]\nname = \"own\"\nenabled = false\n\n[[skills.config]]\npath = \"/h/.codex/skills/.system/openai-docs/SKILL.md\"\nenabled = false\n\n[[skills.config]]\npath = \"/h/.codex/skills/.system/skill-installer/SKILL.md\"\nenabled = false\n"
+        "# mine\nmodel = \"m\"\n\n[features]\n\nhooks = true # keep\nplugins = false # off?\nomit_skill_descriptions = false\n\n[agents]\nn = 10\n\n[[skills.config]]\npath = \"/h/.codex/skills/.system/skill-creator/SKILL.md\"\nenabled = false\n\n[[skills.config]]\nname = \"own\"\nenabled = false\n\n[[skills.config]]\npath = \"/h/.codex/skills/.system/openai-docs/SKILL.md\"\nenabled = false\n\n[[skills.config]]\npath = \"/h/.codex/skills/.system/skill-installer/SKILL.md\"\nenabled = false\n"
     );
     // Asked for what is there: the same text.
     assert_eq!(edited(&after, CodexExtras::ONLY_IMAGEGEN), after);
@@ -27,11 +27,12 @@ fn only_these_switches_change_and_the_rest_stays_as_written() {
 fn an_empty_config_and_the_inline_forms_work_too() {
     assert_eq!(
         extras(&DocumentMut::new()),
-        CodexExtras([true; 5]),
+        CodexExtras([true; 6]).with(CodexExtra::Descriptions, false),
         "as Codex has it"
     );
     let on = edited("", CodexExtras::ONLY_IMAGEGEN);
-    edited(&on, CodexExtras([true; 5]));
+    edited(&on, CodexExtras([true; 6]));
+    edited(&on, CodexExtras([false; 6]));
     let inline = "features = { plugins = true }\nskills = { config = [{ name = \"imagegen\", enabled = false }] }\n";
     let after = edited(inline, CodexExtras::ONLY_IMAGEGEN);
     assert!(after.contains("{ name = \"imagegen\", enabled = true }"));

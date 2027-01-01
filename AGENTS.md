@@ -44,7 +44,7 @@ New UI work should follow the design assets in `docs/design/`: white/light surfa
 - `src/bin/gsdv-gui.rs`: desktop and CLI entrypoint.
 - `crates/gsdv-tui/`: terminal frontend library, run as `gsdv tui` (`make run-tui`).
 - `crates/gsdv-core/`: shared workspace services, NMK, Git CLI, PTY and workflow.
-- `crates/gsdv-core/src/codex_extras.rs`: the switches in Settings for what Codex brings along (plugins, built-in skills); kept only in Codex's own `config.toml`, edited key by key.
+- `crates/gsdv-core/src/codex_extras.rs`: the switches in Settings for what Codex brings along (plugins, built-in skills, whether the model gets the skill descriptions); kept only in Codex's own `config.toml`, edited key by key.
 - `crates/gsdv-core/src/nmk_ledger/`: the NMK v2 ledger of a workspace (NS, agents, bindings, document owners, changes, K declarations, questions, mail); pure methods, one writer module per field.
 - `crates/gsdv-core/src/nmk_cli/`: the `gsdv nmk` command set and its parser; the running gsdv handles each role's commands in `crates/gsdv-core/src/workspace/nmk/cmd/`.
 - `crates/gsdv-core/src/workspace/nmk/`: the NMK runtime: agent processes and their lifecycle, the inbox nudge, document change routing, per-change worktrees, `--cmd` verification, review and merge lanes.
