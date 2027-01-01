@@ -15,8 +15,8 @@ use crate::workspace::math_raster::{
 use crate::workspace::math_service::Typeset;
 use crate::workspace::theme;
 use eframe::egui::{
-    self, Color32, CursorIcon, FontId, Pos2, Rect, RichText, Role, ScrollArea, Sense, Ui, Vec2,
-    WidgetInfo, epaint::FontColorTransferFunction,
+    self, Color32, CursorIcon, FontId, Pos2, Rect, RichText, Role, Sense, Ui, Vec2, WidgetInfo,
+    epaint::FontColorTransferFunction,
 };
 use std::sync::Arc;
 
@@ -109,7 +109,7 @@ pub(crate) fn render_figure<T: Figure>(
         place(ui, width);
         return;
     }
-    ScrollArea::horizontal()
+    egui_antd::AntScrollArea::horizontal()
         .id_salt(("markdown-figure", T::FENCE, ordinal))
         .max_width(width)
         .show(ui, |ui| place(ui, outer.x));
@@ -166,7 +166,7 @@ pub(crate) fn paint_figure<T: Figure>(
     } else if response.clicked() && !ui.ctx().will_discard() {
         ui.ctx().copy_text(copy_text(T::FENCE, source));
     }
-    response.on_hover_ui(|ui| {
+    egui_antd::hint_with(response, "", None, |ui| {
         ui.label(RichText::new(source.trim_end_matches('\n')).font(FontId::monospace(13.0)));
         for note in item.hover_notes().iter().take(3) {
             ui.label(RichText::new(note).small().weak());

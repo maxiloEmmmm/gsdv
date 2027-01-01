@@ -3200,7 +3200,7 @@ pub(super) fn workflow_fragment_editor(
         .max(1.0);
     let desired_rows = (inner_height / row_height).floor().max(1.0) as usize;
     let mut ime_dirty = false;
-    ScrollArea::both()
+    egui_antd::AntScrollArea::both()
         .id_salt(("workflow-fragment-scroll", id_salt.clone()))
         .max_width(inner_width)
         .max_height(inner_height)
@@ -3266,7 +3266,7 @@ fn workflow_fragment_preview(
     preview_ui.set_clip_rect(inner_rect);
     preview_ui.scope(|ui| {
         ui.set_style(theme::markdown_style(theme_mode));
-        ScrollArea::both()
+        egui_antd::AntScrollArea::both()
             .id_salt(("workflow-fragment-preview-scroll", id_salt))
             .max_width(inner_rect.width())
             .max_height(inner_rect.height())

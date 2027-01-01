@@ -845,7 +845,7 @@ pub(super) fn workflow_column_markdown_preview(
     blocks: &[markdown_preview::MarkdownBlock],
     theme_mode: theme::ThemeMode,
 ) {
-    ScrollArea::vertical()
+    egui_antd::AntScrollArea::vertical()
         .max_height(ui.available_height().max(1.0))
         .auto_shrink([false, false])
         .show(ui, |ui| {

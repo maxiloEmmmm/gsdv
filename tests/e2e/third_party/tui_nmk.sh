@@ -7,7 +7,7 @@
 #      Documents / Machines and their rows;
 #   2. a click on an NS tab shows its main dialogue in the center, Enter starts it;
 #   3. the Documents tab's tree shows only unfinished nodes, folded until unfolded; a click on a
-#      node shows its document in the center;
+#      node shows its document in a panel, whose Edit opens the editor in the center;
 #   4. with the document's editor focused, opening N `>_` and typing reaches the N's input, not
 #      the hidden editor (§10.13);
 #      a step and a project edited there are saved on the spec branch, only their text; a step changed underneath is not overwritten and leaving the
@@ -65,8 +65,8 @@ LEDGER = {ns: {search: {label: 'Search'}},
           agents: {'c-search' => {ns: 'search', role: 'main', label: 'Search'},
                    'n1' => {ns: 'main', role: 'n', label: 'ui'},
                    'm1' => {ns: 'main', role: 'm', label: 'alpha'}},
-          # (With two NS a document is its M's.)
-          doc_owner: {'workspace' => 'm1'},
+          # (With two NS a document is its M's; only what is active is to do.)
+          doc_owner: {'workspace' => 'm1'}, doc_active: {'workspace' => true},
           branches: {repos: {'' => 'main'}}, serials: {n: 1, m: 1}}
 
 NmkV2Tui.run('tui-nmk', LEDGER) do |t|
@@ -118,11 +118,12 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.check(!text.include?('已完成步骤') && !text.include?('全部完成'), 'finished nodes are not in the tree', text)
   t.click_text('未完成步骤')
   t.find_text('未完成的说明。')
-  t.find_text(/未完成步骤 +\[F7 Back\]/)
+  t.find_text(%r{Root / app / work / 未完成步骤 .*\[×\]})
   puts 'ok document tree: unfinished only, folded, a node opens its document'
 
   # 4. The document's editor focused, then N opens: typing reaches the N (§10.13).
   t.click_text('[Edit]', offset: 1)
+  t.find_text(/未完成步骤 +\[F7 Back\]/)
   x, y, = t.find_text('未完成的说明。')
   t.click(x + 1, y)
   t.open('n1')
@@ -138,8 +139,10 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
 
   # 4b. The same editor saves a step and a project on the spec branch, and only their text.
   file = 'gsdv-spec/ps/p002.app/t001.task-work.md'
+  # From the document's panel, or in the center once it is there.
   edit = lambda do |after, typed|
-    t.click_text('[Edit]', offset: 1)
+    t.click_text(t.screen.include?('[Edit] [Agent]') ? '[Edit] [Agent]' : '[Edit]', offset: 1)
+    t.find_text('[Exit Markdown]')
     # The preview shows the same text on another line until the editor is painted.
     x, y, = t.wait_for('the editor in place') do
       at = t.find_text(after)
@@ -156,7 +159,7 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.click_text('[Save]', offset: 1)
   t.wait_for('the step on main') { t.on_main(file) == TASK.sub('未完成的说明。', '未完成的说明。more') }
   t.wait_for('the draft clean') { !t.screen.include?('*') }
-  t.click_text('[Preview]', offset: 1)
+  t.keys('F7')
   t.click_text('▾ app', offset: 2)
   t.find_text('项目说明。')
   edit.call('项目说明。', 'extra')
@@ -166,6 +169,7 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   puts 'ok a step and a project are saved from the document editor'
 
   # 4c. Changed underneath: refused, the draft stays; leaving it asks, Discard shows the new text.
+  t.keys('F7')
   t.click_text('未完成步骤')
   t.find_text('未完成的说明。more')
   edit.call('未完成的说明。more', 'draft')
@@ -183,9 +187,16 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.find_text('别人改过的说明。')
 
   # 4d. A case added to a finished step: it gets its ID, the step is unticked and to do again.
+  edit.call('别人改过的说明。', '')
   t.add_files(file => t.on_main(file).sub('## [ ]bbbbb2', '## [x]bbbbb2'))
   t.click_text('[Preview]', offset: 1)
-  todo = -> { t.run('c-main', ['todo'])['out'] }
+  # Asked every 2 s: an agent may read only 20 times a minute, and a refused read lists nothing.
+  todo = lambda do
+    sleep 2
+    row = t.run('c-main', ['todo'])
+    t.check(row['status'].zero?, 'todo answers', row)
+    row['out']
+  end
   t.wait_for('the finished step off the list') { !todo.call.include?('bbbbb2') }
   edit.call('别人改过的说明。', '')
   t.keys('Enter', 'Enter', '### 需要验证如下', 'Enter', '#### 空文件 case', 'Enter', '报错并退出。')
@@ -218,11 +229,12 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.keys('F7')
   t.click_text('未完成步骤')
   t.find_text('未完成的说明。')
-  t.click_text('[Preview]', offset: 1)
+  t.click_text('[×]', offset: 1)
   puts 'ok a step changed underneath keeps the draft and the new version'
 
   # 5. halt shows the pause; Confirm resume lifts it.
-  t.open('m1')
+  # The document changes above already started its M; otherwise it is opened here.
+  t.open('m1') unless t.pids('m1').last && t.alive?(t.pids('m1').last)
   row = t.run('m1', ['halt', '磁盘满'])
   t.check(row['status'].zero?, 'm1 halt', row)
   t.saved('the pause') { |l| l['environment_pause'] }
@@ -304,11 +316,23 @@ STEPS = <<~MD
   ## [ ]sb0002 Beta
   Beta 的说明。
 
+  ### 需要验证如下
+  #### Beta case {#c002}
+  可用。
+
   ## [ ]sc0003 Gamma
   Gamma 的说明。
 
+  ### 需要验证如下
+  #### Gamma case {#c003}
+  可用。
+
   ## [ ]sd0004 Delta
   Delta 的说明。
+
+  ### 需要验证如下
+  #### Delta case {#c004}
+  可用。
 
   ## [x]se0005 Epsilon
   Epsilon 的说明。
@@ -408,11 +432,11 @@ NmkV2Tui.run('tui-overview', PAST) do |t|
   t.find_text(/ Main ●1 +Search ●1/)
   puts 'ok the open page follows: develop, failed, asked'
 
-  # The click on it is the 待确认 click.
+  # The click on it is the 待确认 click: the N of its document talks it over.
   t.click(asked[0] + 2, asked[1])
-  t.find_text('Main dialogue (c-main)')
-  t.wait_for('journal: d1 sent') { t.events('pending').last&.values_at('questions', 'agent') == [['d1'], 'c-main'] }
-  t.check(t.run('c-main', ['answer', 'd1', '改名'])['status'].zero?, 'c-main answers d1')
+  t.find_text('task · work (n1)')
+  t.wait_for('journal: d1 sent') { t.events('pending').last&.values_at('questions', 'agent') == [['d1'], 'n1'] }
+  t.check(t.run('n1', ['answer', 'd1', '改名'])['status'].zero?, 'n1 answers d1')
   t.keys('F7')
   open_page.call
   t.wait_for('no question on the page') { !t.screen.include?('For you:') }
@@ -462,11 +486,12 @@ NmkV2Tui.run('tui-many', MANY) do |t|
   t.keys('F7')
   t.tab('main', 'N')
   t.find_text(/▾ workspace .*>_/)
-  t.find_text(/▸ 任务0 +1 .*>_/)
+  # 导入 stands first and fills the list, 导出 is below its end.
+  t.find_text(/▸ 任务40 +1 .*>_/)
   t.check(!upper.().include?('第一步'), 'tasks start closed', t.screen)
   # The caret folds a row, the row itself opens its document.
-  t.click_text(/▾ 导出 /)
   t.click_text(/▾ 导入 /)
+  t.click_text(/▾ 导出 /)
   t.find_text(/▸ 导出 +40 .*>_/)
   t.find_text(/n1 · ui +○ >_/)
   t.check(t.ledger['agents'].size == 3, 'a caret creates nothing', t.ledger['agents'].keys)
@@ -475,17 +500,17 @@ NmkV2Tui.run('tui-many', MANY) do |t|
   t.check(ledger['agents']['n2'].values_at('label', 'node') == ['导出', 'workspace#p002'], 'the N of the project itself', ledger['agents']['n2'])
   t.find_text('project · 导出 (n2)')
   t.wait_for('its role prompt') { File.size?(t.peer('n2', '.json')) && t.role('n2')[1].include?('你是这份 project 文档的 N：workspace#p002「导出」') }
-  # The keyboard: Right enters the rows (workspace, shop, 导入) and unfolds the one under the cursor,
+  # The keyboard: Right enters the rows (two filters, workspace, shop, 导入) and unfolds the one under the cursor,
   # also one with an N; Left folds, then goes back to the tabs; PageDown goes through the tasks.
   t.keys('F7')
   t.tab('main', 'N')
-  t.keys('Right', 'Down', 'Down', 'Right')
+  t.keys('Right', *['Down'] * 4, 'Right')
   t.find_text(/ 任务40 .*>_/)
   t.keys('Left', 'Left', 'Down')
   t.wait_for('tab M by keys') { t.highlighted.any?(/\A›M +\z/) && t.screen.include?('m1 · alpha') }
   t.keys('Up', 'Up', 'Left', 'Right')
   t.wait_for('the only NS under the cursor') { t.highlighted.first.start_with?('›○ Main') && t.shown_ns == 'Main' }
-  t.keys('Down', 'Down', 'Down')
+  t.keys(*['Down'] * 5)
   t.wait_for('folded again') { !upper.().include?('任务40') }
   t.keys('Down', 'Right')
   t.find_text(/ 任务0 .*>_/)
@@ -540,10 +565,13 @@ NmkV2Tui.run('tui-ns', TWELVE) do |t|
   t.wait_for('NS b1') { t.shown_ns == '权限与登录改造' }
   t.check(t.ns_counts('b1') == '?1 ↻1 !', 'its counts and its mark', t.screen)
   t.check(t.events('start').empty?, 'choosing an NS starts nothing', t.events('start'))
-  # Down enters its rows, Up returns, Enter opens its main dialogue.
+  # Down enters its rows, Up returns, Enter goes to its main dialogue, Enter there starts it.
   t.keys('Down')
   t.wait_for('the first row under the cursor') { t.highlighted.none?(/›/) && t.highlighted.size > 3 }
   t.keys('Up', 'Enter')
+  sleep 0.3
+  t.check(t.pids('c-b1').empty?, 'the first Enter starts nothing')
+  t.keys('Enter')
   t.wait_for('c-b1 started') { t.pids('c-b1').size == 1 }
   t.find_text('Main dialogue (c-b1)')
   puts 'ok 12 NS: two lines, the chosen one in sight, wheel, arrows, keys, counts'
@@ -555,7 +583,8 @@ NmkV2Tui.run('tui-ns', TWELVE) do |t|
     open.call
     t.find_text('Quick actions')
     panel = t.screen.lines.filter_map { |line| line[/│( .* )│/, 1] }.join("\n")
-    got = known.select { |entry| panel.match?(/(?<![\w ] )(?<!\w)#{Regexp.escape(entry)}(?! ?\w)/) }
+    # The entries' names stand in a grid, far apart.
+    got = known & panel.split(/\s{2,}|\n/)
     t.check(got.sort == want.sort, "the menu #{place}", [got, t.screen])
     t.keys('Escape')
     t.wait_for('the menu closed') { !t.screen.include?('Quick actions') }
@@ -569,7 +598,7 @@ NmkV2Tui.run('tui-ns', TWELVE) do |t|
   menu.call('on an NS with its main dialogue running', agent + own) { t.right_click(*t.ns_at('b1')) }
   t.keys('F7')
   menu.call('on empty center', own) { t.right_click(110, 20) }
-  menu.call('on a pending row', own) { t.right_click(*t.find_text(/d1 m1/)[0, 2]) }
+  menu.call('on a pending row', own) { t.right_click(*t.find_text(/d1 in talk m1/)[0, 2]) }
   t.keys('Home', 'Enter')
   t.find_text('Main dialogue (c-main)')
   t.keys('F7')
@@ -577,7 +606,7 @@ NmkV2Tui.run('tui-ns', TWELVE) do |t|
   menu.call("on n1's row", ['Start', 'New session…'] + own) { t.right_click(*t.find_text(/n1 · ui/)[0, 2]) }
   sleep 0.3
   menu.call('with m on the tab column', own) { t.keys('m') }
-  menu.call('with m on the NS', agent + own) { t.keys('Up', 'm') }
+  menu.call('with m on an NS whose main dialogue is down', ['Start', 'New session…'] + own) { t.keys('Up', 'm') }
   t.nmk_menu('Overview')
   t.find_text(/│ Overview   Main /)
   menu.call('on the overview', own) { t.right_click(110, 20) }

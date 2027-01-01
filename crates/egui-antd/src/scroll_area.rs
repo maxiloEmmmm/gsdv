@@ -89,6 +89,12 @@ impl AntScrollArea {
         self
     }
 
+    /// Choose what scrolls, for example the wheel and the bar but no drag of the content.
+    pub fn scroll_source(mut self, source: egui::scroll_area::ScrollSource) -> Self {
+        self.area = self.area.scroll_source(source);
+        self
+    }
+
     /// Hide both overlays on compact surfaces, for example horizontally scrolling tabs.
     pub fn show_scrollbars(mut self, show: bool) -> Self {
         self.show_bars = show;
@@ -98,6 +104,16 @@ impl AntScrollArea {
     /// Lay out scrollable content, for example a group of form controls.
     pub fn show<R>(self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> ScrollAreaOutput<R> {
         self.show_with(ui, |area, ui| area.show(ui, contents))
+    }
+
+    /// Lay out content that knows which part of it shows, for example a long document that skips the
+    /// blocks outside.
+    pub fn show_viewport<R>(
+        self,
+        ui: &mut Ui,
+        contents: impl FnOnce(&mut Ui, egui::Rect) -> R,
+    ) -> ScrollAreaOutput<R> {
+        self.show_with(ui, |area, ui| area.show_viewport(ui, contents))
     }
 
     /// Lay out only visible fixed-height rows, for example a long font list.

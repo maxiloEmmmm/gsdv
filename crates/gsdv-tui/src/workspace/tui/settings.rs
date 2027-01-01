@@ -7,7 +7,7 @@ use gsdv_core::codex_extras::{CodexExtra, CodexExtras};
 const CODEX_FIELDS: usize = 7;
 
 /// 构造与 GUI 共享同一份持久化数据的设置表单：网络代理、网页的密码（空着就不用登录）、
-/// Codex 自带的东西各自的开关（直接改 Codex 的 config.toml）。
+/// Codex 插件和内置 skill 各自的开关（直接改 Codex 的 config.toml）。
 ///
 /// 适用场景：底栏 Settings。示例：已启用 SOCKS 代理 -> 表单回显 On 与原 URL。
 pub(super) fn network_settings_form(app: &WorkspaceApp) -> FormDialog {
@@ -47,7 +47,7 @@ pub(super) fn network_settings_form(app: &WorkspaceApp) -> FormDialog {
         error: None,
     };
     let heading = |more: &str| FormField::Section {
-        label: format!("{} · {more}", tr("Codex extras")),
+        label: format!("{} · {more}", tr("Codex")),
     };
     match &app.ctl.codex_extras {
         Some(Ok(now)) => {

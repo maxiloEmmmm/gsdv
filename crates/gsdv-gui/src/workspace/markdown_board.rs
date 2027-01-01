@@ -495,7 +495,7 @@ fn notes(ui: &mut Ui, notes: &[String]) {
         count => format!("ⓘ {count} parts are not drawn"),
     };
     let line = ui.label(RichText::new(words).small().weak());
-    line.on_hover_ui(|ui| {
+    egui_antd::hint_with(line, &notes.join("\n"), None, |ui| {
         for note in notes.iter().take(12) {
             ui.label(RichText::new(note).small());
         }
@@ -586,7 +586,8 @@ fn browse(
         Some(_) => response.on_hover_cursor(CursorIcon::PointingHand),
         None => response,
     };
-    response.on_hover_ui_at_pointer(|ui| {
+    let at = response.hover_pos();
+    egui_antd::hint_with(response, "", at, |ui| {
         if let Some(title) = title {
             ui.label(title);
         }

@@ -186,6 +186,8 @@ pub struct Button<'a> {
     shape: ButtonShape,
     /// Whether to occupy all available parent width.
     block: bool,
+    /// Whether the label stands at the left end and the icon at the right, as in a choice's field.
+    field: bool,
     /// Whether to draw on a transparent background.
     ghost: bool,
     /// Official vector icon, if present.
@@ -314,6 +316,7 @@ impl<'a> Button<'a> {
             auto_insert_space: None,
             shape: ButtonShape::Default,
             block: false,
+            field: false,
             ghost: false,
             icon: None,
             icon_placement: IconPlacement::Start,
@@ -402,6 +405,14 @@ impl<'a> Button<'a> {
     pub fn shape(mut self, shape: ButtonShape) -> Self {
         self.shape = shape;
         self
+    }
+
+    /// Stand like the field of a choice: the label at the left end, its trailing icon at the right.
+    /// Example: a font picker, "Menlo          ▾".
+    pub fn field(mut self) -> Self {
+        self.field = true;
+        self.icon_placement = IconPlacement::End;
+        self.block(true)
     }
 
     /// Occupy the available parent width. Example: `.block(true)`.
@@ -973,17 +984,31 @@ impl Widget for Button<'_> {
         }
 
         let text_width = label.width;
-        let content_left = rect.center().x - (text_width + indicator_width) * 0.5;
+        let inset = (rect.height() * 0.35).round();
+        let content_left = match self.field {
+            true => rect.left() + inset,
+            false => rect.center().x - (text_width + indicator_width) * 0.5,
+        };
         let start = self.icon_placement == IconPlacement::Start;
         let text_position = pos2(
             content_left + if start { indicator_width } else { 0.0 },
             rect.center().y - label.galley.size().y * 0.5,
         );
+        let mut shown = rect;
+        if self.field {
+            // A long label ends before the icon.
+            shown.max.x -= inset + indicator_width;
+        }
         painter
-            .with_clip_rect(rect)
+            .with_clip_rect(shown)
             .galley(text_position, label.galley, paint.text);
         let center = pos2(
-            content_left + icon_size * 0.5 + if start { 0.0 } else { text_width + gap },
+            match self.field {
+                true => rect.right() - inset - icon_size * 0.5,
+                false => {
+                    content_left + icon_size * 0.5 + if start { 0.0 } else { text_width + gap }
+                }
+            },
             rect.center().y,
         );
         if let Some(icon) = icon {

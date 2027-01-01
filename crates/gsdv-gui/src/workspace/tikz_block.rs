@@ -54,9 +54,9 @@ pub(crate) fn render_tikz_block(
         MathView::Pending => render_code_block(ui, Some("tikz"), &block.source, width, mode),
         MathView::Failed(MathError::Incomplete(diagnostic)) => {
             let note = format!("incomplete: {}", diagnostic.message);
-            ui.scope(|ui| render_code_block(ui, Some("tikz"), &block.source, width, mode))
-                .response
-                .on_hover_text(note);
+            let code =
+                ui.scope(|ui| render_code_block(ui, Some("tikz"), &block.source, width, mode));
+            egui_antd::hint(code.response, &note);
         }
         MathView::Failed(error) => {
             render_error_box(ui, ERROR_TITLE, &error_message(block, error), width, mode);
@@ -65,9 +65,9 @@ pub(crate) fn render_tikz_block(
         }
         MathView::Unavailable(reason) => {
             let note = format!("TikZ rendering unavailable: {reason}");
-            ui.scope(|ui| render_code_block(ui, Some("tikz"), &block.source, width, mode))
-                .response
-                .on_hover_text(note);
+            let code =
+                ui.scope(|ui| render_code_block(ui, Some("tikz"), &block.source, width, mode));
+            egui_antd::hint(code.response, &note);
         }
     }
 }

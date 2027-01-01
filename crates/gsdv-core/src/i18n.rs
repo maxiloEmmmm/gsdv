@@ -663,7 +663,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         }
         "Listen address" => "监听地址",
         "Port" => "端口",
-        "Codex extras" => "Codex 自带的东西",
         "Plugins" => "插件",
         "Plugins (pages, sites, pets, sound, video…)" => "插件（网页、建站、宠物、声音、视频…）",
         "openai-docs (OpenAI documentation)" => "openai-docs（查 OpenAI 文档）",
@@ -698,7 +697,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Default fonts" => "默认字体",
         "Terminal" => "终端",
         "Markdown editor" => "Markdown 编辑器",
-        "Primary font" => "主字体",
         "Fallback font" => "备用字体",
         "Network proxy" => "网络代理",
         "Enable proxy" => "启用代理",
@@ -956,6 +954,7 @@ fn chinese_text(source: &'static str) -> &'static str {
         "workspace" => "工作区",
         "Automatic" => "自动",
         "Use default" => "使用默认",
+        "System font" => "系统字体",
         "Monospace" => "等宽",
         "Proportional" => "比例",
         "System fonts" => "系统字体",
@@ -1674,7 +1673,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         }
         "Listen address" => "待ち受けアドレス",
         "Port" => "ポート",
-        "Codex extras" => "Codex 付属の機能",
         "Plugins" => "プラグイン",
         "Plugins (pages, sites, pets, sound, video…)" => {
             "プラグイン（ページ、サイト、ペット、音声、動画…）"
@@ -1711,7 +1709,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Default fonts" => "既定フォント",
         "Terminal" => "ターミナル",
         "Markdown editor" => "Markdown エディタ",
-        "Primary font" => "メインフォント",
         "Fallback font" => "代替フォント",
         "Network proxy" => "ネットワークプロキシ",
         "Enable proxy" => "プロキシを有効化",
@@ -1989,6 +1986,7 @@ fn japanese_text(source: &'static str) -> &'static str {
         "workspace" => "ワークスペース",
         "Automatic" => "自動",
         "Use default" => "既定を使用",
+        "System font" => "システムフォント",
         "Monospace" => "等幅",
         "Proportional" => "プロポーショナル",
         "System fonts" => "システムフォント",

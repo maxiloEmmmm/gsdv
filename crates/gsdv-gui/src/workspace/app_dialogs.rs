@@ -4,7 +4,7 @@
 //! 等界面业务；主 app 文件只负责状态拥有、事件调度和顶层渲染编排。
 
 use super::app_dialog_forms::*;
-use super::app_settings::settings_number;
+use super::app_settings::{settings_field, settings_number};
 use super::*;
 use egui_antd::{TextKind, typography};
 use gsdv_core::nmk_view::NmkAction;
@@ -1866,7 +1866,6 @@ pub(super) fn font_settings_editor(
             false,
             language,
         );
-        ui.add_space(4.0);
         changed |= font_surface_settings_editor(
             ui,
             i18n::text(language, "Agent"),
@@ -1877,7 +1876,6 @@ pub(super) fn font_settings_editor(
             true,
             language,
         );
-        ui.add_space(4.0);
         changed |= font_surface_settings_editor(
             ui,
             i18n::text(language, "Terminal"),
@@ -1888,7 +1886,6 @@ pub(super) fn font_settings_editor(
             true,
             language,
         );
-        ui.add_space(4.0);
         changed |= font_surface_settings_editor(
             ui,
             i18n::text(language, "Markdown editor"),
@@ -1903,6 +1900,14 @@ pub(super) fn font_settings_editor(
     changed
 }
 
+/// Width of a font's field, as wide as the other choices in the settings.
+const FONT_PICKER: f32 = 180.0;
+
+/// Width of the list that opens from it, for long font names.
+const FONT_LIST: f32 = 280.0;
+
+/// The font and size of one surface in a row, and its fallback font in the next one unless it uses the
+/// default. Example: Agent -> "Agent" [Use default ▾] [14 px].
 fn font_surface_settings_editor(
     ui: &mut Ui,
     label: &str,
@@ -1918,54 +1923,39 @@ fn font_surface_settings_editor(
         settings.family = data::FontFamilySetting::Monospace;
         changed = true;
     }
-    ui.vertical(|ui| {
-        typography(ui, TextKind::Secondary, label);
-        typography(
+    settings_field(ui, label, |ui| {
+        changed |= primary_font_picker(
             ui,
-            TextKind::Secondary,
-            i18n::text(language, "Primary font"),
+            label,
+            settings,
+            system_fonts,
+            filter,
+            allow_default,
+            FONT_PICKER,
+            language,
         );
-        ui.horizontal(|ui| {
-            ui.set_min_height(28.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                changed |= settings_number(
-                    ui,
-                    i18n::text(language, "Font size"),
-                    &mut settings.size,
-                    9.0..=28.0,
-                    0.25,
-                    " px",
-                );
-                let combo_width = ui.available_width().max(120.0);
-                changed |= primary_font_picker(
-                    ui,
-                    label,
-                    settings,
-                    system_fonts,
-                    filter,
-                    allow_default,
-                    combo_width,
-                    language,
-                );
-            });
-        });
-        if settings.family == data::FontFamilySetting::Default {
-            settings.system_name = None;
-            settings.system_path = None;
-            settings.fallback_system_name = None;
-            settings.fallback_system_path = None;
-            settings.fallback_picked = false;
-        } else {
-            ui.add_space(4.0);
-            typography(
-                ui,
-                TextKind::Secondary,
-                i18n::text(language, "Fallback font"),
-            );
+        changed |= settings_number(
+            ui,
+            i18n::text(language, "Font size"),
+            &mut settings.size,
+            9.0..=28.0,
+            0.25,
+            " px",
+        );
+    });
+    if settings.family == data::FontFamilySetting::Default {
+        settings.system_name = None;
+        settings.system_path = None;
+        settings.fallback_system_name = None;
+        settings.fallback_system_path = None;
+        settings.fallback_picked = false;
+    } else {
+        let fallback = i18n::text(language, "Fallback font");
+        settings_field(ui, &format!("    {fallback}"), |ui| {
             changed |=
                 fallback_font_picker(ui, label, settings, system_fonts, fallback_filter, language);
-        }
-    });
+        });
+    }
     settings.size = settings.size.clamp(9.0, 28.0);
     changed
 }
@@ -1984,7 +1974,7 @@ fn primary_font_picker(
     font_picker_popup(
         ui,
         (label, "primary-font"),
-        &font_surface_label(settings),
+        &font_surface_label(settings, language),
         width,
         |ui| {
             font_filter_search_box(ui, filter, i18n::text(language, "filter fonts"));
@@ -2049,11 +2039,11 @@ fn font_picker_popup(
 ) -> bool {
     let trigger = ui
         .push_id(id, |ui| {
-            let mut button = egui_antd::Button::new(current).block(true);
+            let mut button = egui_antd::Button::new(current);
             if let Some(down) =
                 egui_antd::OfficialIcon::find("down", egui_antd::IconStyle::Outlined)
             {
-                button = button.icon(down, egui_antd::IconPlacement::End);
+                button = button.icon(down, egui_antd::IconPlacement::End).field();
             }
             ui.add_sized(
                 [
@@ -2075,7 +2065,7 @@ fn font_picker_popup(
         egui_antd::PopupBehavior::default(),
         None,
         |ui| {
-            ui.set_width((width - 24.0).max(120.0));
+            ui.set_width(FONT_LIST);
             content(ui)
         },
     )
@@ -2159,8 +2149,8 @@ fn fallback_font_picker(
     font_picker_popup(
         ui,
         (label, "fallback-font"),
-        &fallback_font_surface_label(settings),
-        ui.available_width().max(120.0),
+        &fallback_font_surface_label(settings, language),
+        FONT_PICKER,
         |ui| {
             font_filter_search_box(ui, filter, i18n::text(language, "filter fallback fonts"));
             if egui_antd::menu_option(
@@ -2207,20 +2197,25 @@ fn font_family_setting_label(family: data::FontFamilySetting) -> &'static str {
     }
 }
 
-fn fallback_font_surface_label(settings: &data::FontSurfaceSettings) -> String {
+/// The chosen fallback font. Example: none chosen -> "Automatic" (自动).
+fn fallback_font_surface_label(
+    settings: &data::FontSurfaceSettings,
+    language: AppLanguage,
+) -> String {
     settings
         .fallback_system_name
         .clone()
-        .unwrap_or_else(|| "Automatic".to_string())
+        .unwrap_or_else(|| i18n::text(language, "Automatic").to_owned())
 }
 
-fn font_surface_label(settings: &data::FontSurfaceSettings) -> String {
+/// The chosen font. Example: the default's -> "Use default" (使用默认).
+fn font_surface_label(settings: &data::FontSurfaceSettings, language: AppLanguage) -> String {
     match settings.family {
         data::FontFamilySetting::System => settings
             .system_name
             .clone()
-            .unwrap_or_else(|| "System font".to_string()),
-        family => font_family_setting_label(family).to_string(),
+            .unwrap_or_else(|| i18n::text(language, "System font").to_owned()),
+        family => i18n::text(language, font_family_setting_label(family)).to_owned(),
     }
 }
 

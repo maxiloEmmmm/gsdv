@@ -52,6 +52,8 @@ pub(super) struct NmkTui {
     focus: Focus,
     /// The center as the last sync saw it, e.g. Agent("n1").
     seen: Center,
+    /// The agent the left part's keys brought to the center: shown, not typed to, e.g. "c-shop".
+    passed: Option<String>,
     /// Entries a key or click asked to see in the quick actions panel, e.g. m1's and the view's.
     asked: Option<Vec<MenuItem>>,
 }
@@ -140,8 +142,13 @@ impl NmkTui {
         if center == Center::Empty && self.seen != Center::Empty {
             self.focus = Focus::List;
         }
-        // An agent opens, also the one restored at gsdv's start: the user types to it.
-        if self.seen == Center::Empty && center.agent().is_some() {
+        // An agent opens, also the one restored at gsdv's start: the user types to it. One the
+        // left part's keys only came by leaves them the keyboard.
+        let opened = center
+            .agent()
+            .filter(|_| self.seen == Center::Empty)
+            .filter(|id| self.passed.as_deref() != Some(*id));
+        if opened.is_some() {
             self.focus = Focus::Center;
         }
         // The menu opened the overview.
@@ -733,20 +740,26 @@ impl NmkTui {
         let (ns, tab) = (&self.side.ns, self.side.tab);
         let agent = app.ctl.workspace.nmk_come_back(&self.workspace, ns, tab);
         if let Some(id) = agent {
+            self.passed = Some(id.clone());
             self.act(NmkAction::ReturnTo(id), app);
         }
     }
 
     /// The user switched to the NS that shows now: what the center had of it last shows again, with
-    /// its tab, else its main dialogue. Example: n5 opened in Main, a look at Shop, Main -> n5.
+    /// its tab, else its main dialogue; by keys, the keyboard stays in the left part.
+    /// Example: n5 opened in Main, a look at Shop, Main -> n5.
     fn come_to_ns(&mut self, app: &mut WorkspaceApp) {
         let ns = self.side.ns.clone();
         let action = match app.ctl.workspace.nmk_back_to_ns(&self.workspace, &ns) {
             Some((id, tab)) => {
                 self.side.show_tab(tab);
+                self.passed = Some(id.clone());
                 NmkAction::ReturnTo(id)
             }
-            None => NmkAction::OpenNs(ns),
+            None => {
+                self.passed = self.agent_of(&Hit::Ns(ns.clone()));
+                NmkAction::OpenNs(ns)
+            }
         };
         self.act(action, app);
     }
@@ -832,6 +845,7 @@ impl NmkTui {
             Center::Empty => {}
         }
         self.pane = Pane::default();
+        self.passed = None;
         self.focus = Focus::List;
     }
 

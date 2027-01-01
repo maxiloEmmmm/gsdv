@@ -109,7 +109,7 @@ impl GsdvGuiApp {
                                     let mut math_requests = Vec::new();
                                     let next_scroll_y = ui.scope(|ui| {
                                         ui.set_style(theme::markdown_style(theme_mode));
-                                        let output = ScrollArea::vertical()
+                                        let output = egui_antd::AntScrollArea::vertical()
                                             .id_salt("workspace-preview")
                                             .vertical_scroll_offset(scroll_y)
                                             .max_width(preview_width)
@@ -307,7 +307,7 @@ impl GsdvGuiApp {
                                         workspace_index,
                                         document.path.as_deref(),
                                     );
-                                    let output = ScrollArea::vertical()
+                                    let output = egui_antd::AntScrollArea::vertical()
                                         .id_salt("workspace-editor")
                                         .vertical_scroll_offset(scroll_y)
                                         .max_width(editor_width)
@@ -574,7 +574,7 @@ pub(super) fn markdown_outline_panel(
                 });
             });
             ui.add_space(6.0);
-            ScrollArea::both()
+            egui_antd::AntScrollArea::both()
                 .id_salt(("markdown-document-outline", active_workspace, page_id))
                 .max_width(ui.available_width())
                 .max_height(ui.available_height())

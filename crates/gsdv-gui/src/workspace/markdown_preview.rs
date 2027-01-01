@@ -1377,7 +1377,10 @@ fn render_inline(
     if let Some(pointer) = response.hover_pos()
         && let Some(note) = inline_math.note_at(galley.cursor_from_pos(pointer - origin).index.0)
     {
-        response.on_hover_text_at_pointer(note.to_string());
+        let note = note.to_string();
+        egui_antd::hint_with(response, &note, Some(pointer), |ui| {
+            ui.label(RichText::new(&note).small());
+        });
     }
 }
 

@@ -185,9 +185,9 @@ fn tabs(
         egui::pos2(right.min_rect().left() - 12.0, rect.bottom()),
     );
     let mut area = ui.new_child(egui::UiBuilder::new().max_rect(left));
-    ScrollArea::horizontal()
+    egui_antd::AntScrollArea::horizontal()
         .id_salt("nmk-overview-tabs")
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show_scrollbars(false)
         .show(&mut area, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -301,7 +301,7 @@ fn timeline(
             ui.painter().vline(x as f32, body.top()..=end, grid);
         }
     }
-    ScrollArea::vertical()
+    egui_antd::AntScrollArea::vertical()
         .id_salt(("nmk-overview-rows", &ns.id))
         .auto_shrink([false, false])
         // A drag moves time; rows scroll with the wheel and the bar.

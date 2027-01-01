@@ -15,7 +15,8 @@ mod anchored;
 mod confirm;
 mod modal_style;
 pub use anchored::{
-    PopupBehavior, PopupInsetShadow, popover_on, tooltip_content_with, tooltip_with,
+    PopupBehavior, PopupInsetShadow, hint, hint_with, popover_on, tooltip_content_with,
+    tooltip_with,
 };
 pub use confirm::{ConfirmOptions, modal_confirm, modal_confirm_with_footer};
 pub use modal_style::ModalStyle;

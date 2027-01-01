@@ -10,8 +10,8 @@ use crate::workspace::math_paint::{self, Formula, FormulaSource, MathPaint};
 use crate::workspace::math_raster;
 use crate::workspace::theme;
 use eframe::egui::{
-    self, Color32, FontId, Frame, Label, Margin, Pos2, RichText, ScrollArea, Sense, Stroke,
-    TextFormat, Ui, Vec2, text::LayoutJob,
+    self, Color32, FontId, Frame, Label, Margin, Pos2, RichText, Sense, Stroke, TextFormat, Ui,
+    Vec2, text::LayoutJob,
 };
 use std::sync::Arc;
 use texmath::MathError;
@@ -73,8 +73,10 @@ pub(crate) fn render_math_block(
                 mode,
             )
         }
-        MathView::Unavailable(reason) => render_source(ui, &block.source, "", width, mode)
-            .on_hover_text(format!("formula rendering unavailable: {reason}")),
+        MathView::Unavailable(reason) => egui_antd::hint(
+            render_source(ui, &block.source, "", width, mode),
+            &format!("formula rendering unavailable: {reason}"),
+        ),
     };
 }
 
@@ -144,7 +146,7 @@ fn render_display(
     if line_width <= width {
         return paint(ui, width);
     }
-    ScrollArea::horizontal()
+    egui_antd::AntScrollArea::horizontal()
         .id_salt(("markdown-math-display", block.ordinal))
         .max_width(width)
         .show(ui, |ui| paint(ui, line_width))
@@ -223,7 +225,7 @@ fn render_error(
         })
         .response;
     match note {
-        Some(note) => response.on_hover_text(note),
+        Some(note) => egui_antd::hint(response, &note),
         None => response,
     }
 }

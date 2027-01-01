@@ -641,7 +641,7 @@ fn render_static(
             diagram::paint(ui.painter(), layout, Transform { origin, scale }, mode);
         }
     } else {
-        egui::ScrollArea::horizontal()
+        egui_antd::AntScrollArea::horizontal()
             .id_salt(("diagram-scroll", id))
             .max_width(width)
             .auto_shrink([false, true])

@@ -49,6 +49,6 @@ pub(super) fn pause_line(
             break;
         }
     }
-    over.on_hover_text(format!("{line}\n{note}"));
+    egui_antd::hint(over, &format!("{line}\n{note}"));
     ui.add_space(6.0);
 }

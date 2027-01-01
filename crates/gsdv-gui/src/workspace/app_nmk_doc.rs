@@ -117,7 +117,7 @@ impl GsdvGuiApp {
         };
         let theme_mode = self.ctl.workspace.theme_mode;
         let page = ui.available_height().max(1.0);
-        ScrollArea::vertical()
+        egui_antd::AntScrollArea::vertical()
             .id_salt(("nmk-revision", revision.row.id))
             .max_height(page)
             .auto_shrink([false, false])

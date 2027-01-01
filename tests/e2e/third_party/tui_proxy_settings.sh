@@ -86,7 +86,7 @@ for _ in $(seq 1 200); do
 done
 pane="$(tmux_capture "$socket_name" "$target")"
 for label in 'Network Proxy' 'Enable proxy' 'Proxy URL' 'Mirror protocol' 'Additional no_proxy' 'Web password' \
-  'Codex extras' 'for new chats' 'Plugins ' 'openai-docs' 'skill-creator' 'skill-installer' 'imagegen ' 'Skill texts '; do
+  'for new chats' 'Plugins ' 'openai-docs' 'skill-creator' 'skill-installer' 'imagegen ' 'Skill texts '; do
   grep -F "$label" <<<"$pane" >/dev/null || {
     printf 'FAIL: proxy form is missing %s\n%s\n' "$label" "$pane" >&2
     exit 1

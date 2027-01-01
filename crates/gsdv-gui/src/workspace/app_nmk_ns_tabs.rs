@@ -4,7 +4,7 @@
 //! NS at the right end ([`NsLines`]).
 use super::app_nmk::NmkGui;
 use super::app_nmk_overview::{line, put};
-use super::app_nmk_rows::{faint, hint, outlined};
+use super::app_nmk_rows::{faint, outlined};
 use super::app_nmk_side::{Hit, hides_bar, live_color, live_icon};
 use super::*;
 use egui::{Align2, FontId, Sense, pos2, vec2};
@@ -200,7 +200,7 @@ fn tab(
         .replace("{asked}", &ns.pending.len().to_string())
         .replace("{open}", &ns.in_flight.len().to_string());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    hint(response, &told);
+    egui_antd::hint(response, &told);
 }
 
 /// The count of NS hidden above or below, with an arrow. Example: ("down", 6) -> "⌄ 6".

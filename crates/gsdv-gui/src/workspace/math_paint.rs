@@ -329,7 +329,7 @@ pub(crate) fn paint_formula(
     } else if response.clicked() && !ui.ctx().will_discard() {
         ui.ctx().copy_text(source.copy_text());
     }
-    response.on_hover_ui(|ui| {
+    egui_antd::hint_with(response, "", None, |ui| {
         ui.label(RichText::new(source.source.trim_end_matches('\n')).font(FontId::monospace(13.0)));
         if let Some(note) = raster.and_then(raster_note) {
             ui.label(RichText::new(note).small().weak());

@@ -227,15 +227,6 @@ pub(super) fn badge(
     }
 }
 
-/// Help under the pointer. It lets clicks through, unlike [`egui_antd::tooltip`]: these controls stand
-/// so close that it covers the next one.
-pub(super) fn hint(response: egui::Response, text: &str) -> egui::Response {
-    response.on_hover_ui(|ui| {
-        ui.style_mut().interaction.selectable_labels = false;
-        ui.label(egui::RichText::new(text).size(SMALL));
-    })
-}
-
 /// The faint ground behind words in `color`. Example: blue -> blue at a seventh.
 pub(super) fn faint(color: Color32) -> Color32 {
     color.gamma_multiply(0.16)
@@ -295,7 +286,7 @@ pub(super) fn chips(
                 open: None,
             });
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-            hint(response, &chip.tip);
+            egui_antd::hint(response, &chip.tip);
         }
     });
 }
@@ -431,7 +422,7 @@ fn row(ui: &mut Ui, item: &Item, keys: &Keys, hit: &mut Option<Hit>) -> egui::Re
         if cut && response.hovered() {
             let tags = item.tags.iter().map(|tag| tag.text.as_str());
             let words: Vec<&str> = std::iter::once(item.title.as_str()).chain(tags).collect();
-            let _ = hint(response.clone(), &words.join(" · "));
+            let _ = egui_antd::hint(response.clone(), &words.join(" · "));
         }
         if item.hit.as_ref().is_some_and(|own| keys.on(own)) {
             mark(ui, rect);
@@ -455,7 +446,7 @@ fn row(ui: &mut Ui, item: &Item, keys: &Keys, hit: &mut Option<Hit>) -> egui::Re
         }
         asked |= button.secondary_clicked();
         let button = button.on_hover_cursor(egui::CursorIcon::PointingHand);
-        hint(button, item.open_tip);
+        egui_antd::hint(button, item.open_tip);
     }
     if asked {
         match &item.hit {

@@ -35,7 +35,7 @@ fn each_tab_shows_its_settings() {
     let pages = [
         ("通用", "界面语言"),
         ("Agent", "快捷回复"),
-        ("Codex 自带的东西", "只留 imagegen"),
+        ("Codex", "只留 imagegen"),
         ("字体", "默认字体"),
         ("网络代理", "启用代理"),
         ("远程服务", "监听地址"),

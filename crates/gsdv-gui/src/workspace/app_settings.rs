@@ -46,7 +46,7 @@ impl SettingsPage {
         match self {
             Self::General => ("General", "setting"),
             Self::Agent => ("Agent", "robot"),
-            Self::Codex => ("Codex extras", "appstore"),
+            Self::Codex => ("Codex", "appstore"),
             Self::Fonts => ("Fonts", "font-size"),
             Self::Proxy => ("Network proxy", "global"),
             Self::Remote => ("Remote server", "cloud-server"),
@@ -267,7 +267,7 @@ pub(super) fn settings_number<T: egui::emath::Numeric>(
 }
 
 /// Align descriptions, values and editable controls on one grid. Example: Theme and Interface language share a value column.
-fn settings_field<R>(ui: &mut Ui, label: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn settings_field<R>(ui: &mut Ui, label: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
     let label_width = (ui.available_width() * 0.38).min(188.0);
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(

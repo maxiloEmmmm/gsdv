@@ -97,7 +97,7 @@ use gsdv_core::workspace::nmk::RuntimeEvent;
 use eframe::egui::text_edit::{TextEditOutput, TextEditState};
 use eframe::egui::{
     self, Align, Align2, CentralPanel, Color32, CornerRadius, Frame, Layout, Margin, Panel, Rect,
-    RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
+    RichText, Sense, Stroke, Ui, Vec2,
 };
 use egui_extras::{Size, StripBuilder};
 use std::collections::{BTreeMap, BTreeSet};

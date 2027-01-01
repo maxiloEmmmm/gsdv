@@ -32,6 +32,10 @@ pub struct PopupBehavior<'a> {
     pub shared_tooltip: Option<egui::Id>,
     /// Give multiple popup behaviors on one anchor distinct visibility state.
     pub id_salt: Option<egui::Id>,
+    /// Only to be read: the pointer and its clicks go through the panel, which leaves with the anchor.
+    pub passive: bool,
+    /// Open at this point instead of beside the whole anchor, for example at the pointer in a drawing.
+    pub at: Option<egui::Pos2>,
 }
 
 impl Default for PopupBehavior<'_> {
@@ -48,6 +52,8 @@ impl Default for PopupBehavior<'_> {
             inset_shadows: &[],
             shared_tooltip: None,
             id_salt: None,
+            passive: false,
+            at: None,
         }
     }
 }
@@ -88,6 +94,52 @@ pub fn tooltip_with(
             let mut format = egui::TextFormat::simple(font, foreground);
             format.line_height = Some(line_height);
             crate::paint_text_format(ui, text, format);
+        },
+    )
+}
+
+/// How long the pointer rests on something before its [`hint`] shows.
+const HINT_DELAY: Duration = Duration::from_millis(400);
+
+/// Help that is only read, for controls that stand close together and for things that are looked at:
+/// clicks go through it and it takes its time. Example: `hint(row, "3 steps to do")`.
+pub fn hint(response: Response, text: &str) -> Response {
+    if text.is_empty() {
+        return response;
+    }
+    hint_with(response, text, None, |ui| {
+        let font = ThemeMetrics::current(ui).font(Size::Small);
+        crate::paint_text(ui, text, font, Color32::WHITE);
+    })
+}
+
+/// A [`hint`] with its own content, at a point instead of beside the widget when `at` is given; labels in
+/// it are white, weak ones grey. Example: a formula -> its source and "click to copy".
+pub fn hint_with(
+    response: Response,
+    description: &str,
+    at: Option<egui::Pos2>,
+    content: impl FnOnce(&mut Ui),
+) -> Response {
+    let behavior = PopupBehavior {
+        mouse_enter_delay: HINT_DELAY,
+        mouse_leave_delay: Duration::ZERO,
+        passive: true,
+        at,
+        ..Default::default()
+    };
+    tooltip_content_with(
+        response,
+        description,
+        Color32::from_gray(46),
+        PopupOptions::default(),
+        behavior,
+        None,
+        |ui, foreground| {
+            let visuals = ui.visuals_mut();
+            visuals.override_text_color = Some(foreground);
+            visuals.weak_text_color = Some(foreground.gamma_multiply(0.65));
+            content(ui);
         },
     )
 }
@@ -221,15 +273,17 @@ fn show<R>(
     });
     let layer = LayerId::new(Order::Foreground, id);
     let state_id = id.with("visibility");
-    let mut state = ctx
-        .data_mut(|data| data.remove_temp::<State>(state_id))
-        .unwrap_or_else(|| State {
-            pinned: controlled
-                .as_deref()
-                .copied()
-                .unwrap_or(behavior.default_open),
-            ..Default::default()
-        });
+    let kept = ctx.data_mut(|data| data.remove_temp::<State>(state_id));
+    if behavior.passive && kept.is_none() && !anchor.contains_pointer() {
+        return None;
+    }
+    let mut state = kept.unwrap_or_else(|| State {
+        pinned: controlled
+            .as_deref()
+            .copied()
+            .unwrap_or(behavior.default_open),
+        ..Default::default()
+    });
     if let Some(&external) = controlled.as_deref() {
         // A caller closing the overlay must win over the current hover or focus.
         if external != state.open {
@@ -255,12 +309,13 @@ fn show<R>(
     });
     // Tooltip hover still explains a disabled control. Its click and focus remain unavailable.
     let over_anchor = (tooltip || anchor.enabled()) && anchor.contains_pointer();
-    let over_panel = point.is_some_and(|point| {
-        state.panel.is_some_and(|rect| rect.contains(point))
-            || ctx
-                .layer_id_at(point)
-                .is_some_and(|hit| stacking::is_descendant(ctx, hit, layer))
-    });
+    let over_panel = !behavior.passive
+        && point.is_some_and(|point| {
+            state.panel.is_some_and(|rect| rect.contains(point))
+                || ctx
+                    .layer_id_at(point)
+                    .is_some_and(|hit| stacking::is_descendant(ctx, hit, layer))
+        });
     let hover_input = accepts(PopupTrigger::Hover) && (over_anchor || over_panel);
     let focus_input = accepts(PopupTrigger::Focus) && anchor.enabled() && anchor.has_focus();
     state.dismissed &= hover_input || focus_input;
@@ -300,6 +355,9 @@ fn show<R>(
         .map_or(anchor.interact_rect, |transform| {
             transform * anchor.interact_rect
         });
+    // (From the middle of the pointer's picture.)
+    let pointed = |at| Rect::from_center_size(at, Vec2::splat(20.0));
+    let anchor_rect = behavior.at.map_or(anchor_rect, pointed);
     let target = state.context_point.map_or(anchor_rect, Rect::from_pos);
     let painted = open.then(|| {
         let previous_size = AreaState::load(ctx, id).map_or(Vec2::ZERO, |area| area.rect().size());
@@ -324,6 +382,7 @@ fn show<R>(
                 UiKind::Popup
             })
             .movable(false)
+            .interactable(!behavior.passive)
             .sense(Sense::hover())
             .accessibility_parent(anchor.id)
             .constrain(false)

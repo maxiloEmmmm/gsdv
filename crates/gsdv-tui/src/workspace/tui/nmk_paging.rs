@@ -113,7 +113,13 @@ impl Side {
             (Some(Hit::Tab(_)), _) if right => {
                 self.cursor = first(&self.tab_rows).or(self.cursor.take());
             }
-            (_, Some((node, open))) if right != open => return Some(node),
+            (_, Some((node, open))) if right != open => {
+                // Known before the next paint: a second Left right behind goes on, it does not unfold.
+                if let Some(at) = at {
+                    self.tab_rows.folds[at] = Some((node.clone(), right));
+                }
+                return Some(node);
+            }
             (cursor, _) if !right && self.tab_rows.lines.contains(cursor) => {
                 self.cursor = Some(Hit::Tab(self.tab));
             }
