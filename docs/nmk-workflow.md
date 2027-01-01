@@ -408,6 +408,7 @@ gsdv 分不出一条 case 是不是 UI：不是 UI 的用了 `--ui`，由 M 读�
 | M | `inbox`、`start STEP`、`declare kNN C… \| declare kNN --none`、`declarations`、`ask …`、`withdraw D 原因`、`accept C ROUND [--run 测试 [--machine 机器]]…` / `return C ROUND 原因`、`block C 原因 --wait ID…`、`block C --hold land --wait ID…`、`continue C [--run 测试 [--machine 机器]]…`、`halt 原因` |
 | K（都带 `--as kNN`） | `inbox`、`worktree [C \| --change C]`、`result TEXT (--case ID (--run TEST [--machine M] \| --ui TEXT [--evidence FILE]… \| --note TEXT))… [--change C]`、`depend [ID…] [--change C]`、`ask …`、`withdraw D 原因`、`halt 原因` |
 
+- `spec` 命令读的片段文件（`--old-file`、`--new-file`、`--file`）在 agent 自己的 `$TMPDIR` 里的，命令成功后由 CLI 删掉（`drop_fragments`）：agent 不用 `rm`，带变量的 `rm` 会让它的 CLI 停下来问人。
 - 一个 K 名下有多个变更时，`worktree`、`result`、`depend`、`ask` 都要带 `--change C`。
 - M 没声明的 K，除了 `rules`、`whoami` 和读命令，一律被拒；碰别的 K 或别的 M 的变更也被拒，回复写明它在谁名下。
 - 普通 agent（`gsdv-nmk-handoff` skill）：`gsdv spec graph [--format json|g6]`（只读，在 CLI 进程内计算）、`gsdv spec add-step 仓库#pppp/tttt --title T --file F`、`gsdv spec submit 仓库#step TEXT [--m M]`。写命令以 `GSDV_SPEC_TOKEN` 认人，它由 gsdv 进程的密钥按工作区和 agent 推出（`workspace/nmk/spec_agent.rs`）。

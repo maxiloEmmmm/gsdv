@@ -146,6 +146,14 @@ NmkV2Tui.run('spec', LEDGER) do |t|
   t.check(mail.call(ledger).any? { |m| m['text'].start_with?("n1 changed workspace#p001/t001/#{step}: 新增了") }, 'add mail', ledger['mail'])
   row = t.run('n1', ['spec', 'edit', step, '--old-file', old, '--new-file', new, '--no-why'])
   t.check(row['status'] == 1 && row['err'].include?('--why TEXT is required'), 'a spec write needs --why', row)
+  # Fragments in the agent's own TMPDIR: kept by a refused command, deleted by one that went through.
+  tmp = File.join(File.dirname(t.ledger_path), 'tmp', 'n1')
+  mine = {'o' => '导出 Excel 文件，带表头。', 'n' => '导出 Excel 文件，带一行表头。'}.map { |name, text| File.join(tmp, name).tap { |path| File.write(path, text) } }
+  edit = ['spec', 'edit', step, '--old-file', mine[0], '--new-file', mine[1]]
+  row = t.run('n1', [*edit, '--no-why'])
+  t.check(row['status'] == 1 && mine.all? { |path| File.exist?(path) }, 'a refused command keeps the fragments', row)
+  row = t.run('n1', edit)
+  t.check(row['status'].zero? && mine.none? { |path| File.exist?(path) } && File.exist?(old), 'the fragments in TMPDIR are deleted, no others', row)
   puts 'ok add-step / edit: replies after the load, routed to n1\'s M, new step found at once'
 
   # 1b. spec docs: the material of the project, uncommitted in the user's checkout, goes to main.

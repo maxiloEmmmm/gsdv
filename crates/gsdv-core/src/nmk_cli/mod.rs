@@ -17,7 +17,7 @@ use crate::nmk_verify::{NmkCaseClaim, Ran};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use common::StateFilter;
 pub use plain::parse_agent;
@@ -660,7 +660,11 @@ pub fn run_cli(args: impl IntoIterator<Item = String>) -> i32 {
         };
     }
     let json = flags.json;
-    match parse(words).and_then(|command| crate::nmk_socket::call(command, flags)) {
+    let reply = parse(words).and_then(|command| crate::nmk_socket::call(command, flags));
+    if reply.is_ok() {
+        drop_fragments(words, &std::env::temp_dir());
+    }
+    match reply {
         Ok(Value::String(text)) => {
             println!("{text}");
             0
@@ -677,6 +681,28 @@ pub fn run_cli(args: impl IntoIterator<Item = String>) -> i32 {
         Err(error) => {
             eprintln!("gsdv nmk: {error:#}");
             1
+        }
+    }
+}
+
+/// Delete the fragment files of a `spec` command that went through, those in the agent's own
+/// temporary folder `tmp`: they are in the document now, and an agent that had to clean up after
+/// each edit ran `rm` on paths of variables, which its CLI stops to ask about.
+/// Example: ["spec", "edit", "a1b2c3", "--old-file", "$TMPDIR/o", …] -> $TMPDIR/o is gone;
+/// a file of the repository stays.
+fn drop_fragments(words: &[&str], tmp: &Path) {
+    let Ok(tmp) = tmp.canonicalize() else {
+        return;
+    };
+    if words.first() != Some(&"spec") {
+        return;
+    }
+    for pair in words.windows(2) {
+        if let ["--old-file" | "--new-file" | "--file", path] = pair
+            && let Ok(path) = Path::new(path).canonicalize()
+            && path.starts_with(&tmp)
+        {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
