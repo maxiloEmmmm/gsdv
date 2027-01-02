@@ -235,9 +235,11 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   # 5. halt shows the pause; Confirm resume lifts it.
   # The document changes above already started its M; otherwise it is opened here.
   t.open('m1') unless t.pids('m1').last && t.alive?(t.pids('m1').last)
-  row = t.run('m1', ['halt', '磁盘满'])
-  t.check(row['status'].zero?, 'm1 halt', row)
+  # It stops every M, the one that called it too, so no reply is waited for.
+  pid = t.pids('m1').last
+  t.trigger('m1', '.run', ['halt', '磁盘满'].to_json)
   t.saved('the pause') { |l| l['environment_pause'] }
+  t.wait_for('m1 itself is stopped') { !t.alive?(pid) }
   t.find_text('NMK paused by m1: 磁盘满')
   t.click_text('[Confirm resume]', offset: 1)
   t.saved('no pause') { |l| l['environment_pause'].nil? }

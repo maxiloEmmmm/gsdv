@@ -260,20 +260,23 @@ NmkV2Tui.run('quiet', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAI
   t.wait_for('answered, c7 is work again', 20) { sent.call('m7', true).any? }
   t.check(t.events('spin').empty?, 'the nudges are input, not a spin', t.events('spin'))
 
-  # The user pauses the workspace: no nudge of either kind until it is resumed.
+  # The user pauses the workspace: every M ends and none starts, so nothing is nudged; resumed, the
+  # M's with work come back and read what came meanwhile.
   t.nmk_menu('Pause workspace')
   t.find_text('Pause this workspace?')
   t.keys('Enter')
   t.saved('paused') { |l| l.dig('environment_pause', 'reported_by') == 'user' }
+  all = %w[m1 m2 m8].to_h { |id| [id, t.pids(id)] }
+  t.wait_for('every M ended') { all.values.none? { |pids| t.alive?(pids.last) } }
   sleep 1 # a nudge handed over before the pause is journaled by now
   before = t.events('nudge').size
-  t.run('m8', ['inbox'])
   t.check(t.run('c-main', ['cancel', 'c8', '不做了'])['status'].zero?, 'mail while paused')
   sleep 7
   t.check(t.events('nudge').size == before, 'silent while paused', t.events('nudge').drop(before))
+  t.check(all.all? { |id, pids| t.pids(id) == pids }, 'no M starts while paused, not even for new mail', all)
   t.click_text('Confirm resume')
-  t.wait_for('nudged once resumed', 15) { t.events('nudge').drop(before).any? { |row| row['agent'] == 'm8' } }
-  puts 'ok paused by the user: no nudge; resumed: the waiting mail is nudged'
+  t.wait_for('m8 comes back once resumed', 15) { t.pids('m8').size > all['m8'].size }
+  puts 'ok paused by the user: every M ends, none starts; resumed: they come back'
   puts 'ok quiet: work of its own or unread mail -> nudged once per interval; not while its K runs commands or it only waits'
 end
 

@@ -1,8 +1,9 @@
 //! When agent processes run. An N runs while used: one that is not shown and idle for
 //! [`park_after`] stops (its session stays and resumes on the next open). A main dialogue starts
 //! on its first use and then keeps running, so chats on the desktop and the web go on. An M runs
-//! while it has work: the ledger's `stopped_by_main` (`m stop`, or the user's Stop) is the one
-//! switch, and [`WorkspaceRuntime::nmk_reconcile`] brings the processes in line with the ledger.
+//! while it has work, unless the ledger says it is stopped (`stopped_by_main`: `m stop`, or the
+//! user's Stop) or the workspace is paused (`environment_pause`, which stops every M);
+//! [`WorkspaceRuntime::nmk_reconcile`] brings the processes in line with the ledger.
 //! Stopping a process also ends every process it started (an M's K with it).
 use super::*;
 use crate::workspace::nmk::identity::IdentityGate;
@@ -287,10 +288,11 @@ impl WorkspaceRuntime {
     }
 
     /// Bring the M processes of the workspace at `index` in line with its ledger: a stopped M's
-    /// process ends; an M with work (open changes or unread mail) and no process of this gsdv
+    /// process ends, in a paused workspace every M's; an M with work (open changes or unread mail) and no process of this gsdv
     /// run yet starts (gsdv restarted, a new M got its first mail) once the repositories it
     /// commits in have a git identity. An M whose process exited is left to the user (no restart
-    /// loop). Example: restart with m1 {c34 open} and m2 stopped -> m1 resumes, m2 stays down.
+    /// loop). Example: restart with m1 {c34 open} and m2 stopped -> m1 resumes, m2 stays down;
+    /// paused -> m1 ends with its K, the resume brings it back to its session.
     pub(super) fn nmk_reconcile(&mut self, index: usize) {
         self.nmk_check_identity(index);
         let Ok(ledger) = self.slots[index].data.nmk_ledger.get() else {
@@ -300,13 +302,14 @@ impl WorkspaceRuntime {
             return;
         };
         let work = ledger.ms_with_work();
+        let paused = ledger.environment_pause.is_some();
         let (mut stop, mut start) = (Vec::new(), Vec::new());
         for (id, agent) in &ledger.agents {
             if agent.role != AgentRole::M {
                 continue;
             }
             let live = view.live.contains_key(id);
-            if agent.stopped_by_main {
+            if paused || agent.stopped_by_main {
                 if live {
                     stop.push(id.clone());
                 }
@@ -317,8 +320,9 @@ impl WorkspaceRuntime {
                 start.push(id.clone());
             }
         }
+        let reason = if paused { "paused" } else { "stopped by main" };
         for id in stop {
-            self.nmk_stop_process(index, &id, "stopped by main");
+            self.nmk_stop_process(index, &id, reason);
         }
         for id in start {
             if let Err(error) = self.launch_nmk_agent(index, &id, None) {

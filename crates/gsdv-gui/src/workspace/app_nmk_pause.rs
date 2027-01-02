@@ -9,7 +9,7 @@ const HEIGHT: f32 = 32.0;
 
 /// Who paused and why, what that stops, and 「确认恢复」 at the right. What does not fit is cut; the
 /// pointer over it shows all. Example: m1:k13 halted for a full disk -> "(!) NMK paused by m1:k13:
-/// disk full  Landing and test runs wait; agents keep running  [Confirm resume]".
+/// disk full  Every M and K is stopped; nothing lands and no test starts  [Confirm resume]".
 pub(super) fn pause_line(
     ui: &mut Ui,
     pause: &gsdv_core::nmk_ledger::EnvironmentPause,
@@ -37,7 +37,10 @@ pub(super) fn pause_line(
             Rect::from_center_size(egui::pos2(inner.left() + 7.0, middle), Vec2::splat(14.0));
         icon.paint(ui, place, IconColors::solid(theme::danger()));
     }
-    let note = i18n::text(language, "Landing and test runs wait; agents keep running");
+    let note = i18n::text(
+        language,
+        "Every M and K is stopped; nothing lands and no test starts",
+    );
     let line = pause.line(language);
     let mut left = inner.left() + 22.0;
     for (text, ink) in [(line.as_str(), theme::text()), (note, theme::muted())] {

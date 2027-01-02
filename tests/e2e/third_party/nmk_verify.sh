@@ -21,8 +21,8 @@
 #   run stays recorded, and 「确认恢复」 runs it again without a new `result`;
 # - the M stopped by its main dialogue while a gate runs, then a restart: the gate runs and its round
 #   waits; the M is not started nor nudged; started by the main dialogue, it accepts and it lands;
-# - the workspace paused by hand: an accepted change does not land and the tests of a delivery do
-#   not start, also after a document load and a restart; 「确认恢复」 lets both go on;
+# - the workspace paused by hand: the M ends at once and stays down, the gate that runs finishes, an
+#   accepted change does not land, also after a document load and a restart; 「确认恢复」 lets all go on;
 # - an accepted change that only waits to land, its M stopped by the main dialogue, then a restart in
 #   the Agents view: it lands, the M is not started nor nudged;
 # - a delivery that changes nothing still lands (check-off only);
@@ -477,7 +477,7 @@ begin
   land.(n)
   puts 'ok a gate gsdv could not run: paused, the resume runs it again and it lands'
 
-  # P. Paused by hand: q's accepted round does not land and r's test does not start.
+  # P. Paused by hand: m1 ends at once and stays down; the gate of q that ran finishes, q does not land.
   pause = lambda do
     scene.nmk_menu('Pause workspace')
     scene.find_text('Pause this workspace?')
@@ -494,38 +494,41 @@ begin
     id
   end
   accepted = ->(id) { scene.ledger.dig('changes', id, 'reviews').to_a.last.to_h['status'] == 'accepted' }
+  starts = -> { File.readlines(scene.peer('m1', '.pids')).size }
+  nudged = -> { scene.journal.count { |row| row['ev'] == 'nudge' && row['agent'] == 'm1' } }
+  gone = -> { system('kill', '-0', File.readlines(scene.peer('m1', '.pids')).last.strip, err: File::NULL) ? nil : true }
   q = reviewed.('k17', 'sq0017')
-  r = change.('sr0018')
   marker = File.join(scene.run_dir, 'sigma-gate-ran')
-  scene.json('m1', ['declare', 'k18', r])
-  scene.commit(tree.(r), 'src/sigma.txt', "sigma\n")
+  scene.json('m1', ['accept', q, '1', '--run', "echo ran >> #{marker}; sleep 6; true"])
+  scene.wait_for("#{q}'s gate runs") { File.exist?(marker) }
+  before = starts.()
   pause.()
-  scene.json('m1', ['accept', q, '1'])
-  row = deliver.('k18', 'sr0018', ['--run', "echo ran >> #{marker}; test -f src/sigma.txt"])
-  check.(row['status'].zero?, 'a result is taken while paused', row)
+  scene.wait_for('m1 is stopped by the pause', 10) { gone.() }
   waits = lambda do |moment|
-    scene.wait_for("#{q} accepted, #{r} queued #{moment}") { accepted.(q) && scene.ledger.dig('changes', r, 'verify', 'state') == 'queued' }
     sleep 4
-    check.(rows.('land', q).map { |line| line['outcome'] } == ['queued'] && rows.('trunk_advance', q).empty? && !scene.ledger.dig('changes', q, 'landed_at') && !ticked.('sq0017'),
+    check.(accepted.(q) && rows.('trunk_advance', q).empty? && !scene.ledger.dig('changes', q, 'landed_at') && !ticked.('sq0017'),
            "#{q} does not land #{moment}", scene.ledger.dig('changes', q))
-    check.(!File.exist?(marker) && rows.('verify', r).map { |line| line['state'] } == ['queued'], "#{r}'s test does not start #{moment}", rows.('verify', r))
+    check.(starts.() == before, "m1 stays down #{moment}", starts.())
   end
+  # The gate that ran already finishes; what it allows waits.
+  sleep 6
   waits.('while paused')
   loads = -> { Dir.glob(File.join(scene.nmk_dir, 'spec', 'workspace-*.head')).map { |path| File.read(path).strip } }
   scene.commit(scene.workspace, 'mate3.txt', "mate3\n")
   scene.show('c-main')
-  scene.show('m1')
   scene.wait_for('a load saw main') { loads.() == [scene.git('rev-parse', 'main')] }
   waits.('after a document load')
+  ran = File.read(marker).lines.size
   scene.stop
   scene.start
   waits.('after a restart')
+  check.(File.read(marker).lines.size == ran, 'no gate starts while paused', File.read(marker))
   check.(scene.ledger.dig('environment_pause', 'reported_by') == 'user', 'still paused by the user')
   scene.click_text('Confirm resume')
   landed.(q)
-  land.(r)
-  check.(ticked.('sq0017') && ticked.('sr0018') && File.read(marker).lines.size >= 1, 'both landed after the resume')
-  puts 'ok paused by hand: an accepted change does not land, a test does not start (load, restart); both go on after Confirm resume'
+  scene.wait_for('m1 back') { starts.() == before + 1 }
+  check.(ticked.('sq0017'), 'landed after the resume')
+  puts 'ok paused by hand: m1 and its K end at once and stay down, an accepted change does not land (load, restart); all go on after Confirm resume'
 
   # S. The main dialogue stops m1 while a gate runs, then gsdv restarts: the line is gsdv's, so the
   # gate runs; m1 is not started, nor nudged for the mail it gets, and nobody accepts for it.
@@ -542,8 +545,6 @@ begin
   end
   stop_m1.()
   check.(scene.ledger.dig('changes', p, 'verify', 'state') == 'running', 'stopped with the gate unfinished')
-  starts = -> { File.readlines(scene.peer('m1', '.pids')).size }
-  nudged = -> { scene.journal.count { |row| row['ev'] == 'nudge' && row['agent'] == 'm1' } }
   before = [starts.(), nudged.()]
   scene.stop
   scene.start
@@ -564,9 +565,9 @@ begin
   # T. The same with nothing left but the landing: accepted while paused, m1 stopped, gsdv quit; the
   # pause is taken out of the ledger, so the start alone (in the Agents view) has to land it.
   t = reviewed.('k19', 'st0019')
+  scene.json('m1', ['accept', t, '1', '--run', 'sleep 5; true'])
   pause.()
-  scene.json('m1', ['accept', t, '1'])
-  scene.wait_for("#{t} accepted") { accepted.(t) }
+  scene.wait_for("#{t}'s gate passed") { accepted.(t) && scene.ledger.dig('changes', t, 'verify').nil? }
   stop_m1.()
   before = [starts.(), nudged.()]
   scene.stop

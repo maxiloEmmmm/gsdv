@@ -312,7 +312,10 @@ pub(super) fn draw(
             true,
         );
         y += 1;
-        let note = i18n::text(language, "Landing and test runs wait; agents keep running");
+        let note = i18n::text(
+            language,
+            "Every M and K is stopped; nothing lands and no test starts",
+        );
         put(
             frame,
             TuiRect::new(area.x, y, area.width, 1),

@@ -494,7 +494,7 @@ pub(super) fn withdraw(
 }
 
 /// `halt REASON` of an M or a K: a fault that stops the whole workspace (disk full, broken
-/// toolchain); the lanes and test runs stop until the pause is lifted.
+/// toolchain); every M and K, the lanes and test runs stop until the pause is lifted.
 /// Example: m1:k13 `halt "磁盘满"` -> "NMK 已暂停：磁盘满".
 pub(super) fn halt(rt: &mut WorkspaceRuntime, caller: &Caller, reason: &str) -> Handled {
     let path = rt.slots[caller.index].data.path.clone();
@@ -517,7 +517,7 @@ pub(super) fn halt(rt: &mut WorkspaceRuntime, caller: &Caller, reason: &str) -> 
         json!({"by": caller.name(), "reason": reason}),
     );
     Ok(Out {
-        text: format!("NMK 已暂停：{reason}。合入和跑测试停下，等用户处理后恢复。"),
+        text: format!("NMK 已暂停：{reason}。所有 M 和 K、合入、跑测试都停下，等用户处理后恢复。"),
         json: json!({"paused": reason, "by": caller.name(), "new": true}),
     })
 }

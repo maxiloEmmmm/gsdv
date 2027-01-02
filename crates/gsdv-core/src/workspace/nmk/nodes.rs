@@ -440,8 +440,8 @@ impl WorkspaceRuntime {
             .is_some_and(|ledger| ledger.agents.contains_key(id))
     }
 
-    /// Why agent `id` cannot start now, e.g. (0, "n1") before the lease gate passed -> Err with
-    /// the reason; Ok gives its role.
+    /// Why agent `id` cannot start now, e.g. (0, "n1") before the lease gate passed, or (0, "m1")
+    /// while the workspace is paused -> Err with the reason; Ok gives its role.
     pub(super) fn nmk_may_launch(&self, index: usize, id: &str) -> Result<AgentRole, String> {
         let slot = &self.slots[index];
         if slot.nmk.as_ref().map(WorkspaceNodes::engine) != Some(EngineStage::Ready) {
@@ -470,6 +470,14 @@ impl WorkspaceRuntime {
         }
         if self.terminal_wake.is_none() {
             return Err("Terminal context is not attached".into());
+        }
+        if role == AgentRole::M
+            && let Some(pause) = &self.nmk_ledger(index)?.environment_pause
+        {
+            return Err(format!(
+                "NMK is paused ({}: {}), so no M runs: confirm the resume first",
+                pause.reported_by, pause.reason
+            ));
         }
         // An M that could not commit is not started; its row says why and how to fix it.
         if role == AgentRole::M

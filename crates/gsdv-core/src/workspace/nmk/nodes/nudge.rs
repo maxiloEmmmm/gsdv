@@ -62,7 +62,7 @@ struct Due {
 }
 
 impl WorkspaceRuntime {
-    /// Nudge every M that is due, on each tick; nothing while the workspace is paused.
+    /// Nudge every M that is due, on each tick (none runs while the workspace is paused).
     /// Example: m1's mail 30 s old and unread, or c34's tests just failed -> 「看看 inbox」 once; m2 without a command for 30
     /// minutes and c35 unclaimed -> the todo text; m3's K ran `inbox` a minute ago -> nothing.
     pub(in crate::workspace::nmk) fn nmk_nudge_due(&mut self) {
@@ -94,9 +94,6 @@ impl WorkspaceRuntime {
         }
         let slot = &self.slots[index];
         let ledger = slot.data.nmk_ledger.get().ok()?;
-        if ledger.environment_pause.is_some() {
-            return None;
-        }
         let unread = ledger.unread_m(id);
         let waited = crate::file_sink::now_ms().saturating_sub(mail_after().as_millis() as u64);
         if !nudges.told && ledger.tell_m(id, waited) {

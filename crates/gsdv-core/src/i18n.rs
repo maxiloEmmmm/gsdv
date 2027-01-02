@@ -970,9 +970,11 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Cancel" => "取消",
         "OK" => "确定",
         "NMK paused by you" => "NMK 已手动暂停",
-        "Landing and test runs wait; agents keep running" => "合入和跑测试停下，agent 照常运行",
-        "Pause this workspace? Landing and test runs stop until you confirm the resume; agents keep running." => {
-            "暂停这个工作区？合入和跑测试停下，直到你点「确认恢复」；agent 照常运行。"
+        "Every M and K is stopped; nothing lands and no test starts" => {
+            "M 和 K 都停了，不合入、不开测"
+        }
+        "Pause this workspace? Every M and its K stop now, nothing lands and no test starts until you confirm the resume; a test already on a machine finishes." => {
+            "暂停这个工作区？所有 M 和它的 K 马上停下，不再合入、不再开测，直到你点「确认恢复」；已经在机器上跑的测试跑完为止。"
         }
         "Role settings" => "角色设置",
         "Save and restart {agents} now?" => "保存并立刻重启 {agents}？",
@@ -2006,11 +2008,11 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Cancel" => "キャンセル",
         "OK" => "OK",
         "NMK paused by you" => "NMK は手動で一時停止中",
-        "Landing and test runs wait; agents keep running" => {
-            "マージとテストは停止、agent は動作継続"
+        "Every M and K is stopped; nothing lands and no test starts" => {
+            "すべての M と K は停止、マージもテストも始まらない"
         }
-        "Pause this workspace? Landing and test runs stop until you confirm the resume; agents keep running." => {
-            "この作業領域を一時停止しますか？再開を確認するまでマージとテストは止まり、agent は動作し続けます。"
+        "Pause this workspace? Every M and its K stop now, nothing lands and no test starts until you confirm the resume; a test already on a machine finishes." => {
+            "この作業領域を一時停止しますか？すべての M とその K は今すぐ止まり、再開を確認するまでマージもテストも始まりません。テスト機で実行中のテストは最後まで走ります。"
         }
         "Role settings" => "ロール設定",
         "Project document" => "プロジェクト文書",

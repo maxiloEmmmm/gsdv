@@ -395,13 +395,20 @@ begin
     puts "ok refused: #{refusal(type: 'pending', id: 'd99').last}"
 
     # halt and 确认恢复.
-    t.check(t.run('m1', ['halt', '磁盘满'])['status'].zero?, 'm1 halt')
+    # It stops m1 itself, so no reply is waited for.
+    publish_trigger(t.peer('m1', '.run'), ['halt', '磁盘满'].to_json)
     pause = t.wait_for('the pause in the snapshot') { snapshot['pause'] }
     t.check(pause['reported_by'] == 'm1' && pause['reason'] == '磁盘满', 'pause fields', pause)
     t.check(action(type: 'resume_pause') == 200, 'resume accepted')
     t.saved('no pause') { |l| l['environment_pause'].nil? }
     t.wait_for('journal resume') { t.events('resume').any? { |row| row['reported_by'] == 'm1' && row['by'] == 'user' } }
     t.wait_for('the snapshot without the pause') { snapshot['pause'].nil? }
+    # The pause ended m1; it has nothing to do, so it comes back when the user writes to it.
+    t.wait_for('m1 ended') { !t.alive?(t.pids('m1').last) }
+    code, body = post('/api/nmk/agent/input', {workspace_id: @id, agent: 'm1', text: 'hello again'})
+    t.check([200, 204].include?(code), 'input after the resume accepted', [code, body])
+    t.wait_for('m1 back with the line') { typed(t, 'm1', 'hello again') == 1 }
+    t.check(t.run('m1', ['whoami'])['status'].zero?, 'm1 works on after the resume')
     puts 'ok halt: the pause showed; resume_pause lifted it'
 
     # new_ns: + NS.
