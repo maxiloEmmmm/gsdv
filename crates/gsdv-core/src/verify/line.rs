@@ -60,6 +60,11 @@ pub enum Line {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// Of `verify-prepare`: what it built runs on these machines only, out of those it was given.
+    Machines {
+        /// Their names, e.g. ["lab2"].
+        machines: Vec<String>,
+    },
     /// The run ended.
     End {
         /// Always true.
@@ -196,6 +201,7 @@ impl Collector {
                     open.end = Some((*result, reason.clone()));
                 }
             }
+            Line::Machines { .. } => {}
             Line::End { run, .. } => self.run = run.clone().or(self.run.take()),
         }
     }

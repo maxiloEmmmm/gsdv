@@ -291,7 +291,7 @@ verify-list:
 	@echo 'listing'
 	@printf '{"name": "重启后还在", "minutes": 1}\n{"name": "$$HOME 的任务"}\n'
 verify-run:
-	@printf '%s\n' "$$DIR" "$$TESTS" "$$MACHINE" "$$PEERS" "$$HOLDER" > "$$OUT/got"
+	@printf '%s\n' "$$DIR" "$$TESTS" "$$MACHINE" "$$PEERS" "$$TAKES" "$$HOLDER" > "$$OUT/got"
 	@echo '{"stage": "deploy"}'
 	@echo '{"test": "重启后还在", "step": "重启"}'
 	@echo '{"test": "重启后还在", "result": "suspect", "reason": "慢了一点"}'
@@ -306,16 +306,16 @@ END
   out="$work/own \$out"
   said verify list --dir "$code"
   [ "$(jq -rR 'fromjson? | .name' "$work/said" | tr '\n' ,)" = '重启后还在,$HOME 的任务,' ] || fail 'list'
-  said verify run 重启后还在 '$HOME 的任务' --machine lab1+lab2+lab3 --dir "$code" --out "$out"
+  said verify run 重启后还在 '$HOME 的任务' --machine lab1 --takes svc-a:shared --machine lab2 --machine lab3 --dir "$code" --out "$out"
   [ "$status" = 1 ] || fail "exited $status"
-  printf '%s\n' "$code" '重启后还在,$HOME 的任务' lab1 lab2,lab3 own | cmp -s - "$out/got" || fail "the target got: $(cat "$out/got")"
+  printf '%s\n' "$code" '重启后还在,$HOME 的任务' lab1 lab2,lab3 svc-a:shared own | cmp -s - "$out/got" || fail "the target got: $(cat "$out/got")"
   report '.run' r81
   report '.tests["重启后还在"] | .result + .reason' 'suspect慢了一点'
   report '.tests["$HOME 的任务"] | .result + .reason' 'broken*lab1 went away*'
   said verify show "$out" 重启后还在
   has "日志：$out/verify.log"
   said verify run 重名被拒绝 --dir "$code"
-  has '没有测试「重名被拒绝」；有：重启后还在、$HOME 的任务'
+  has '没测成 重名被拒绝'
   [ "$status" = 1 ] || fail "an unknown test exited $status"
   echo 'PASS own'
 fi

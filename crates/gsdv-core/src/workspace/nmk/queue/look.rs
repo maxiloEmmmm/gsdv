@@ -94,18 +94,18 @@ impl Machines {
         failed
     }
 
-    /// Take `claims` of every machine of `place` for `job` and the jobs that ride with it, or none.
+    /// Take of each machine of `place` its part of `claims` for `job` and the jobs that ride with it, or none.
     /// Example: lab2 of "lab1+lab2" was taken meanwhile -> lab1 is given back, Err.
     async fn take(
         &mut self,
         job: &Job,
         riders: &[&Job],
-        claims: &Claims,
+        claims: &[Claims],
         place: &str,
     ) -> Result<(), String> {
         let holder = format!("{}{}", self.own, job.id);
         let purpose = job.purpose_with(riders);
-        for name in machines_of(place) {
+        for (name, claims) in machines_of(place).zip(claims) {
             if self.has(&job.id, name) {
                 continue;
             }
@@ -209,7 +209,7 @@ async fn give(ask: &Ask, machines: &mut Machines, found: &mut Found) {
     // Which machines do is asked anew each time: one may have come, gone or got another tag.
     let mut open: Vec<Job> = Vec::new();
     for job in ask.jobs.iter().filter(|job| job.state == JobState::Waiting) {
-        match places_for(&job.places, &job.needs, &machines.now) {
+        match places_for(job, &machines.now) {
             Err(why) => found.refused.push((job.id.clone(), why)),
             Ok(places) => {
                 let not_now = ask.not_now.contains(&job.id);
@@ -217,15 +217,18 @@ async fn give(ask: &Ask, machines: &mut Machines, found: &mut Found) {
                     places,
                     ..job.clone()
                 };
-                let tests = job.tests().filter(|tests| prepares && !tests.command);
+                let tests = job.code().filter(|_| prepares);
                 match tests.filter(|_| job.prepared.is_none()) {
                     Some(tests) => {
-                        let machines = job.machines().into_iter().map(str::to_owned);
-                        let mut machines: Vec<String> = machines.collect();
-                        machines.sort();
+                        // What is built runs on the one under test; which are its peers is known later.
+                        let first = job
+                            .places
+                            .iter()
+                            .filter_map(|place| machines_of(place).next());
+                        let first: BTreeSet<&str> = first.collect();
                         let unbuilt = Unbuilt {
                             key: tests.tree.clone(),
-                            machines,
+                            machines: first.into_iter().map(str::to_owned).collect(),
                             not_now,
                         };
                         found.why.insert(job.id.clone(), "还没编译".to_owned());
@@ -302,7 +305,7 @@ async fn clear_left(ask: &Ask, machines: &mut Machines) -> bool {
 /// End the builds no job in the queue needs any more, and delete what was built for those that are gone; whether
 /// none is left. Example: t12 was the last of its commit and is over -> builds/4be1… gone.
 async fn clear_builds(ask: &Ask) -> bool {
-    let tests = ask.jobs.iter().filter_map(Job::tests);
+    let tests = ask.jobs.iter().filter_map(Job::code);
     let needed: BTreeSet<String> = tests.map(|tests| tests.tree.clone()).collect();
     let (nmk, workspace) = (ask.nmk.clone(), ask.workspace.clone());
     // What does not end in time by itself.

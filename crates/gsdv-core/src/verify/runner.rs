@@ -103,14 +103,14 @@ async fn run(scene: &Scene, job: &RunnerJob) -> Ended {
     let builds = !job.build_for.is_empty();
     scene.say(&match builds {
         true => "取代码".to_owned(),
-        false => format!("{} · 准备代码", job.machine),
+        false => format!("{} · 准备代码", crate::nmk_ledger::shown(&job.machine)),
     });
     let broken = |why: &str| {
         let report = line::Collector::default().finish(&job.tests, (Verdict::Broken, why), 0);
         Ended {
             stopped: false,
             report,
-            unbuilt: builds.then(|| why.to_owned()),
+            built: builds.then(|| Err(why.to_owned())),
         }
     };
     let Some(base) = crate::nmk_worktree::workspace_dir(&job.workspace) else {
@@ -125,6 +125,8 @@ async fn run(scene: &Scene, job: &RunnerJob) -> Ended {
         workspace: job.workspace.clone(),
         dir: checkout.tree.clone(),
         tests: job.tests.clone(),
+        minutes: job.minutes,
+        takes: job.takes.clone(),
         machine: (!builds).then(|| job.machine.clone()),
         holder: job.holder.clone(),
         out: job.out.clone(),
@@ -132,12 +134,12 @@ async fn run(scene: &Scene, job: &RunnerJob) -> Ended {
         marker: checkout.marker.clone(),
     };
     if builds {
-        let (stopped, unbuilt) = build::run(scene, &ask, &job.build_for).await;
+        let (stopped, built) = build::run(scene, &ask, &job.build_for).await;
         checkout.remove().await;
         return Ended {
             stopped,
             report: Report::default(),
-            unbuilt,
+            built: Some(built),
         };
     }
     let (stopped, report) = tests(scene, job, &ask).await;
@@ -145,7 +147,7 @@ async fn run(scene: &Scene, job: &RunnerJob) -> Ended {
         Ok(report) => Ended {
             stopped,
             report,
-            unbuilt: None,
+            built: None,
         },
         Err(why) => Ended {
             stopped,
@@ -162,7 +164,15 @@ async fn run(scene: &Scene, job: &RunnerJob) -> Ended {
 /// Keep what came of the tests for the deliveries of that code.
 async fn keep_results(job: &RunnerJob, report: &Report) {
     let machine = Some(job.machine.as_str());
-    let kept = ran::keep(&job.workspace, &job.tree, machine, &job.out, report).await;
+    let kept = ran::keep(
+        &job.workspace,
+        &job.tree,
+        machine,
+        &job.wanted,
+        &job.out,
+        report,
+    )
+    .await;
     if let Err(error) = kept {
         eprintln!("{error}");
     }
@@ -171,17 +181,12 @@ async fn keep_results(job: &RunnerJob, report: &Report) {
 /// Run what is asked for until it is over or gsdv wants it to end: (that was so, what came of it).
 async fn tests(scene: &Scene, job: &RunnerJob, ask: &Ask) -> (bool, Result<Report, String>) {
     let by = match crate::workspace_env::verify_by(&ask.workspace) {
-        Ok(chosen) if !job.command => chosen.unwrap_or(By::Gsdv),
-        Ok(_) => By::Gsdv,
+        Ok(chosen) => chosen.unwrap_or(By::Gsdv),
         Err(error) => return (false, Err(error.to_string())),
     };
     if let Err(error) = tokio::fs::create_dir_all(&ask.out).await {
         return (false, Err(format!("{}: {error}", ask.out.display())));
     }
-    let listed = match super::list(by, ask).await {
-        Ok(listed) => listed,
-        Err(error) => return (false, Err(format!("列不出测试：{error}"))),
-    };
     let (keep, mut kept) = tokio::sync::watch::channel(());
     let at = std::sync::Mutex::new(ask.machine.clone().unwrap_or_default());
     let mut progress = Progress::new(ask);
@@ -194,7 +199,7 @@ async fn tests(scene: &Scene, job: &RunnerJob, ask: &Ask) -> (bool, Result<Repor
             *at = text;
         }
     };
-    let run = super::run(by, ask, &listed, &mut heard, &mut kept);
+    let run = super::run(by, ask, &mut heard, &mut kept);
     tokio::pin!(run);
     let mut told = String::new();
     let mut keep = Some(keep);

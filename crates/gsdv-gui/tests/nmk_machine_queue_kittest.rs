@@ -17,6 +17,7 @@ fn the_queue_for_the_machines_shows() {
     offline_nmk_agents(&sandbox);
     let steps = "## [ ]sa0001 Alpha\nAlpha.\n\n## [ ]sb0002 Beta\nBeta.\n";
     let whole = json!({"*": "exclusive"});
+    let wants = json!([{"is": "any", "takes": whole}]);
     let change = |step: &str, title: &str| {
         json!({"ns": "main", "m": "m1", "node": format!("labws#pa01/ta01/{step}"), "text": title, "at": 1,
             "branch": format!("nmk/main/{step}")})
@@ -27,14 +28,14 @@ fn the_queue_for_the_machines_shows() {
         "agents": {"m1": {"ns": "main", "role": "m", "label": "alpha", "stopped_by_main": true}},
         "changes": {"c1": change("sa0001", "Alpha"), "c2": change("sb0002", "Beta")},
         "queue": [
-            {"id": "t1", "change": "c1", "k": "k1", "at": 1_577_836_800_000_u64, "places": ["lab1"], "claims": whole,
+            {"id": "t1", "change": "c1", "k": "k1", "at": 1_577_836_800_000_u64, "machines": wants,
              "work": {"borrow": {"minutes": 30, "why": "logs", "told": "over"}},
              "state": {"held": {"place": "lab1", "since": 1_577_836_800_000_u64, "until": 1_577_838_600_000_u64}}},
-            {"id": "t2", "change": "c2", "k": "k2", "at": 1_577_836_800_000_u64, "places": ["lab1"], "claims": whole,
+            {"id": "t2", "change": "c2", "k": "k2", "at": 1_577_836_800_000_u64, "machines": wants,
              "work": tests(&["upload", "restart"])},
-            {"id": "t3", "change": "c1", "k": "k1", "at": 1_577_836_800_000_u64, "places": ["lab1"], "claims": whole,
+            {"id": "t3", "change": "c1", "k": "k1", "at": 1_577_836_800_000_u64, "machines": wants,
              "work": tests(&["login"])},
-            {"id": "t4", "change": "c1", "k": "k1", "at": 1_577_836_800_000_u64, "places": ["lab1"], "claims": whole,
+            {"id": "t4", "change": "c1", "k": "k1", "at": 1_577_836_800_000_u64, "machines": wants,
              "work": tests(&["logout"])}
         ]
     });

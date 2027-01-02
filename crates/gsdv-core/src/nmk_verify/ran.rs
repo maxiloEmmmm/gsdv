@@ -19,6 +19,9 @@ struct Record {
     /// The machine; None: this computer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     machine: Option<String>,
+    /// What its machines were asked for as, e.g. ["x86"]; empty: here, or on a machine named.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    wanted: Vec<String>,
     /// When it ended, Unix ms.
     at: u64,
     /// Directory of its logs.
@@ -68,18 +71,20 @@ pub fn place_of(workspace: &Path, tree: &str, id: &str) -> Option<PathBuf> {
     Some(folder(workspace, tree)?.join(id))
 }
 
-/// Keep what came of a run of `tree` whose logs are in `out`.
-/// Example: (/w, 4be1…, lab1, /s/…/r9c, report) -> …/ran/4be1…/r9c.json.
+/// Keep what came of a run of `tree` whose logs are in `out`, on `machine`, asked for as `wanted`.
+/// Example: (/w, 4be1…, lab1, [x86], /s/…/r9c, report) -> …/ran/4be1…/r9c.json.
 pub async fn keep(
     workspace: &Path,
     tree: &str,
     machine: Option<&str>,
+    wanted: &[String],
     out: &Path,
     report: &Report,
 ) -> Result<(), String> {
     let place = place(workspace, tree).ok_or("no store")?;
     let record = Record {
         machine: machine.map(str::to_owned),
+        wanted: wanted.to_owned(),
         at: crate::file_sink::now_ms(),
         out: out.to_owned(),
         report: report.clone(),
@@ -119,17 +124,15 @@ async fn kept(workspace: &Path, tree: &str) -> Vec<Record> {
     records
 }
 
-/// What the last run of `test` on `machine` came to, when it may be delivered; "lab1,lab2" is either
-/// of them, "any" each. A test that also failed on this very code is left for gsdv to run.
+/// What the last run of `test` on machines that are as `asked` (none: on this computer) came to, when it may be
+/// delivered. A test that also failed on this very code is left for gsdv to run.
 /// Example: passed twice -> the later one; failed, then passed -> None.
-fn last(records: &[Record], test: &str, machine: Option<&str>) -> Option<CaseResult> {
+fn last(records: &[Record], test: &str, asked: &[String]) -> Option<CaseResult> {
     let runs: Vec<CaseResult> = records
         .iter()
-        .filter(|record| match (record.machine.as_deref(), machine) {
-            (Some(ran), Some(machines)) => {
-                crate::verify::places(machines).any(|one| crate::nmk_ledger::is_at(one, ran))
-            }
-            (ran, machine) => ran == machine,
+        .filter(|record| match record.machine.as_deref() {
+            Some(place) => crate::nmk_ledger::is_at(asked, place, &record.wanted),
+            None => asked.is_empty(),
         })
         .filter_map(|record| {
             let result = run::case_result(&record.report, test, &record.out)?;
@@ -143,18 +146,18 @@ fn last(records: &[Record], test: &str, machine: Option<&str>) -> Option<CaseRes
     runs.into_iter().rfind(CaseResult::delivers)
 }
 
-/// What came of each of `tests` on `tree` and `machine` before, when all of them may be delivered
+/// What came of each of `tests` on `tree` and machines that are as `asked` before, when all of them may be delivered
 /// with it. Example: both passed there -> [(tasks, Pass), (names, Pass)]; one never ran -> None.
 pub async fn before(
     workspace: &Path,
     tree: &str,
     tests: &[String],
-    machine: Option<&str>,
+    asked: &[String],
 ) -> Option<Vec<(String, CaseResult)>> {
     let records = kept(workspace, tree).await;
     tests
         .iter()
-        .map(|test| Some((test.clone(), last(&records, test, machine)?)))
+        .map(|test| Some((test.clone(), last(&records, test, asked)?)))
         .collect()
 }
 
@@ -174,7 +177,7 @@ pub async fn take_over(
     let mut taken = false;
     for proof in proofs.values_mut() {
         if let NmkCaseProof::Run(ran) = proof
-            && let Some(result) = last(&records, &ran.test, ran.machine.as_deref())
+            && let Some(result) = last(&records, &ran.test, &ran.machines)
         {
             ran.result = Some(result);
             taken = true;

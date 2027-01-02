@@ -8,7 +8,7 @@
 //! Tests of the same commit that were handed in as several jobs run together when their turn comes on
 //! the same machine: the first of them holds it and the others ride with it ([`Job::rides`]), so that
 //! the code is deployed once. Each job is over, and its K hears of it, when its own tests are.
-use super::{Ledger, MailKind};
+use super::{Ledger, MailKind, Want};
 use crate::lease::{Claims, WHOLE, clash};
 use crate::nmk_verify::Purpose;
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use std::path::PathBuf;
 /// The most different reasons told of a job that waits for one of many machines.
 const REASONS: usize = 3;
 
-/// What joins the machines of one place, all of them or none, e.g. "lab1+lab2".
+/// What joins the names of the machines a job has together, e.g. "lab1+lab2"; people read [`shown`].
 pub(super) const BOTH: char = '+';
 
 /// One thing that needs a machine, e.g. t12: tasks/重启后还在 of c34 for k13, on lab1 or lab2.
@@ -33,12 +33,13 @@ pub struct Job {
     pub k: Option<String>,
     /// When it was handed in, Unix ms.
     pub at: u64,
-    /// Where it may run, the first free one is taken, e.g. ["any"]: every machine that has what it needs
-    /// ([`super::places_for`]); ["lab1", "lab2"]: one of these; "lab1+lab2" needs both.
+    /// The machines it needs at the same time, the one under test first, e.g. [an x86 one, any other].
+    #[serde(default)]
+    pub machines: Vec<Want>,
+    /// Where it may run as the machines are now, found anew at each look ([`super::places_for`]), e.g.
+    /// ["lab1+lab2", "lab1+lab3"]; the first free one is taken.
+    #[serde(skip)]
     pub places: Vec<String>,
-    /// What a machine has to be for it, e.g. ["x86"], for the places that leave it open.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub needs: Vec<String>,
     /// Why only the machines named do, e.g. Some("旧版本只装在这台").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<String>,
@@ -52,8 +53,9 @@ pub struct Job {
     /// Some("4be1…"). None: nothing to build before, or not done yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared: Option<String>,
-    /// What it takes of each machine, e.g. {"svc-a": Shared}.
-    pub claims: Claims,
+    /// The machines that what was built runs on, e.g. ["lab1", "lab2"]; empty: on each it may get.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub built_for: Vec<String>,
     /// What it does there.
     pub work: Work,
     /// How far it is.
@@ -98,9 +100,9 @@ pub struct JobTests {
     pub tree: String,
     /// The tests, e.g. ["tasks/重启后还在"].
     pub tests: Vec<String>,
-    /// They are commands, whatever the workspace runs its tests by (delivered to an older gsdv).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub command: bool,
+    /// Longest all of them may take, e.g. 40.
+    #[serde(default)]
+    pub minutes: u64,
     /// Directory of the logs and the report.
     pub out: PathBuf,
     /// Minutes the K keeps the machine when a test did not pass, e.g. 15; 0: none.
@@ -127,6 +129,9 @@ pub struct Borrow {
     pub minutes: u64,
     /// What for.
     pub why: String,
+    /// What the K may run there, built before it got the machine; None: it looks or changes things by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<Box<JobTests>>,
     /// The time was made longer once already.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub extended: bool,
@@ -198,7 +203,16 @@ impl Job {
         }
     }
 
-    /// Its tests; None: a borrowed machine.
+    /// The tests it is about, which need something built before it gets its machine: those gsdv runs, or those a K wants
+    /// to run itself on a machine it borrows.
+    pub fn code(&self) -> Option<&JobTests> {
+        match &self.work {
+            Work::Tests(tests) => Some(tests),
+            Work::Borrow(borrow) => borrow.tests.as_deref(),
+        }
+    }
+
+    /// The tests gsdv runs; None: a borrowed machine.
     pub fn tests(&self) -> Option<&JobTests> {
         match &self.work {
             Work::Tests(tests) => Some(tests),
@@ -218,14 +232,14 @@ impl Job {
         let (Some(a), Some(b)) = (self.tests(), other.tests()) else {
             return false;
         };
-        let alone = |tests: &JobTests| tests.gate.is_some() || tests.keep > 0 || tests.command;
+        let alone = |tests: &JobTests| tests.gate.is_some() || tests.keep > 0;
         (&self.change, &self.k, &a.repo, &a.tree) == (&other.change, &other.k, &b.repo, &b.tree)
             && !alone(a)
             && !alone(b)
     }
 
-    /// Every machine of its places, each once. Example: ["lab1+lab2", "lab1+lab3"] -> [lab1, lab2, lab3].
-    pub fn machines(&self) -> Vec<&str> {
+    /// Every machine it may get, each once. Example: places ["lab1+lab2", "lab1+lab3"] -> [lab1, lab2, lab3].
+    pub fn names(&self) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
         for name in self.places.iter().flat_map(|place| machines_of(place)) {
             if !names.contains(&name) {
@@ -235,17 +249,25 @@ impl Job {
         names
     }
 
+    /// The machines of `place` with what it takes of each.
+    /// Example: [svc-a of an x86 one, all of another] on "lab1+lab2" -> (lab1, {svc-a}), (lab2, {*}).
+    fn taken<'a, 'p>(&'a self, place: &'p str) -> impl Iterator<Item = (&'p str, &'a Claims)> {
+        machines_of(place).zip(self.machines.iter().map(|want| &want.takes))
+    }
+
+    /// What its machines have to be, one entry each, e.g. ["x86", "any"].
+    pub fn conditions(&self) -> Vec<String> {
+        self.machines.iter().map(|want| want.is.clone()).collect()
+    }
+
     /// What it waits for, when who has that is not known.
-    /// Example: ["any"] with [x86] -> "1 台空机器（x86）"; ["lab1", "lab2"] -> "lab1、lab2".
+    /// Example: [any] -> "1 台机器"; [x86, ui] -> "2 台机器（x86；ui）".
     pub fn wanted(&self) -> String {
-        let open = self.places.iter().find(|place| super::is_open(place));
-        let Some(open) = open else {
-            return self.machines().join("、");
-        };
-        let count = machines_of(open).count();
-        match self.needs.is_empty() {
-            true => format!("{count} 台空机器"),
-            false => format!("{count} 台空机器（{}）", self.needs.join("、")),
+        let count = self.machines.len();
+        let all = self.conditions();
+        match all.iter().all(|is| is == super::ANY) {
+            true => format!("{count} 台机器"),
+            false => format!("{count} 台机器（{}）", all.join("；")),
         }
     }
 
@@ -293,10 +315,12 @@ pub fn tests_of<'a>(jobs: impl Iterator<Item = &'a Job>) -> Vec<String> {
     all
 }
 
-/// What several jobs take of a machine together. Example: {svc-a: Shared} and {svc-b: Shared} -> both.
-pub fn claims_of<'a>(jobs: impl Iterator<Item = &'a Job>) -> Claims {
-    let claims = jobs.map(|job| job.claims.clone());
-    claims.reduce(|a, b| both(&a, &b)).unwrap_or_default()
+/// What several jobs that run together take of each of their machines.
+/// Example: [{svc-a: Shared}] and [{svc-b: Shared}] -> [both].
+pub fn claims_of<'a>(jobs: impl Iterator<Item = &'a Job>) -> Vec<Claims> {
+    let claims = jobs.map(|job| job.machines.iter().map(|want| want.takes.clone()).collect());
+    let add = |a: Vec<Claims>, b: Vec<Claims>| a.iter().zip(&b).map(|(a, b)| both(a, b)).collect();
+    claims.reduce(add).unwrap_or_default()
 }
 
 /// The IDs of several jobs in short. Example: [t26, t27, t28, t31] -> "t26-t28、t31"; [t26, t27] ->
@@ -320,6 +344,16 @@ pub fn ids_of<'a>(jobs: impl Iterator<Item = &'a Job>) -> String {
 /// The machines of a place. Example: "lab1+lab2" -> lab1, lab2; "lab1" -> lab1.
 pub fn machines_of(place: &str) -> impl Iterator<Item = &str> {
     place.split(BOTH)
+}
+
+/// The place these machines make together. Example: [lab1, lab2] -> "lab1+lab2".
+pub fn place_of(names: &[&str]) -> String {
+    names.join(&BOTH.to_string())
+}
+
+/// A place as people read it. Example: "lab1+lab2" -> "lab1、lab2".
+pub fn shown(place: &str) -> String {
+    place.replace(BOTH, "、")
 }
 
 /// A machine as [`next`] needs it: what is held there, by whom.
@@ -349,8 +383,8 @@ pub struct Placed {
     pub id: String,
     /// Where, e.g. "lab1".
     pub place: String,
-    /// What all of them together take of each machine.
-    pub claims: Claims,
+    /// What all of them together take of each machine of the place.
+    pub claims: Vec<Claims>,
     /// The jobs that ride with it, e.g. ["t14", "t15"].
     pub riders: Vec<String>,
     /// The earlier jobs that let it have one of its machines, e.g. [("t9", "lab2")].
@@ -368,7 +402,7 @@ fn meet(a: &Claims, b: &Claims) -> bool {
 
 /// What both sets take. Example: {svc-a: Shared} and {svc-a: Exclusive, svc-b: Shared} ->
 /// {svc-a: Exclusive, svc-b: Shared}; the whole machine and anything -> the whole machine.
-fn both(a: &Claims, b: &Claims) -> Claims {
+pub(super) fn both(a: &Claims, b: &Claims) -> Claims {
     if [a, b].iter().any(|one| one.contains_key(WHOLE)) {
         return crate::lease::whole_machine();
     }
@@ -394,6 +428,8 @@ struct Round<'a> {
 struct Word<'a> {
     /// The job.
     job: &'a Job,
+    /// What of it.
+    claims: &'a Claims,
     /// It lets one later job have the machine first.
     lets: bool,
 }
@@ -407,13 +443,13 @@ impl<'a> Round<'a> {
         place: &'p str,
         with: &[&'a Job],
     ) -> Option<(&'p str, String)> {
-        machines_of(place).find_map(|name| {
+        job.taken(place).find_map(|(name, claims)| {
             let why = match self.machines.get(name) {
                 None => Some("没有这台".to_owned()),
                 Some(machine) if machine.off => Some("停用了".to_owned()),
                 Some(machine) => {
                     let holds = machine.held.iter();
-                    let mut holds = holds.filter(|(_, held)| meet(held, &job.claims));
+                    let mut holds = holds.filter(|(_, held)| meet(held, claims));
                     holds.next().map(|(who, _)| {
                         let who = who.strip_prefix(self.own).unwrap_or(who);
                         format!("{who} 占着")
@@ -425,7 +461,7 @@ impl<'a> Round<'a> {
                 ahead
                     .find(|one| {
                         !one.lets
-                            && meet(&one.job.claims, &job.claims)
+                            && meet(one.claims, claims)
                             && !with.iter().any(|known| known.id == one.job.id)
                     })
                     .map(|one| format!("排在 {} 后面", one.job.id))
@@ -438,15 +474,19 @@ impl<'a> Round<'a> {
     /// Example: t12 on lab2, for which t9 waits together with lab1 -> [(t9, lab2)].
     fn give(&mut self, job: &'a Job, place: &'a str) -> Vec<(String, String)> {
         let mut past = Vec::new();
-        for name in machines_of(place) {
+        for (name, claims) in job.taken(place) {
             let words = self.spoken.entry(name).or_default();
             for word in words.iter_mut().filter(|word| word.lets) {
-                if meet(&word.job.claims, &job.claims) {
+                if meet(word.claims, claims) {
                     word.lets = false;
-                    past.push((word.job.id.clone(), name.to_owned()));
+                    let one = (word.job.id.clone(), name.to_owned());
+                    if !past.contains(&one) {
+                        past.push(one);
+                    }
                 }
             }
-            words.push(Word { job, lets: false });
+            let lets = false;
+            words.push(Word { job, claims, lets });
         }
         // Of the rest it is asked again only after this is known.
         for (id, _) in &past {
@@ -460,11 +500,13 @@ impl<'a> Round<'a> {
 
     /// `job` waits for its places.
     fn wait(&mut self, job: &'a Job) {
-        for name in job.places.iter().flat_map(|place| machines_of(place)) {
+        for (name, claims) in job.places.iter().flat_map(|place| job.taken(place)) {
             let lets = job.lets_by(name);
             let words = self.spoken.entry(name).or_default();
-            if words.last().is_none_or(|last| last.job.id != job.id) {
-                words.push(Word { job, lets });
+            // (It may want one thing of a machine as the first of a place, another as the second.)
+            let known = |word: &Word<'_>| word.job.id == job.id && word.claims == claims;
+            if !words.iter().any(known) {
+                words.push(Word { job, claims, lets });
             }
         }
     }
@@ -516,7 +558,7 @@ pub fn next<'a>(
             let one = Placed {
                 id: job.id.clone(),
                 place: place.clone(),
-                claims: job.claims.clone(),
+                claims: claims_of(std::iter::once(job)),
                 riders: Vec::new(),
                 past,
             };
@@ -530,14 +572,14 @@ pub fn next<'a>(
         });
         if let Some((place, one, jobs)) = ride {
             one.past.extend(round.give(job, place));
-            one.claims = both(&one.claims, &job.claims);
             one.riders.push(job.id.clone());
             jobs.push(job);
+            one.claims = claims_of(jobs.iter().copied());
             continue;
         }
         round.wait(job);
         if whys.len() > REASONS {
-            let text = format!("能用的 {} 台都占着，或有人排在前面", job.machines().len());
+            let text = format!("能用的 {} 台都占着，或有人排在前面", job.names().len());
             turn.why.insert(job.id.clone(), text);
             continue;
         }

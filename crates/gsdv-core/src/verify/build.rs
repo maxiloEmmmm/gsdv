@@ -4,12 +4,16 @@
 use super::scene::Scene;
 use super::{Ask, Line, prepare, runner};
 
-/// Build for `machines` until it is done or gsdv wants it to end: (that was so, why it is not built).
-/// Example: it compiles -> (false, None); it exits 2 -> (false, Some("exit status: 2：…")).
-pub(super) async fn run(scene: &Scene, ask: &Ask, machines: &[String]) -> (bool, Option<String>) {
+/// Build for `machines` until it is done or gsdv wants it to end: (that was so, the machines it is built for or why it
+/// is not). Example: it compiles -> (false, Ok([lab1, lab2])); it exits 2 -> (false, Err("exit status: 2：…")).
+pub(super) async fn run(
+    scene: &Scene,
+    ask: &Ask,
+    machines: &[String],
+) -> (bool, Result<Vec<String>, String>) {
     for dir in ask.prepared.iter().chain([&ask.out]) {
         if let Err(error) = tokio::fs::create_dir_all(dir).await {
-            return (false, Some(format!("{}: {error}", dir.display())));
+            return (false, Err(format!("{}: {error}", dir.display())));
         }
     }
     scene.say("");
@@ -24,7 +28,7 @@ pub(super) async fn run(scene: &Scene, ask: &Ask, machines: &[String]) -> (bool,
     let mut keep = Some(keep);
     loop {
         tokio::select! {
-            built = &mut build => return (keep.is_none(), built.err()),
+            built = &mut build => return (keep.is_none(), built),
             _ = tokio::time::sleep(runner::EVERY) => {}
         }
         if keep.is_some() && scene.stop_asked().is_some() {

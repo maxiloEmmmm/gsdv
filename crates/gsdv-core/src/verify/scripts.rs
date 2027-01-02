@@ -7,14 +7,13 @@
 use super::child::{Ended, Job, Room};
 use super::found::{self, Found, Script};
 use super::{Ask, Heard, Line, Listed, Report, Verdict, line, saved};
+use crate::nmk_ledger::Written;
 use crate::nmk_verify::Kept;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// Minutes a script or command may take that does not say.
-const MINUTES: u64 = 30;
 /// Why a test that was asked for fails though its script ran.
 const SILENT: &str = "没有给出结果";
 
@@ -35,21 +34,19 @@ async fn scan(dir: &Path) -> Result<Found, String> {
         .map_err(|error| error.to_string())?
 }
 
-/// The entry `test` is run by: its script, the longest name that fits, else the command itself.
-/// Example: [tasks, tasks/big], "tasks/big/重名" -> tasks/big; "make unit" -> "make unit".
-pub(super) fn find(listed: &[Listed], test: &str) -> Listed {
-    listed
-        .iter()
-        .filter(|entry| {
-            test.strip_prefix(&entry.name)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        })
-        .max_by_key(|entry| entry.name.len())
-        .cloned()
-        .unwrap_or_else(|| Listed {
-            name: test.to_owned(),
-            ..Listed::default()
-        })
+/// What the scripts of `tests` say of them; a command and a script that says nothing say so too.
+/// Example: tasks.sh with `# needs: x86`, [tasks/重启后还在, make unit] -> {tasks/重启后还在: needs [x86], make unit: {}}.
+pub(crate) async fn written(
+    dir: &Path,
+    tests: &[String],
+) -> Result<BTreeMap<String, Written>, String> {
+    let found = scan(dir).await?;
+    let written = tests.iter().map(|test| {
+        let script = found.script(test);
+        let written = script.map(|script| found.written(script));
+        (test.clone(), written.unwrap_or_default())
+    });
+    Ok(written.collect())
 }
 
 /// The log of a script or command in `<out>`. Example: script "ui/list" -> "ui-list.log"; command
@@ -72,7 +69,6 @@ pub(super) fn log_name(name: &str, is_script: bool) -> String {
 /// Example: [tasks/重启后还在, make unit] -> deploy.sh, tasks.sh, `sh -c "make unit"`.
 pub(super) async fn run(
     ask: &Ask,
-    listed: &[Listed],
     heard: &mut (dyn FnMut(Heard<'_>) + Send),
     kept: &mut Kept,
 ) -> Result<Report, String> {
@@ -87,7 +83,7 @@ pub(super) async fn run(
         heard(one);
     };
     let mut room = Room::open(ask);
-    let ran = run_all(&mut room, ask, listed, &found, &mut tell, kept).await;
+    let ran = run_all(&mut room, ask, &found, &mut tell, kept).await;
     let at = now();
     room.close().await;
     ran?;
@@ -101,7 +97,6 @@ pub(super) async fn run(
 async fn run_all(
     room: &mut Room<'_>,
     ask: &Ask,
-    listed: &[Listed],
     found: &Found,
     tell: &mut Tell<'_>,
     kept: &mut Kept,
@@ -109,13 +104,12 @@ async fn run_all(
     // What to run, in the order asked for, each with the tests it is asked for.
     let mut groups: Vec<(Option<&Script>, String, Vec<&str>)> = Vec::new();
     for test in &ask.tests {
-        let name = find(listed, test).name;
-        match groups.iter_mut().find(|(_, known, _)| *known == name) {
+        // Its script, else it is a command itself.
+        let script = found.script(test);
+        let name = script.map_or(test.as_str(), |script| script.name.as_str());
+        match groups.iter_mut().find(|(_, known, _)| known == name) {
             Some((.., asked)) => asked.push(test),
-            None => {
-                let script = found.scripts.iter().find(|script| script.name == name);
-                groups.push((script, name, vec![test]));
-            }
+            None => groups.push((script, name.to_owned(), vec![test])),
         }
     }
     let mut undeployed = None;
@@ -141,7 +135,7 @@ async fn run_all(
                     words: ["sh", "-c", &name].map(OsString::from).into(),
                     env: Vec::new(),
                     log: Some(ask.out.join(log_name(&name, false))),
-                    limit: minutes(None),
+                    limit: minutes(ask, None),
                 };
                 let ended = room.run(job, &mut |_| {}, kept).await?;
                 let missing = ended
@@ -196,16 +190,17 @@ fn job(ask: &Ask, script: &Script) -> Job {
         words,
         env: Vec::new(),
         log: Some(ask.out.join(log_name(&script.name, true))),
-        limit: minutes(script.minutes),
+        limit: minutes(ask, script.minutes),
     }
 }
 
 /// What a shell exits with when there is no such command.
 const NOT_FOUND: i32 = 127;
 
-/// A time limit in minutes. Example: Some(10) -> 600 s; None -> 30 minutes.
-fn minutes(says: Option<u64>) -> Duration {
-    Duration::from_secs(says.unwrap_or(MINUTES) * 60)
+/// The time limit of a script or command: what it says, else what all of `ask` may take.
+/// Example: Some(10) -> 600 s; None of an ask of 40 minutes -> 2400 s.
+fn minutes(ask: &Ask, says: Option<u64>) -> Duration {
+    Duration::from_secs(says.unwrap_or(ask.minutes) * 60)
 }
 
 /// gsdv's own word on a test.
@@ -253,7 +248,7 @@ async fn run_script(
         };
         match &mut line {
             Line::Stage { .. } => {}
-            Line::End { .. } => return,
+            Line::End { .. } | Line::Machines { .. } => return,
             Line::Step { test, .. } | Line::Metric { test, .. } | Line::Result { test, .. } => {
                 *test = format!("{}/{test}", script.name);
                 let seen = printed.entry(test.clone()).or_default();

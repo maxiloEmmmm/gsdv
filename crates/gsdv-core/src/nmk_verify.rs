@@ -1,6 +1,6 @@
 //! How a K delivers the cases of its step, and what gsdv recorded for each:
 //!
-//! - `--run TEST [--machine M]`: a test that can be run again. What `gsdv verify run` said of it on
+//! - `--run TEST [--machine IS]…`: a test that can be run again. What `gsdv verify run` said of it on
 //!   exactly the delivered code counts ([`ran`]); otherwise gsdv runs it itself ([`run`]) on the
 //!   candidate (target branch plus the branch squashed);
 //! - `--ui TEXT [--evidence FILE]…`: a UI case the K checked its own way; gsdv keeps the files;
@@ -51,8 +51,8 @@ pub enum NmkCaseClaim {
     Run {
         /// Test name or command, e.g. "tasks/重启后还在".
         test: String,
-        /// The machine it needs, e.g. Some("lab1"); None: this computer.
-        machine: Option<String>,
+        /// What its machines have to be, e.g. ["x86"]; empty: this computer.
+        machines: Vec<String>,
     },
     /// A UI case, checked the K's own way.
     Ui {
@@ -81,15 +81,6 @@ pub enum NmkCaseProof {
     },
     /// The K's words; M reads the code.
     Note(String),
-    /// Of an older gsdv: a command that passed on the candidate.
-    Cmd(String),
-    /// Of an older gsdv: the K's evidence from a machine.
-    On {
-        /// Machine name, e.g. "lab1".
-        machine: String,
-        /// Evidence files as gsdv keeps them.
-        evidence: Vec<String>,
-    },
 }
 
 /// A test delivered for a case, or named by the M, e.g. tasks/重启后还在 on lab1, passed in 34 s.
@@ -97,9 +88,9 @@ pub enum NmkCaseProof {
 pub struct Ran {
     /// What `--run` named.
     pub test: String,
-    /// The machine; None: this computer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub machine: Option<String>,
+    /// What its machines have to be, e.g. ["x86"]; empty: this computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<String>,
     /// What came of its last run; None until the first ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<CaseResult>,
@@ -206,11 +197,12 @@ impl CaseResult {
 }
 
 impl Ran {
-    /// The machine it ran on, before that the one named. Example: "any", which got lab2 -> Some("lab2").
-    pub fn at(&self) -> Option<&str> {
+    /// The machines it ran on, before that what they have to be. Example: [any], which got lab2 -> Some("lab2").
+    pub fn at(&self) -> Option<String> {
         let ran = self.result.as_ref();
         let ran = ran.and_then(|ran| ran.machine.as_deref());
-        ran.or(self.machine.as_deref())
+        let ran = ran.map(crate::nmk_ledger::shown);
+        ran.or_else(|| (!self.machines.is_empty()).then(|| self.machines.join("；")))
     }
 
     /// The test and where it ran or runs, e.g. "tasks/重启后还在（lab1）"; on this computer only its name.
@@ -227,7 +219,7 @@ impl NmkCaseProof {
     /// the evidence and results do not count). Example: Run a on lab1 vs Run a on lab2 -> false.
     fn repeats(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Run(a), Self::Run(b)) => a.test == b.test && a.machine == b.machine,
+            (Self::Run(a), Self::Run(b)) => a.test == b.test && a.machines == b.machines,
             (Self::Ui { text: a, .. }, Self::Ui { text: b, .. })
             | (Self::Note(a), Self::Note(b)) => a == b,
             _ => false,
@@ -251,8 +243,6 @@ impl NmkCaseProof {
             },
             Self::Ui { text, evidence } => format!("--ui {text}{}", files(evidence)),
             Self::Note(note) => format!("--note {note}"),
-            Self::Cmd(command) => format!("命令 {command}：通过"),
-            Self::On { machine, evidence } => format!("在 {machine} 上验过{}", files(evidence)),
         }
     }
 }
@@ -292,19 +282,13 @@ impl NmkVerified {
         let one = |id: String, ran: &Ran| RunCase {
             id,
             test: ran.test.clone(),
-            machine: ran.machine.clone(),
-            command: false,
+            machines: ran.machines.clone(),
+            said: None,
         };
         self.cases
             .iter()
             .filter_map(|(id, proof)| match proof {
                 NmkCaseProof::Run(ran) if ran.result.is_none() => Some(one(id.clone(), ran)),
-                NmkCaseProof::Cmd(command) if self.tree.is_none() => Some(RunCase {
-                    id: id.clone(),
-                    test: command.clone(),
-                    machine: None,
-                    command: true,
-                }),
                 _ => None,
             })
             .chain(
@@ -456,7 +440,7 @@ pub fn resolve(
         .collect();
     if !missing.is_empty() {
         return Err(format!(
-            "缺 {} 的验证方式：一条 result 交齐全部 case，每条 case 用 --case ID 加 --run 测试 [--machine any]、--ui \"怎么看的，看到什么\"（只给 UI 用例）或 --note \"说明\" 之一交付。这个 step 的 case：{}。没过或没法验的不要交付：没做到就接着做，卡在别人那里用 `depend` 或 `ask`",
+            "缺 {} 的验证方式：一条 result 交齐全部 case，每条 case 用 --case ID 加 --run 测试（在测试机上跑的再加 --machine 条件）、--ui \"怎么看的，看到什么\"（只给 UI 用例）或 --note \"说明\" 之一交付。这个 step 的 case：{}。没过或没法验的不要交付：没做到就接着做，卡在别人那里用 `depend` 或 `ask`",
             missing.join("、"),
             listing()
         ));

@@ -2,23 +2,35 @@
 //! the tests in, `borrow`, `extend` and `return` are about a machine for itself. gsdv queues, takes the
 //! machine, runs, gives it back and mails what came of it ([`crate::workspace`]'s queue).
 use super::{By, leases, scene::Scene};
-use crate::nmk_cli::Command;
+use crate::lease::Claims;
+use crate::nmk_cli::{Command, TestCode};
 use crate::nmk_git;
-use crate::nmk_ledger::is_open;
+use crate::nmk_ledger::Written;
 use crate::nmk_socket::{CallFlags, call};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// A machine a K has borrowed, as gsdv names it.
-#[derive(Deserialize)]
-pub(super) struct Lent {
+/// The machines a K has borrowed as one job, as gsdv tells it.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Lent {
     /// The job, e.g. "t13".
-    pub(super) job: String,
+    pub(crate) job: String,
     /// The place, e.g. "lab1".
-    pub(super) place: String,
+    pub(crate) place: String,
+    /// What the machines were asked for as, e.g. ["x86"].
+    pub(crate) wanted: Vec<String>,
+    /// What the K has of the machine under test.
+    pub(crate) takes: Claims,
     /// Who holds it in the lease, e.g. "ws/gsdv/t13".
-    pub(super) holder: String,
+    pub(crate) holder: String,
+    /// Minutes left.
+    pub(crate) minutes: u64,
+    /// What the K said it wants to run there.
+    pub(crate) code: Option<TestCode>,
+    /// Where that was built, as the folder a run is given; None: nothing was to be built.
+    pub(crate) prepared: Option<PathBuf>,
 }
 
 /// Ask gsdv as K `k`; the answer is text. Example: (k13, return t13) -> "t13：gsdv 在还 lab1，…".
@@ -35,17 +47,10 @@ fn ask(k: &str, command: Command, json: bool) -> Result<serde_json::Value, Strin
     call(command, CallFlags { as_k, json }).map_err(|error| format!("{error:#}"))
 }
 
-/// The one of `places` that K `k` has borrowed, if any. Example: lab1 as t13 -> Some(lab1, t13).
-pub(super) fn lent(k: &str, places: Vec<String>) -> Result<Option<Lent>, String> {
-    /// The reply.
-    #[derive(Deserialize)]
-    struct Reply {
-        /// The machine.
-        lent: Option<Lent>,
-    }
-    let value = ask(k, Command::Borrowed { places }, true)?;
-    let reply: Reply = serde_json::from_value(value).map_err(|error| error.to_string())?;
-    Ok(reply.lent)
+/// What K `k` has borrowed as `job`. Example: t13 -> lab1 until …; t99 -> Err.
+pub(super) fn lent(k: &str, job: &str) -> Result<Lent, String> {
+    let value = ask(k, Command::Borrowed { job: job.into() }, true)?;
+    serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
 /// Tell gsdv, while the file returned is open, that something runs on the borrowed machine: it does
@@ -57,46 +62,33 @@ pub(super) fn in_use(workspace: &Path, lent: &Lent) -> Result<File, String> {
         .map_err(|error| format!("{}: {error}", lent.job))
 }
 
-/// Hand in `ask`'s tests of the committed `tree` as K `k`, who keeps the machine for `keep` minutes
-/// when one does not pass; `only`: why none but the machines named do.
-/// Example: -> "t12 排上了：等 lab1：…".
-pub(super) async fn tests(
-    by: By,
-    ask: &super::Ask,
-    tree: String,
-    keep: u64,
-    only: Option<String>,
-) -> Result<Command, String> {
-    let places = places(ask.machine.as_deref().unwrap_or_default())?;
-    if only.is_none() && !places.iter().all(|place| is_open(place)) {
-        return Err(format!(
-            "写死了机器「{}」：别的机器空着也轮不到它。写 `--machine any`（要两台 any+any），gsdv 在满足测试 needs 的机器里挑空的；真的只能在这几台上跑，加 --why 说明原因",
-            places.join(",")
-        ));
-    }
-    let listed = super::list(by, ask).await?;
-    super::cli::known(by, &listed, &ask.tests)?;
-    let found = ask.tests.iter();
-    let found: Vec<_> = found
-        .filter_map(|test| super::find(by, &listed, test))
-        .collect();
-    let head = nmk_git::git(&ask.dir, &["rev-parse", "HEAD"], &[]).await;
-    Ok(Command::HandIn {
-        commit: head.map_err(|error| format!("{error:#}"))?,
+/// The commit that is checked out in `dir`, whose tree is `tree`, with the tests to run.
+pub(super) async fn code(dir: &Path, tree: String, tests: Vec<String>) -> Result<TestCode, String> {
+    let head = nmk_git::git(dir, &["rev-parse", "HEAD"], &[]).await;
+    let commit = head.map_err(|error| format!("{error:#}"))?;
+    Ok(TestCode {
+        commit,
         tree,
-        tests: ask.tests.clone(),
-        places,
-        needs: super::needs(&found),
-        only,
-        claims: super::claims(&found)?,
-        keep,
-        change: change(&ask.workspace, &ask.dir)?,
+        tests,
     })
+}
+
+/// What the scripts of `tests` say of them, where gsdv runs them its own way; of the workspace's own tests only the K
+/// says it. Example: tasks.sh with `# needs: x86` -> {tasks: needs [x86]}; By::Own -> {}.
+pub(super) async fn written(
+    by: By,
+    dir: &Path,
+    tests: &[String],
+) -> Result<BTreeMap<String, Written>, String> {
+    match by {
+        By::Own => Ok(BTreeMap::new()),
+        By::Gsdv => super::scripts::written(dir, tests).await,
+    }
 }
 
 /// The change in whose worktree `dir` is (blocking). Example: <nmk dir>/worktrees/c34/src -> "c34"; the
 /// repository's own checkout -> Err.
-fn change(workspace: &Path, dir: &Path) -> Result<String, String> {
+pub(super) fn change(workspace: &Path, dir: &Path) -> Result<String, String> {
     let nmk = crate::nmk_worktree::workspace_dir(workspace).ok_or("no store")?;
     // `dir` is without symlinks already, as the current directory is.
     let trees = nmk.join("worktrees");
@@ -110,15 +102,6 @@ fn change(workspace: &Path, dir: &Path) -> Result<String, String> {
             dir.display()
         )
     })
-}
-
-/// The places `machine` names. Example: "lab1,lab2+lab3" -> [lab1, lab2+lab3]; "," -> Err.
-pub(super) fn places(machine: &str) -> Result<Vec<String>, String> {
-    let places: Vec<String> = super::places(machine).map(str::to_owned).collect();
-    match places.is_empty() {
-        true => Err(format!("「{machine}」不是机器")),
-        false => Ok(places),
-    }
 }
 
 /// Err when the workspace has no machines to queue for.

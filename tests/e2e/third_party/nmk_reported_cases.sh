@@ -87,7 +87,7 @@ begin
   scene.commit(tree.(a), 'src/a.txt', "a\n")
   [[%w[--case c999 --run true], 'c999'],
    [%w[--case c001 --run true --case c001 --note x], 'c001'],
-   [%w[--case c001 --ui x --machine lab1], '--machine goes once after --run'],
+   [%w[--case c001 --ui x --machine lab1], '--machine goes after --run'],
    [%w[--case c001 --run true --evidence Makefile], '--evidence goes after --ui'],
    [%w[--case c001 --cmd true], 'no flag --cmd'],
    [%w[--case c001 --on lab1 --evidence Makefile], 'no flag --on']].each do |claims, word|

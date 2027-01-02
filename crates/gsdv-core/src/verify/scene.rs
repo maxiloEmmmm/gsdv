@@ -43,10 +43,17 @@ pub struct RunnerJob {
     pub tree: String,
     /// The tests.
     pub tests: Vec<String>,
-    /// They are commands, whatever the workspace runs its tests by.
-    pub command: bool,
+    /// Longest they may take, e.g. 40.
+    #[serde(default)]
+    pub minutes: u64,
     /// The place, e.g. "lab1" or "lab1+lab2".
     pub machine: String,
+    /// What its machines were asked for as, e.g. ["x86"]: the results are found by it.
+    #[serde(default)]
+    pub wanted: Vec<String>,
+    /// What is taken of the machine under test.
+    #[serde(default)]
+    pub takes: crate::lease::Claims,
     /// Who holds it, e.g. "ws/gsdv/t12".
     pub holder: String,
     /// Directory for the logs.
@@ -54,7 +61,7 @@ pub struct RunnerJob {
     /// The jobs it is for when they are several, each over when its own tests are; else empty.
     #[serde(default)]
     pub parts: Vec<Part>,
-    /// Where what the tests need was built before, or is to be; None: they build it themselves.
+    /// Where what the tests need was built before, or is to be; None: nothing was.
     #[serde(default)]
     pub prepared: Option<PathBuf>,
     /// Not empty: nothing is tested, what the tests need on any of these machines is built into `prepared`.
@@ -78,9 +85,9 @@ pub struct Ended {
     pub stopped: bool,
     /// What came of each test.
     pub report: Report,
-    /// Of a build: why it is not built.
+    /// Of a build: the machines it is for, or why it is not built.
     #[serde(default)]
-    pub unbuilt: Option<String>,
+    pub built: Option<Result<Vec<String>, String>>,
 }
 
 /// How a run stands.

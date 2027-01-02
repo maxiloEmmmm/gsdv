@@ -14,7 +14,10 @@ const SKILLS: [(&str, &str); 5] = [
 ];
 
 /// Lowercase words that start a code span in the skills without being an nmk command.
-const NOT_COMMANDS: [&str; 8] = [
+const NOT_COMMANDS: [&str; 11] = [
+    "any",
+    "all",
+    "svc-a",
     "c",
     "chmod",
     "k",

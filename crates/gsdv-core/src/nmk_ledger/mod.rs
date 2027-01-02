@@ -50,14 +50,14 @@ pub use doc_seen::{DocDiff, DocRead, DocSeen, DocsRead, at_or_below, doc_parent}
 pub use done::Finished;
 pub use error::LedgerError;
 pub use file::{DoneWritten, LedgerFile, LedgerWrite};
-pub use fit::{is_at, is_open, places_for};
+pub use fit::{ANY, Asked, Said, Want, Written, condition, flags, is_at, places_for, words};
 pub use joint::{JointMoved, JointWait, short_step};
 pub use mail::{MInbox, Mail, MailKind, Wake};
 pub use ns::{FIRST_NS, NewNs, Ns, main_agent_id};
 pub use question::{Answerer, Asker, QKind, QState, Question, QuestionDraft};
 pub use queue::{
     Borrow, Gate, Job, JobState, JobTests, Occupied, Placed, Stop, Told, Turn, Work, claims_of,
-    ids_of, machines_of, next, tests_of,
+    ids_of, machines_of, next, place_of, shown, tests_of,
 };
 pub use removed_ns::RemovedNs;
 pub use routing::{DocRoute, GIT_EDITOR};
@@ -135,6 +135,10 @@ pub struct Ledger {
     /// `queue.rs`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub queue: Vec<Job>,
+    /// What each test needs, as its K said when it handed it in last, by repository, e.g. {"svc": {"tasks":
+    /// one x86 machine for 20 minutes}}. Written by `fit.rs`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub said: BTreeMap<PathBuf, BTreeMap<String, Said>>,
     /// The main dialogue stopped the queue: nobody gets a machine until it goes on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub queue_stopped: bool,
@@ -202,6 +206,7 @@ impl Default for Ledger {
             lanes: Vec::new(),
             land_queue: VecDeque::new(),
             queue: Vec::new(),
+            said: BTreeMap::new(),
             queue_stopped: false,
             served: BTreeMap::new(),
             branches: Default::default(),

@@ -18,8 +18,6 @@
 # broken     `--run` of a test the code does not have and on a machine nobody registered: nothing proven
 #            against the code, the M is asked again; `continue` lands.
 # documents  only requirement documents moved: not asked, lands.
-# old        an accepted change in the ledger of an older gsdv, one case proved by `cmd`, one by `on`: it
-#            loads, `change C` shows both, the moved main is asked about and `continue` lands it.
 # Example: sh tests/e2e/third_party/nmk_land_tests.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -33,13 +31,12 @@ E2eCases.declare({
   'run' => 'continue --run waits for lab1, runs on the candidate; another change lands meanwhile',
   'accept-run' => 'accept --run: runs in its turn, passes and lands; fails and goes back to the K',
   'broken' => 'an unknown test or machine: M asked again, continue lands',
-  'documents' => 'only requirement documents moved: not asked',
-  'old' => 'an older gsdv\'s cmd and on proofs load; asked, continue lands'
+  'documents' => 'only requirement documents moved: not asked'
 })
 
 steps = {'sa0001' => 'Alpha', 'sb0002' => 'Beta', 'sc0003' => 'Gamma', 'sd0004' => 'Delta', 'se0005' => 'Epsilon',
-         'sf0006' => 'Zeta', 'sg0007' => 'Eta', 'sh0008' => 'Theta', 'si0009' => 'Iota', 'sj0010' => 'Kappa'}
-RunScene.run('landtests', steps: steps, cases: {'si0009' => %w[i002]}) do |s|
+         'sf0006' => 'Zeta', 'sg0007' => 'Eta', 'sh0008' => 'Theta', 'sj0010' => 'Kappa'}
+RunScene.run('landtests', steps: steps, cases: {}) do |s|
   # The purposes of the runs a change had. Example: purposes.('c1') -> ["gate"].
   purposes = ->(c) { s.runs(c, 'running').map { |row| row['purpose'] } }
   # K `k` delivers the change of `step` with one file and `proof`, up to the M's round.
@@ -147,7 +144,7 @@ RunScene.run('landtests', steps: steps, cases: {'si0009' => %w[i002]}) do |s|
     g = due.('sg0007', 'k7', 'eta', ['--run', 'test -f src/eta.txt'])
     s.json('m1', ['accept', g, '1', '--run', 'tasks/断网后还在', '--run', 'todo-check', '--run', 'page', '--machine', 'lab9'])
     text = s.asks(g)
-    s.check(text.include?('合入前要跑的测试没有都通过') && text.include?('测试 tasks/断网后还在 没有测成') && text.include?('测试 todo-check 没有测成') && text.include?('没有测试机 lab9：有 lab1、lab2'), 'm1 reads what was not tested', text)
+    s.check(text.include?('合入前要跑的测试没有都通过') && text.include?('测试 tasks/断网后还在 没有测成') && text.include?('测试 todo-check 没有测成') && text.include?('没有机器是「lab9」。登记的是 lab1（没有标）、lab2（没有标）'), 'm1 reads what was not tested', text)
     s.check(s.ledger.dig('changes', g, 'reviews').last['status'] == 'accepted' && !s.ledger.dig('changes', g, 'landed_at'), 'it stays accepted', s.ledger.dig('changes', g, 'reviews'))
     s.json('m1', ['continue', g])
     done.(g, 'eta')
@@ -161,41 +158,6 @@ RunScene.run('landtests', steps: steps, cases: {'si0009' => %w[i002]}) do |s|
     done.(h, 'theta')
     s.check(purposes.(h) == ['gate'] && asked.(h).zero?, 'neither run nor asked', s.runs(h))
     puts 'ok documents: requirement documents are no code, it landed without a question'
-  end
-
-  if E2eCases.run?('old')
-    i = s.begin_change('si0009', 'k9')
-    s.commit(s.tree(i), 'src/iota.txt', "iota\n")
-    # Accepted and held from landing by a question; then the ledger as the older gsdv wrote it.
-    question = s.json('m1', ['ask', '现在合入吗？'])['question']
-    s.json('m1', ['block', i, '--hold', 'land', '--wait', question])
-    s.deliver('k9', i, 'c009' => ['--run', 'tasks'], 'i002' => ['--note', '读代码确认'])
-    s.accept(i)
-    s.wait_for('accepted') { s.ledger['land_queue'].to_a.include?(i) }
-    s.stop
-    evidence = File.join(s.nmk_dir, 'evidence', i, 'r00000000000000aa', 'i002', 'seen.txt')
-    FileUtils.mkdir_p(File.dirname(evidence))
-    File.write(evidence, "seen\n")
-    ran = File.join(s.run_dir, 'old-command-ran')
-    saved = s.ledger
-    change = saved['changes'][i]
-    change['delivery']['verified']['cases'] = {'c009' => {'cmd' => "echo x >> #{ran}; test -f src/iota.txt"},
-                                               'i002' => {'on' => {'machine' => 'lab1', 'evidence' => [evidence]}}}
-    change['delivery']['verified']['review'] = 'i002 在测试机上验的'
-    change['reviews'].last['manager_review'] = 'i002 在测试机上验的'
-    File.write(s.ledger_path, JSON.pretty_generate(saved))
-    others.('mate6')
-    s.start
-    s.wait_for('m1 back') { s.json('m1', ['whoami']) rescue nil }
-    told = s.run('m1', ['change', i])['out']
-    s.check(told.include?('case c009 命令 echo x') && told.include?("case i002 在 lab1 上验过（证据：#{evidence}）"), 'change C shows both', told)
-    s.json('m1', ['withdraw', question, '合'])
-    text = s.asks(i)
-    s.check(text.include?('动了 src/mate6.txt'), 'asked about the moved main', text)
-    s.json('m1', ['continue', i])
-    done.(i, 'iota')
-    s.check(!File.exist?(ran) && s.ticked?('si0009'), 'landed and ticked, its command not run again', s.runs(i))
-    puts 'ok old: cmd and on proofs of an older gsdv load; asked about the moved main, continue landed it'
   end
 end
 puts 'PASS nmk_land_tests'

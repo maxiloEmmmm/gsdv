@@ -3,27 +3,28 @@
 //! main dialogue moves a job to the front or stops the queue. What goes on for them is
 //! [`crate::workspace::nmk::queue`].
 use super::{Caller, Handled, Later, Out, refuse};
-use crate::lease::Claims;
-use crate::nmk_cli::Command;
-use crate::nmk_ledger::{Borrow, Job, JobState, JobTests, Ledger, Told, Work, ids_of, is_at};
+use crate::nmk_cli::{Command, TestCode};
+use crate::nmk_ledger::{
+    Asked, Borrow, Job, JobState, JobTests, Ledger, Said, Told, Want, Work, ids_of, shown,
+};
 use crate::workspace::nmk::WorkspaceRuntime;
 use serde_json::json;
 use std::path::PathBuf;
 
 /// A job of K `k` for `change` that waits for its turn.
-fn job(k: &str, change: &str, places: Vec<String>, claims: Claims, work: Work) -> Job {
+fn job(k: &str, change: &str, machines: Vec<Want>, only: Option<String>, work: Work) -> Job {
     Job {
         id: String::new(),
         change: change.to_owned(),
         k: Some(k.to_owned()),
         at: 0,
-        places,
-        needs: Vec::new(),
-        only: None,
+        machines,
+        places: Vec::new(),
+        only,
         let_by: Vec::new(),
         first: false,
         prepared: None,
-        claims,
+        built_for: Vec::new(),
         work,
         state: JobState::Waiting,
         stop: None,
@@ -34,38 +35,92 @@ fn job(k: &str, change: &str, places: Vec<String>, claims: Claims, work: Work) -
     }
 }
 
-/// The machine K `k` wants for itself, e.g. lab1 for 30 minutes, "查日志".
-pub(super) fn borrowed(
+/// The tests of `code`, which together may take `minutes`.
+fn tests_of(code: TestCode, repo: PathBuf, minutes: u64, keep: u64) -> Box<JobTests> {
+    Box::new(JobTests {
+        repo,
+        commit: code.commit,
+        tree: code.tree,
+        tests: code.tests,
+        minutes,
+        out: PathBuf::new(),
+        keep,
+        gate: None,
+    })
+}
+
+/// The repository of the open change `id`. Example: c34 -> "svc"; c12, landed -> Err.
+fn repo_of(rt: &WorkspaceRuntime, caller: &Caller, id: &str) -> Result<PathBuf, Out> {
+    let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
+    let record = &ledger.changes[id];
+    if let Some(end) = super::m::ended(record) {
+        return Err(refuse(format!("{id} {end}，不用再测")));
+    }
+    let repo = rt.nmk_change_repo(caller.index, record);
+    repo.ok_or_else(|| refuse(format!("{id} 还没有仓库")))
+}
+
+/// The machines K `k` wants for itself, e.g. an x86 one for 30 minutes, "换一份配置看看", with the tests it is
+/// going to run there.
+pub(super) fn borrow(
+    rt: &mut WorkspaceRuntime,
+    caller: &Caller,
     k: &str,
-    change: &str,
-    places: Vec<String>,
-    needs: Vec<String>,
-    claims: Claims,
-    minutes: u64,
-    why: String,
-) -> Job {
+    command: Command,
+    later: &mut Option<Later>,
+) -> Handled {
+    let Command::Borrow {
+        machines,
+        minutes,
+        why,
+        code,
+        change,
+    } = command
+    else {
+        return Err(refuse("not a borrow"));
+    };
+    let change = super::k::k_change(rt, caller, k, change.as_deref())?;
+    let said = needs(&machines, Some(minutes), None, None)?;
+    let tests = match code {
+        None => None,
+        Some(code) => Some(tests_of(code, repo_of(rt, caller, &change)?, minutes, 0)),
+    };
     let borrow = Borrow {
         minutes,
         why,
+        tests,
         extended: false,
         told: Told::Nothing,
     };
-    let mut job = job(k, change, places, claims, Work::Borrow(borrow));
-    job.needs = needs;
-    job
+    let job = job(k, &change, said.machines, None, Work::Borrow(borrow));
+    wait(rt, caller, job, Vec::new(), later)
 }
 
-/// Put `job` into the queue; its K is answered once that is on disk and the machines were looked at.
+/// What a command says it needs, filled up from the script and from before; Err names what is missing.
+fn needs(
+    asked: &[Asked],
+    minutes: Option<u64>,
+    written: Option<&crate::nmk_ledger::Written>,
+    before: Option<&Said>,
+) -> Result<Said, Out> {
+    let said = Said::settle(asked, minutes, written, before);
+    said.map_err(|missing| refuse(format!("没有写 {missing}")))
+}
+
+/// Put `job` into the queue; its K is answered once that is on disk and the machines were looked at. Those of
+/// `instead` that still wait then leave the queue.
 pub(super) fn wait(
     rt: &mut WorkspaceRuntime,
     caller: &Caller,
     job: Job,
+    instead: Vec<String>,
     later: &mut Option<Later>,
 ) -> Handled {
     let Some(later) = later.take() else {
         return Err(refuse("this reply cannot wait"));
     };
-    if let Err((later, error)) = rt.nmk_queue_hand_in(caller.index, job, Some(later)) {
+    let reply = Some((later, instead));
+    if let Err((later, error)) = rt.nmk_queue_hand_in(caller.index, job, reply) {
         if let Some(later) = later {
             rt.nmk_finish(later, Err(refuse(error)));
         }
@@ -87,42 +142,53 @@ pub(super) fn hand_in(
     later: &mut Option<Later>,
 ) -> Handled {
     let Command::HandIn {
-        commit,
-        tree,
-        tests,
-        places,
-        needs,
+        code,
+        machines,
+        minutes,
+        written,
         only,
-        claims,
         keep,
+        with_old,
         change,
     } = command
     else {
         return Err(refuse("not tests"));
     };
     let change = super::k::k_change(rt, caller, k, Some(&change))?;
+    let repo = repo_of(rt, caller, &change)?;
     let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
-    let record = &ledger.changes[&change];
-    if let Some(end) = super::m::ended(record) {
-        return Err(refuse(format!("{change} {end}，不用再测")));
+    let each = code.tests.iter().map(|test| {
+        let before = ledger.said(&repo, test);
+        let said = needs(&machines, minutes, written.get(test), before);
+        let said = said.map_err(|missing| {
+            refuse(format!(
+                "{test}：{}。写过一次，以后再交可以不写",
+                missing.text
+            ))
+        })?;
+        Ok((test.clone(), said))
+    });
+    let each: Vec<(String, Said)> = each.collect::<Result<_, Out>>()?;
+    // (Each has as many machines as the command says.)
+    let all = Said::together(each.iter().map(|(_, said)| said)).unwrap_or_default();
+    // What they do on code that is no longer theirs says nothing any more.
+    let older = ledger.jobs_of(&change).filter(|job| {
+        job.k.as_deref() == Some(k)
+            && !with_old
+            && job.tests().is_some_and(|tests| {
+                tests.repo == repo
+                    && tests.tree != code.tree
+                    && tests.tests.iter().all(|test| code.tests.contains(test))
+            })
+    });
+    let older: Vec<String> = older.map(|job| job.id.clone()).collect();
+    let ledger = rt.nmk_queue_edit(caller.index).map_err(refuse)?;
+    for (test, said) in each {
+        ledger.say(&repo, &test, said);
     }
-    let repo = rt
-        .nmk_change_repo(caller.index, record)
-        .ok_or_else(|| refuse(format!("{change} 还没有仓库")))?;
-    let tests = JobTests {
-        repo,
-        commit,
-        tree,
-        tests,
-        command: false,
-        out: PathBuf::new(),
-        keep,
-        gate: None,
-    };
-    let mut job = job(k, &change, places, claims, Work::Tests(Box::new(tests)));
-    job.needs = needs;
-    job.only = only;
-    wait(rt, caller, job, later)
+    let tests = tests_of(code, repo, all.minutes, keep);
+    let job = job(k, &change, all.machines, only, Work::Tests(tests));
+    wait(rt, caller, job, older, later)
 }
 
 /// Job `id` of K `k`, whose command names it. Example: t12 of k14 -> Err("t12 不是你的 …").
@@ -155,7 +221,7 @@ pub(super) fn give_back(rt: &mut WorkspaceRuntime, caller: &Caller, k: &str, id:
             format!("{id} 不要了，不再来信；同一次运行里的 {others} 接着跑")
         }
         (_, Work::Tests(_)) => format!("{id} 停掉，测试清理完 gsdv 就还机器"),
-        _ => format!("{id}：gsdv 在还 {}", job.place().unwrap_or_default()),
+        _ => format!("{id}：gsdv 在还 {}", shown(job.place().unwrap_or_default())),
     };
     Ok(Out {
         text: format!("{text}，你不用再管。"),
@@ -199,27 +265,47 @@ pub(super) fn extend(
     })
 }
 
-/// Whether K `k` has one of `places` ("any" is each) borrowed now, for its `gsdv verify run --machine` there.
-/// Example: lab1 borrowed as t13 -> {"job": "t13", "place": "lab1", "holder": "ws/gsdv/t13"}.
-pub(super) fn has(rt: &WorkspaceRuntime, caller: &Caller, k: &str, places: &[String]) -> Handled {
-    let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
-    let mine = ledger.k_changes(&caller.agent, k);
-    let lent = ledger.queue.iter().find_map(|job| {
-        let held = matches!(
-            (&job.state, &job.work),
-            (JobState::Held { .. }, Work::Borrow(_))
-        );
-        let place = job
-            .place()
-            .filter(|place| held && places.iter().any(|one| is_at(one, place)))?;
-        (job.k.is_some() && mine.contains(job.change.as_str())).then(|| {
-            json!({"job": job.id, "place": place,
-                "holder": rt.nmk_queue_holder(caller.index, &job.id)})
-        })
-    });
+/// What K `k` has borrowed as job `id`, for its `gsdv verify run --on` there.
+/// Example: lab1 borrowed as t13 -> {"job": "t13", "place": "lab1", "holder": "ws/gsdv/t13", …}; t13 still waits -> Err.
+pub(super) fn has(rt: &WorkspaceRuntime, caller: &Caller, k: &str, id: &str) -> Handled {
+    let job = own(rt, caller, k, id)?;
+    let (
+        JobState::Held {
+            place,
+            until: Some(until),
+            ..
+        },
+        Work::Borrow(borrow),
+    ) = (&job.state, &job.work)
+    else {
+        return Err(refuse(format!("{id} 现在没有借着机器")));
+    };
+    let path = &rt.slots[caller.index].data.path;
+    let nmk = crate::nmk_worktree::workspace_dir(path);
+    let prepared = job.prepared.as_ref().zip(nmk);
+    let left = until.saturating_sub(crate::file_sink::now_ms());
+    let code = borrow.tests.as_ref();
+    let lent = crate::verify::client::Lent {
+        job: id.to_owned(),
+        place: place.clone(),
+        wanted: job.conditions(),
+        takes: job
+            .machines
+            .first()
+            .map(|want| want.takes.clone())
+            .unwrap_or_default(),
+        holder: rt.nmk_queue_holder(caller.index, id),
+        minutes: (left / 60_000).max(1),
+        code: code.map(|tests| TestCode {
+            commit: tests.commit.clone(),
+            tree: tests.tree.clone(),
+            tests: tests.tests.clone(),
+        }),
+        prepared: prepared.map(|(key, nmk)| crate::verify::scene::built_files(&nmk, key)),
+    };
     Ok(Out {
-        text: lent.as_ref().map(ToString::to_string).unwrap_or_default(),
-        json: json!({ "lent": lent }),
+        text: format!("{id}：{}", shown(place)),
+        json: json!(lent),
     })
 }
 

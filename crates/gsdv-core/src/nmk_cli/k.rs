@@ -35,7 +35,7 @@ fn result(rest: &[&str]) -> Result<Command> {
     let (change, words) = repeated(&rest, "--change");
     let (&[text], [] | [_]) = (words.as_slice(), change.as_slice()) else {
         bail!(
-            "expected one `result` with every case of the step: `result TEXT --case ID1 --run TEST [--machine M] --case ID2 --ui TEXT [--evidence FILE]… --case ID3 --note TEXT … [--change C]` (TEXT is one quoted argument); got the text words {words:?}"
+            "expected one `result` with every case of the step: `result TEXT --case ID1 --run TEST [--machine M]… --case ID2 --ui TEXT [--evidence FILE]… --case ID3 --note TEXT … [--change C]` (TEXT is one quoted argument); got the text words {words:?}"
         );
     };
     if text.starts_with("--") {
@@ -61,7 +61,7 @@ fn depend(rest: &[&str]) -> Result<Command> {
 /// `result` flag naming one case; repeatable, each followed by how it was verified.
 const CASE_FLAG: &str = "--case";
 
-/// Read the `--case ID` groups of `result`, each with exactly one of `--run TEST [--machine M]`,
+/// Read the `--case ID` groups of `result`, each with exactly one of `--run TEST [--machine M]…`,
 /// `--ui TEXT [--evidence FILE]…` or `--note TEXT`; evidence paths are made absolute here, in the
 /// K's own directory. The other words are returned.
 /// Example: ["--case","55b0","--run","tasks","--change","c4"] -> ([("55b0", Run {tasks})],
@@ -104,7 +104,7 @@ fn case_claims(args: &[&str]) -> Result<(Vec<(String, NmkCaseClaim)>, Vec<String
             ("--run", claim @ None) => {
                 *claim = Some(NmkCaseClaim::Run {
                     test: value,
-                    machine: None,
+                    machines: Vec::new(),
                 });
             }
             ("--ui", claim @ None) => {
@@ -114,10 +114,10 @@ fn case_claims(args: &[&str]) -> Result<(Vec<(String, NmkCaseClaim)>, Vec<String
                 });
             }
             ("--note", claim @ None) => *claim = Some(NmkCaseClaim::Note(value)),
-            ("--machine", Some(NmkCaseClaim::Run { machine, .. })) if machine.is_none() => {
-                *machine = Some(value);
+            ("--machine", Some(NmkCaseClaim::Run { machines, .. })) => {
+                machines.push(super::machine(&value));
             }
-            ("--machine", _) => bail!("--machine goes once after --run TEST"),
+            ("--machine", _) => bail!("--machine goes after --run TEST"),
             ("--evidence", Some(NmkCaseClaim::Ui { evidence, .. })) => evidence.push(
                 std::fs::canonicalize(&value).with_context(|| format!("evidence file {value}"))?,
             ),

@@ -93,21 +93,10 @@ pub(super) fn handle(
             m::ask(rt, caller, draft)
         }
         Command::HandIn { .. } => queue::hand_in(rt, caller, &k, command, later),
-        Command::Borrow {
-            places,
-            needs,
-            claims,
-            minutes,
-            why,
-            change,
-        } => {
-            let change = k_change(rt, caller, &k, change.as_deref())?;
-            let borrow = queue::borrowed(&k, &change, places, needs, claims, minutes, why);
-            queue::wait(rt, caller, borrow, later)
-        }
+        Command::Borrow { .. } => queue::borrow(rt, caller, &k, command, later),
         Command::Extend { job, minutes } => queue::extend(rt, caller, &k, &job, minutes),
         Command::GiveBack { job } => queue::give_back(rt, caller, &k, &job),
-        Command::Borrowed { places } => queue::has(rt, caller, &k, &places),
+        Command::Borrowed { job } => queue::has(rt, caller, &k, &job),
         Command::Withdraw { id, reason } => m::withdraw(rt, caller, &id, &reason),
         Command::Halt { reason } => m::halt(rt, caller, &reason),
         other => Err(not_yours(&other, caller)),

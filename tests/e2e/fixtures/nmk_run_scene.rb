@@ -115,9 +115,9 @@ class RunScene < NmkScene
     journal.select { |row| row['ev'] == 'verify' && row['change'] == change && (state ? row['state'] == state : row['verdict']) }
   end
 
-  # The directories the runs of a change left on lab1, oldest first. Example: -> ["…/c1/r12…/lab1"].
+  # The directories the runs of a change left on lab1, oldest first. Example: -> ["…/c1/r12…/lab1.0"].
   def outs(change)
-    Dir.glob(File.join(@nmk_dir, 'evidence', change, 'r*', 'lab1')).sort_by { |path| File.birthtime(path) rescue File.mtime(path) }
+    Dir.glob(File.join(@nmk_dir, 'evidence', change, 'r*', 'lab1.*')).sort_by { |path| File.birthtime(path) rescue File.mtime(path) }
   end
 
   # Lines of `file` in the output of one run. Example: lines(out, 'deploys') -> ["lab1 workspace/gsdv/t1"].
@@ -151,13 +151,19 @@ class RunScene < NmkScene
   end
 
   # K `k` runs `gsdv verify` in the worktree of its `change`, inside the M's process.
-  # Example: verify('k1', 'c1', 'borrow', 'lab1', '--minutes', '30', 'logs') -> what it prints.
+  # Example: verify('k1', 'c1', 'return', 't3') -> what it prints.
   def verify(k, change, *args)
     run('m1', {argv: args, as: k, tool: 'verify', dir: tree(change)}).values_at('out', 'err').join
   end
 
+  # K `k` borrows lab1 for its `change`. Example: borrow('k1', 'c1') -> "t3".
+  def borrow(k, change)
+    said = verify(k, change, 'borrow', '--machine', 'lab1', '--takes', 'all', '--minutes', '30', '试一下')
+    said[/借给你了（(t\d+)）/, 1] || check(false, "#{k} borrows lab1", said)
+  end
+
   # K `k` runs tests of its `change` on a machine it has borrowed.
-  # Example: try('k1', 'c1', 'page', '--machine', 'lab1') -> what `gsdv verify run` prints.
+  # Example: try('k1', 'c1', 'page', '--on', 't3') -> what `gsdv verify run` prints.
   def try(k, change, *args)
     verify(k, change, 'run', *args)
   end

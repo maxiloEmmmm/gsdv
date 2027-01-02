@@ -99,7 +99,7 @@ impl WorkspaceRuntime {
             )
         });
         let text = format!(
-            "[看代码] {change_id} 第 {round} 轮{before}交付了，读过代码再合入。{mind}读 {branch} 的提交 {head} 相对 {trunk} 的改动（`git diff {trunk}...{head}`），对照 step 的要求判断：代码真的做到了没有；--run 的测试是 K 自己写的，用 gsdv 跑过，看它是不是真的在测那条 case；「可能变慢」的看数字；--ui、--note 的看 K 说的和证据站不站得住，不是 UI 的不该用 --ui。{moved}做到了 `gsdv nmk accept {change_id} {round}`，直接合入；要先在最新的 {trunk} 上跑过再合入，就在后面加 `--run 测试 [--machine any]`，可以几个，别的变更的测试也行。没做到 `gsdv nmk return {change_id} {round} \"原因\"`（原因原样转给 K）。{cases}"
+            "[看代码] {change_id} 第 {round} 轮{before}交付了，读过代码再合入。{mind}读 {branch} 的提交 {head} 相对 {trunk} 的改动（`git diff {trunk}...{head}`），对照 step 的要求判断：代码真的做到了没有；--run 的测试是 K 自己写的，用 gsdv 跑过，看它是不是真的在测那条 case；「可能变慢」的看数字；--ui、--note 的看 K 说的和证据站不站得住，不是 UI 的不该用 --ui。{moved}做到了 `gsdv nmk accept {change_id} {round}`，直接合入；要先在最新的 {trunk} 上跑过再合入，就在后面加 `--run 测试 [--machine 条件]…`，可以几个，别的变更的测试也行。没做到 `gsdv nmk return {change_id} {round} \"原因\"`（原因原样转给 K）。{cases}"
         );
         let _ = ledger.append_mail(&m, None, MailKind::Review, &text, now);
         nmk_journal::record(

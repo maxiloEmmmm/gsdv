@@ -12,15 +12,28 @@ mod plain;
 mod skills_test;
 
 use crate::agent::AgentKind;
+use crate::nmk_ledger::{Asked, Written};
 use crate::nmk_socket::CallFlags;
 use crate::nmk_verify::{NmkCaseClaim, Ran};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub use common::StateFilter;
 pub use plain::parse_agent;
+
+/// Tests of one commit, e.g. [tasks] of 3f2a9c1.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct TestCode {
+    /// The commit, e.g. "3f2a9c1…".
+    pub commit: String,
+    /// Its tree, e.g. "4be1…".
+    pub tree: String,
+    /// The tests, e.g. ["tasks/重启后还在"].
+    pub tests: Vec<String>,
+}
 
 /// Every command an NMK agent (or its provider hook) sends, grouped by the role that may run
 /// it. Example: `gsdv nmk --as k13 result "done" --case a1 --run tasks` -> Result.
@@ -303,7 +316,7 @@ pub enum Command {
         change: String,
         /// The round, e.g. 2.
         round: u64,
-        /// `--run TEST [--machine M]` (repeatable): to pass before it lands.
+        /// `--run TEST [--machine M]…` (repeatable): to pass before it lands.
         tests: Vec<Ran>,
     },
     /// M: send such a round back to its K.
@@ -371,7 +384,7 @@ pub enum Command {
     Continue {
         /// The change.
         change: String,
-        /// `--run TEST [--machine M]` (repeatable): to pass before it lands.
+        /// `--run TEST [--machine M]…` (repeatable): to pass before it lands.
         tests: Vec<Ran>,
     },
     /// M or K: stop the whole workspace (disk full, toolchain broken).
@@ -402,37 +415,33 @@ pub enum Command {
     },
     /// K (`gsdv verify run … --machine`): tests of a commit for the queue for the test machines.
     HandIn {
-        /// The commit, e.g. "3f2a9c1…".
-        commit: String,
-        /// Its tree, e.g. "4be1…".
-        tree: String,
-        /// The tests.
-        tests: Vec<String>,
-        /// Where they may run, e.g. ["any"] or ["lab1", "lab2"].
-        places: Vec<String>,
-        /// What the tests need the machine to be, e.g. ["x86"].
-        needs: Vec<String>,
-        /// `--why`: why only the machines named do; None: the machine is left open.
+        /// The commit and the tests.
+        code: TestCode,
+        /// The machines they need at the same time, the one under test first.
+        machines: Vec<Asked>,
+        /// `--minutes`: longest one of them may take; None: not said.
+        minutes: Option<u64>,
+        /// What the scripts of these tests say of them; empty where the workspace runs its tests itself.
+        written: BTreeMap<String, Written>,
+        /// `--why`: why only the machine named does; None: none is named.
         only: Option<String>,
-        /// What they take of a machine.
-        claims: crate::lease::Claims,
         /// `--keep`: minutes the K keeps the machine when one did not pass; 0: none.
         keep: u64,
+        /// `--with-old`: the same tests of older code that still wait run too.
+        with_old: bool,
         /// The change in whose worktree the code is, e.g. "c34".
         change: String,
     },
-    /// K (`gsdv verify borrow`): a machine for itself.
+    /// K (`gsdv verify borrow`): machines for itself.
     Borrow {
-        /// Where, e.g. ["any"].
-        places: Vec<String>,
-        /// `--needs`: what the machine has to be, e.g. ["x86"].
-        needs: Vec<String>,
-        /// What it takes of it.
-        claims: crate::lease::Claims,
+        /// The machines, as above.
+        machines: Vec<Asked>,
         /// For how long.
         minutes: u64,
         /// What for.
         why: String,
+        /// `--test T`…: what it wants to run there, built before it gets them; None: nothing.
+        code: Option<TestCode>,
         /// `--change C`.
         change: Option<String>,
     },
@@ -448,10 +457,10 @@ pub enum Command {
         /// The job.
         job: String,
     },
-    /// K (`gsdv verify run … --machine`): whether it has borrowed one of these places now.
+    /// K (`gsdv verify run … --on T`): what it has borrowed as this job.
     Borrowed {
-        /// The places, e.g. ["lab1"].
-        places: Vec<String>,
+        /// The job, e.g. "t13".
+        job: String,
     },
     /// Any role: the queue for the test machines.
     Queue,
@@ -698,16 +707,16 @@ M:
   declarations
   ask QUESTION [--option A]… [--recommend A] [--detail-file F] [--change C]
   withdraw D REASON
-  accept C ROUND [--run TEST [--machine M]]…   a round gsdv handed you to read: it lands, after these passed
+  accept C ROUND [--run TEST [--machine M]…]…   a round gsdv handed you to read: it lands, after these passed
   return C ROUND FEEDBACK                  or back to its K
   block C REASON --wait ID…
   block C --hold land --wait ID…
-  continue C [--run TEST [--machine M]]…   go on with what gsdv holds, or wait no longer; a landing after these passed
+  continue C [--run TEST [--machine M]…]…   go on with what gsdv holds, or wait no longer; a landing after these passed
   halt REASON
 K (always with --as kNN):
   inbox
   worktree [C | --change C]
-  result TEXT (--case ID (--run TEST [--machine M] | --ui TEXT [--evidence FILE]… | --note TEXT))… [--change C]
+  result TEXT (--case ID (--run TEST [--machine M]… | --ui TEXT [--evidence FILE]… | --note TEXT))… [--change C]
   depend [ID…] [--change C]
   (tests on a machine: `gsdv verify --as kNN run|borrow|extend|return`, see `gsdv verify --help`)
   ask QUESTION [--option A]… [--recommend A] [--detail-file F] [--change C]
@@ -918,8 +927,8 @@ fn repeated<'a>(args: &[&'a str], name: &str) -> (Vec<&'a str>, Vec<&'a str>) {
     (values, rest)
 }
 
-/// The `--run TEST [--machine M]` groups an M adds to `accept` or `continue`; nothing else may be
-/// there. Example: ["--run", "tasks", "--machine", "lab1"] -> [tasks on lab1]; ["now"] -> Err.
+/// The `--run TEST [--machine M]…` groups an M adds to `accept` or `continue`; nothing else may be
+/// there. Example: ["--run", "tasks", "--machine", "x86"] -> [tasks on an x86 machine]; ["now"] -> Err.
 fn tests(args: &[&str]) -> Result<Vec<Ran>> {
     let mut tests: Vec<Ran> = Vec::new();
     let (pairs, left) = args.as_chunks::<2>();
@@ -927,20 +936,23 @@ fn tests(args: &[&str]) -> Result<Vec<Ran>> {
         match (*flag, tests.last_mut()) {
             ("--run", _) => tests.push(Ran {
                 test: (*value).to_owned(),
-                machine: None,
+                machines: Vec::new(),
                 result: None,
             }),
-            ("--machine", Some(ran)) if ran.machine.is_none() => {
-                ran.machine = Some((*value).to_owned());
-            }
-            ("--machine", _) => bail!("--machine goes once after --run TEST"),
-            _ => bail!("unexpected {flag}: only `--run TEST [--machine M]` may follow"),
+            ("--machine", Some(ran)) => ran.machines.push(machine(value)),
+            ("--machine", None) => bail!("--machine goes after --run TEST"),
+            _ => bail!("unexpected {flag}: only `--run TEST [--machine M]…` may follow"),
         }
     }
     match left {
         [] => Ok(tests),
-        [word, ..] => bail!("unexpected {word}: only `--run TEST [--machine M]` may follow"),
+        [word, ..] => bail!("unexpected {word}: only `--run TEST [--machine M]…` may follow"),
     }
+}
+
+/// What one `--machine` says the machine has to be. Example: "ui, x86" -> "ui,x86"; "any" -> "any".
+fn machine(value: &str) -> String {
+    crate::nmk_ledger::condition(crate::nmk_ledger::words(value))
 }
 
 /// Split leading positional words from the `--flag` words after them, e.g. ["c4", "done",

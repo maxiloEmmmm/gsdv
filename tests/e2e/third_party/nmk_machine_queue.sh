@@ -7,7 +7,7 @@
 #
 # Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them):
 # run       handed in, run, mailed; the same again only tells the results; uncommitted work is refused; the
-#           delivery waits for them and takes them over.
+#           delivery waits for them and takes them over; the same tests of older code that still wait go.
 # order     a whole machine is not overtaken by small tests that come later; two machines are taken together or not
 #           at all; `queue --first`.
 # any       `--machine any`: each test gets a free machine that has what it needs, the one with the fewest tags first, two
@@ -18,8 +18,8 @@
 #           mailed when it is over, nobody in between overtaken, free machines used side by side; gsdv and the process
 #           that runs them killed meanwhile.
 # split     of several that run together: one returned, the queue stopped after the first is over, the change cancelled.
-# borrow    a borrowed machine: uncommitted code runs there at once; longer once; given back; overdue while nothing
-#           runs, it is taken back; `--keep` after a failure.
+# borrow    a borrowed machine: what is committed runs there at once, nothing else; longer once; given back; overdue
+#           while nothing runs, it is taken back; `--keep` after a failure.
 # faults    a release that fails holds no result up and is tried until it works; the lease service down; the process
 #           that runs the tests killed: once more, then 没测成.
 # restart   gsdv killed while it takes a machine, during a test, and while a test ends: one result, one mail.
@@ -27,7 +27,8 @@
 #           machine.
 # build     what the tests need is built before they get a machine, which stands free meanwhile: once for the tests of
 #           one commit that wait, then for those handed in meanwhile; what does not build is mailed and takes no
-#           machine; gsdv, then the process that builds killed; a job returned meanwhile; deliveries.
+#           machine; gsdv, then the process that builds killed; a job returned meanwhile; deliveries; a build for
+#           some machines only; what a K borrows a machine for is built first too. What a test needs is said once.
 # turns     two M's take turns at one machine, whoever handed in more; `queue --first` goes before.
 # chaos     jobs of four K's with gsdv killed at random and a lease service that fails one time in five.
 #           CHAOS_SEED and CHAOS_ROUNDS (6) say how.
@@ -44,7 +45,7 @@ E2eCases.declare({
   'any' => 'any machine that has what the test needs; two that wait let their free one be used once',
   'together' => 'one deployment for tests of one commit, each told when it is over',
   'split' => 'return, stop and cancel of tests that run together',
-  'borrow' => 'borrow, run there uncommitted, extend once, return, overdue, --keep',
+  'borrow' => 'borrow, run there what is committed, extend once, return, overdue, --keep',
   'faults' => 'release fails, lease service down, runner killed',
   'restart' => 'gsdv killed while taking a machine, during a test, while it ends',
   'stop' => 'return, cancel, queue --stop and --go, an outsider',
@@ -59,7 +60,7 @@ if E2eCases.run?('run')
     t1 = s.tests('k1', 'small', 'other')
     s.wait_for('both run') { s.uses('begin').size == 1 }
     s.check(s.held == {'lab1' => ["workspace/gsdv/#{t1}"]}, 'gsdv holds lab1 for it', s.held)
-    row = s.verify('k2', 'run', 'alone', '--machine', 'lab1')
+    row = s.verify('k2', 'run', 'alone', *s.on('lab1'))
     s.check(row['out'].match?(/^t2 排上了：等 lab1：t1 占着/), 'the reply says who has it', row)
     s.check(s.run('m1', ['queue'])['out'].match?(/在用机器 1：\n  t1 .*\n排队 1：\n  t2 /), 'gsdv nmk queue', s.run('m1', ['queue']))
     s.check(s.tests('k2', 'alone') == 't2', 'the same is not handed in twice')
@@ -67,26 +68,35 @@ if E2eCases.run?('run')
     refused = s.run('m1', result)
     s.check(refused['status'] == 1 && refused['err'].include?('t1（small、other）还没结束'), 'the delivery waits for its tests', refused)
     s.check(s.run('m1', {argv: ['inbox'], as: 'k1'})['out'].include?("测试机上的：\nt1 "), 'its inbox has the job')
+    # Newer code, handed in again: nobody needs the older result any more, unless it is asked for.
+    s.work('k2')
+    row = s.verify('k2', 'run', 'alone', *s.on('lab1'), '--with-old')
+    s.check(row['out'].start_with?('t3 ') && s.state('t2') == 'waiting', 'both are wanted', row)
+    s.work('k2')
+    row = s.verify('k2', 'run', 'alone', 'small', *s.on('lab1'))
+    s.check(row['out'].include?('t2、t3 是旧代码的同样测试，还没轮到，不排了'), 'the older ones go', row)
+    s.wait_for('they are gone') { s.jobs.keys.sort == %w[t1 t4] }
     File.delete(s.flag('wait'))
-    s.done('t1', 't2')
+    s.done('t1', 't4')
+    s.check((s.mail('t2') + s.mail('t3')).empty?, 'nothing about those that went')
     text = s.mail('t1')[0]['text']
     s.check(text.include?('在 lab1 上跑完了') && text.scan('通过').size == 2, 'every result in the mail', text)
-    again = s.verify('k1', 'run', 'small', '--machine', 'lab1')
+    again = s.verify('k1', 'run', 'small', *s.on('lab1'))
     s.check(again['out'].include?('这份代码上都跑过了，没有再跑') && s.jobs.empty?, 'not again', again)
     File.write(File.join(s.tree('k1'), 'src', 'k1.txt'), "other\n")
-    row = s.verify('k1', 'run', 'small', '--machine', 'lab1')
+    row = s.verify('k1', 'run', 'small', *s.on('lab1'))
     s.check(row['status'] == 1 && row['err'].include?('有没提交的改动：src/k1.txt'), 'uncommitted work is refused', row)
     s.git('checkout', '--', 'src/k1.txt', dir: s.tree('k1'))
-    row = s.verify('k1', 'run', 'small', '--machine', 'lab9')
-    s.check(row['status'] == 1 && row['err'].include?('没有测试机 lab9：有 lab1、lab2、lab3、lab4'), 'no such machine', row)
+    row = s.verify('k1', 'run', 'small', *s.on('lab9'))
+    s.check(row['status'] == 1 && row['err'].include?('没有机器是「lab9」。登记的是 lab1（x86、ui）、lab2（x86）'), 'no such machine', row)
     s.wait_for('it is not in the queue') { s.jobs.empty? }
     reply = s.run('m1', result)
     s.check(reply['status'].zero? && reply['out'].include?('gsdv 不再跑'), 'the delivery takes them', reply)
     s.land(s.changes['k1'])
     # A delivery that names a test nobody ran goes into the same queue.
-    s.json('m1', ['result', 'done', '--case', 'c002', '--run', 'whole', '--machine', 'lab2,lab3'], as: 'k2')
+    s.json('m1', ['result', 'done', '--case', 'c002', '--run', 'whole', '--machine', 'x86'], as: 'k2')
     s.land(s.changes['k2'])
-    s.check(s.uses('end').last[2] == 'whole' && s.uses('end').size == 4, 'run once for the delivery', s.uses('end'))
+    s.check(s.uses('end').last[2] == 'whole' && s.uses('end').size == 5, 'run once for the delivery', s.uses('end'))
     s.clean
   end
   puts 'ok run: queued, run, mailed once; same code not again; uncommitted refused; the delivery takes the results or queues'
@@ -94,14 +104,15 @@ end
 
 if E2eCases.run?('order')
   QueueScene.run('qorder', ks: 4) do |s|
+    s.tags('lab1' => %w[x86 ui odd], 'lab2' => %w[x86], 'lab3' => %w[x86 odd])
     File.write(s.flag('wait'), '')
     s.tests('k1', 'small')
     s.wait_for('t1 runs') { s.uses('begin').size == 1 }
     s.tests('k2', 'whole')
     s.tests('k3', 'small')
     s.check(s.state('t3') == 'waiting', 'a later small one does not overtake the whole machine', s.jobs['t3'])
-    s.check(s.tests('k4', 'small', on: 'lab1+lab2,lab1+lab4,lab2+lab1') == 't4' && s.held.keys == ['lab1'], 'two machines: none is held while one is missing', s.held)
-    s.tests('k4', 'other', on: 'lab1,lab3')
+    s.check(s.tests('k4', 'small', on: %w[lab1 lab2]) == 't4' && s.held.keys == ['lab1'], 'two machines: none is held while one is missing', s.held)
+    s.tests('k4', 'other', on: 'odd')
     s.wait_for('lab3 is free and wanted by nobody before') { s.held['lab3'] == ['workspace/gsdv/t5'] }
     s.tests('k3', 'alone')
     # The same in the tab 机器.
@@ -120,8 +131,8 @@ if E2eCases.run?('order')
     pairs = s.uses('begin').select { |row| row[4] }.map { |row| row.values_at(0, 1, 4) }
     s.check(pairs == [['lab1', 'workspace/gsdv/t4', 'lab2']], 'the test is told which machine is which', pairs)
     # Any of several pairs will do: each machine and who has it once.
-    s.verify('k1', 'borrow', 'lab2+lab3', '--minutes', '5', '看日志')
-    row = s.verify('k2', 'run', 'small', '--machine', 'lab2+lab1,lab1+lab2,lab3+lab1,lab1+lab3,lab2+lab3')
+    s.borrow('k1', %w[lab2 lab3], minutes: 5)
+    row = s.verify('k2', 'run', 'small', *s.on(%w[x86 x86]))
     s.check(row['out'].start_with?('t8 排上了：等 lab2、lab3：t7 占着。'), 'why it waits, once', row)
     s.check(s.verify('k1', 'return', 't7')['status'].zero?, 'given back')
     s.done('t8')
@@ -132,30 +143,29 @@ end
 
 if E2eCases.run?('any')
   QueueScene.run('qany', ks: 4) do |s|
-    plain = ->(k, *args) { s.run('m1', {argv: args, as: k, tool: 'verify', dir: s.tree(k)}) }
     s.commit(s.tree('k1'), 'tests/e2e/screen.sh', QueueScene.script('screen', 'svc-a', 'ui'))
     s.commit(s.tree('k1'), 'tests/e2e/gpu.sh', QueueScene.script('gpu', 'svc-a', 'x86, gpu'))
-    row = plain.('k1', 'run', 'small', '--machine', 'lab1,lab2')
-    s.check(row['status'] == 1 && row['err'].include?('写死了机器「lab1,lab2」') && row['err'].include?('--machine any') && row['err'].include?('--why'), 'a machine named without a reason', row)
-    row = plain.('k1', 'run', 'gpu', '--machine', 'any')
-    s.check(row['status'] == 1 && row['err'].include?('没有机器同时有「gpu、x86」') && row['err'].include?('lab2（x86）') && row['err'].include?('lab4（没有标）'), 'what is missing, and what there is', row)
-    row = plain.('k1', 'run', 'screen', '--machine', 'any+any')
-    s.check(row['status'] == 1 && row['err'].include?('只有 1 台'), 'two are not there', row)
+    row = s.verify('k1', 'run', 'small', '--minutes', '5', '--machine', 'lab1')
+    s.check(row['status'] == 1 && row['err'].include?('写死了机器「lab1」') && row['err'].include?('就写 `any`') && row['err'].include?('--why'), 'a machine named without a reason', row)
+    row = s.verify('k1', 'run', 'gpu', '--machine', 'any')
+    s.check(row['status'] == 1 && row['err'].include?('没有机器是「gpu」') && row['err'].include?('lab2（x86）') && row['err'].include?('lab4（没有标）'), 'what is missing, and what there is', row)
+    row = s.verify('k1', 'run', 'screen', *s.on(%w[any any]))
+    s.check(row['status'] == 1 && row['err'].include?('凑不齐「2 台机器（ui；ui）」'), 'two are not there', row)
     s.wait_for('none is in the queue') { s.jobs.empty? }
     # The plain machine first, the one with the rare tag last.
     File.write(s.flag('wait'), '')
-    plain.('k2', 'run', 'whole', '--machine', 'any')
-    plain.('k3', 'run', 'whole', '--machine', 'any')
+    s.verify('k2', 'run', 'whole', '--machine', 'any')
+    s.verify('k3', 'run', 'whole', '--machine', 'any')
     s.wait_for('two run') { s.held.size == 2 }
     s.check(s.held.keys.sort == %w[lab2 lab4], 'the fewest tags first', s.held)
-    plain.('k1', 'run', 'screen', '--machine', 'any')
+    s.verify('k1', 'run', 'screen', '--machine', 'any')
     s.wait_for('lab1 is taken') { s.held.key?('lab1') }
-    row = plain.('k4', 'run', 'whole', '--machine', 'any+any')
+    row = s.verify('k4', 'run', 'whole', *s.on(%w[any any]))
     id = row['out'][/^(t\d+) /, 1]
     s.check(s.state(id) == 'waiting' && s.held.size == 3, 'two at once wait while one is free', [row, s.held])
     # That one goes to a later job once.
     s.commit(s.tree('k1'), 'src/x.txt', "x\n")
-    plain.('k1', 'run', 'whole', '--machine', 'any')
+    s.verify('k1', 'run', 'whole', '--machine', 'any')
     s.wait_for('lab3 is used meanwhile') { s.held.key?('lab3') }
     s.wait_for('noted') { s.jobs[id]['let_by'] == ['lab3'] }
     File.delete(s.flag('wait'))
@@ -164,21 +174,20 @@ if E2eCases.run?('any')
     s.check(pair && pair[0] != pair[4] && pair[1].end_with?("/#{id}"), 'two machines for it', s.uses('begin'))
     # A tag given now counts now; what a K has borrowed is `any` too.
     s.tags('lab4' => %w[x86 gpu])
-    row = plain.('k1', 'run', 'gpu', '--machine', 'any')
+    row = s.verify('k1', 'run', 'gpu', '--machine', 'any')
     s.done(row['out'][/^(t\d+) /, 1])
     s.check(s.uses('end').last.values_at(0, 2) == %w[lab4 gpu], 'on the one that has it now', s.uses('end').last)
-    row = plain.('k2', 'borrow', 'any', '--needs', 'gpu', '--minutes', '5', '看日志')
-    lent = row['out'][/lab4 借给你了（(t\d+)）/, 1]
-    s.check(lent, 'borrowed by what it has', row)
+    lent = s.borrow('k2', 'gpu', minutes: 5)
+    s.check(s.held == {'lab4' => ["workspace/gsdv/#{lent}"]}, 'borrowed by what it has', s.held)
     s.work('k2')
-    row = plain.('k2', 'run', 'small', '--machine', 'any')
+    row = s.verify('k2', 'run', 'small', '--on', lent)
     s.check(row['out'].include?('"result":"pass"') && s.uses('end').last[0] == 'lab4', 'runs there at once', row)
-    plain.('k2', 'return', lent)
+    s.verify('k2', 'return', lent)
     s.wait_for('given back') { s.held.empty? }
     # lab1 is taken by somebody else: who wants it together with lab2 lets lab2 go once, then no more.
     s.lease('acquire', 'lab1', 'ws/else')
     %w[k1 k2 k3 k4].each { |k| s.work(k) }
-    pair = s.tests('k4', 'whole', on: 'lab1+lab2')
+    pair = s.tests('k4', 'whole', on: %w[lab1 lab2])
     first = s.tests('k1', 'whole', on: 'lab2')
     s.done(first)
     second = s.tests('k2', 'whole', on: 'lab2')
@@ -215,7 +224,7 @@ if E2eCases.run?('together')
     queue = s.run('m1', ['queue'])['out']
     s.check(queue.match?(/在用机器 1：\n  t4 c1 k1：other · lab1 · 1\/2 · other/), 'gsdv nmk queue', queue)
     s.find_text(/ t4  c1 k1：other/)
-    again = s.verify('k1', 'run', 'small', '--machine', 'lab1')
+    again = s.verify('k1', 'run', 'small', *s.on('lab1'))
     s.check(again['out'].include?('没有再跑'), 'its result counts already', again)
     s.check(s.verify('k1', 'return', 't2')['status'] == 1, 'it is over for its K')
     # gsdv, then the process that runs them: what is over stays over, the rest runs once more.
@@ -234,16 +243,17 @@ if E2eCases.run?('together')
     s.check(s.uses('begin').map { |row| row[2] } == %w[whole small other other alone whole alone], 'in order, what is over not again', s.uses('begin'))
     s.check(s.uses('deploy').map { |row| row[1][/t\d+/] } == %w[t1 t2 t2 t3 t5], 'one deployment for t5 and t6', s.uses('deploy'))
     %w[small other whole alone].each do |test|
-      again = s.verify('k1', 'run', test, '--machine', 'lab1')
+      again = s.verify('k1', 'run', test, *s.on('lab1'))
       s.check(again['out'].include?('没有再跑'), "#{test} counts for the delivery", again)
     end
     # Free machines are used side by side.
     s.back
     s.work('k1')
     File.write(s.flag('wait'), '')
-    s.tests('k1', 'whole', on: 'lab1,lab2')
-    s.tests('k1', 'alone', on: 'lab1,lab2')
-    s.wait_for('both machines are used') { s.held == {'lab1' => ['workspace/gsdv/t7'], 'lab2' => ['workspace/gsdv/t8']} }
+    s.tags('lab1' => %w[near ui], 'lab2' => %w[near])
+    s.tests('k1', 'whole', on: 'near')
+    s.tests('k1', 'alone', on: 'near')
+    s.wait_for('both machines are used') { s.held == {'lab2' => ['workspace/gsdv/t7'], 'lab1' => ['workspace/gsdv/t8']} }
     File.delete(s.flag('wait'))
     s.done('t7', 't8')
     s.clean
@@ -307,11 +317,16 @@ end
 
 if E2eCases.run?('borrow')
   QueueScene.run('qborrow', ks: 2) do |s|
-    row = s.verify('k1', 'borrow', 'lab1', '--minutes', '30', '看日志')
-    s.check(row['out'].include?('lab1 借给你了（t1），到 ') && s.held == {'lab1' => ['workspace/gsdv/t1']}, 'borrowed', row)
+    row = s.verify('k1', 'borrow', '--machine', 'lab1', '--minutes', '30', '改一下配置')
+    s.check(row['status'] == 1 && row['err'].include?('没有写 `--takes`'), 'it has to say what it takes', row)
+    row = s.verify('k1', 'borrow', '--machine', 'lab1', '--takes', 'all', '--minutes', '30', '改一下配置')
+    s.check(row['out'].include?('lab1 借给你了（t1），到 ') && row['out'].include?('--on t1') && s.held == {'lab1' => ['workspace/gsdv/t1']}, 'borrowed', row)
     File.write(File.join(s.tree('k1'), 'src', 'k1.txt'), "other\n")
-    row = s.verify('k1', 'run', 'small', '--machine', 'lab1')
-    s.check(row['status'].zero? && row['out'].include?('"result":"pass"') && row['out'].include?('这次不算交付用的'), 'uncommitted code runs there at once', row)
+    row = s.verify('k1', 'run', 'small', '--on', 't1')
+    s.check(row['status'] == 1 && row['err'].include?('先提交') && s.uses('begin').empty?, 'uncommitted code is refused there too', row)
+    s.work('k1')
+    row = s.verify('k1', 'run', 'small', '--on', 't1')
+    s.check(row['status'].zero? && row['out'].include?('"result":"pass"') && row['out'].include?('已记下'), 'what is committed runs there at once and counts', row)
     s.check(s.uses('end') == [['lab1', 'workspace/gsdv/t1', 'small', s.uses('end')[0][3]]], 'under the lease', s.uses('end'))
     s.tests('k2', 'alone')
     s.check(s.verify('k2', 'return', 't1')['err'].include?('t1 不在队列里，或不是你的'), 'not of another')
@@ -321,28 +336,29 @@ if E2eCases.run?('borrow')
     s.done('t2')
     s.check(s.mail('t1').empty?, 'no mail for what the K did itself', s.mail('t1'))
     # Overdue: a minute, used until after its end, then taken back.
-    s.verify('k1', 'borrow', 'lab2', '--minutes', '1', '看日志')
+    s.borrow('k1', 'lab2', minutes: 1)
     File.write(s.flag('secs'), '75')
-    s.run('m1', {argv: ['run', 'small', '--machine', 'lab2'], as: 'k1', tool: 'verify', dir: s.tree('k1')}, 120)
+    s.run('m1', {argv: ['run', 'other', '--on', 't3'], as: 'k1', tool: 'verify', dir: s.tree('k1')}, 120)
     File.delete(s.flag('secs'))
     s.wait_for('taken back') { s.held.empty? }
     s.check(s.uses('end').any? { |one| one[0] == 'lab2' }, 'what ran there ended by itself', s.uses('end'))
     words = s.mail('t3').map { |one| one['text'] }
     s.check(words.last.to_s.include?('lab2') && words.size >= 2, 'told before and after', words)
     # Kept after a failure.
-    s.git('checkout', '--', 'src/k1.txt', dir: s.tree('k1'))
     File.write(s.flag('fail'), '')
     s.tests('k1', 'alone', on: 'lab4', more: ['--keep', '20'])
     s.wait_for('the failure is told') { s.mail('t4').any? }
     s.check(s.mail('t4')[0]['text'].include?('任务少了 3 个') && s.held == {'lab4' => ['workspace/gsdv/t4']}, 'and the machine is kept', [s.mail('t4'), s.held])
     File.delete(s.flag('fail'))
+    row = s.verify('k1', 'run', 'alone', '--on', 't4', '--again')
+    s.check(row['status'].zero?, 'it runs there again', row)
     s.work('k1')
     reply = s.run('m1', {argv: ['result', 'done', '--case', 'c001', '--run', 'small', '--machine', 'lab4'], as: 'k1'})
     s.check(reply['status'].zero?, 'the delivery gives it back by itself', reply)
     s.pending_round(s.changes['k1'])
     s.clean
   end
-  puts 'ok borrow: uncommitted code at once, longer once, overdue taken back when idle, kept after a failure'
+  puts 'ok borrow: committed code at once, nothing else, longer once, overdue taken back when idle, kept after a failure'
 end
 
 if E2eCases.run?('faults')
@@ -357,7 +373,7 @@ if E2eCases.run?('faults')
     s.fault
     s.done('t1', 't2')
     s.fault(down: true)
-    row = s.verify('k1', 'run', 'small', '--machine', 'lab1')
+    row = s.verify('k1', 'run', 'small', *s.on('lab1'))
     s.check(row['status'].zero? && row['out'].include?('the lease service does not answer'), 'handed in all the same, and why it waits', row)
     sleep 3
     s.fault(late: true)
@@ -425,7 +441,7 @@ end
 if E2eCases.run?('stop')
   QueueScene.run('qstop', ks: 3) do |s|
     s.lease('acquire', 'lab1', 'ws/else')
-    row = s.verify('k1', 'run', 'small', '--machine', 'lab1')
+    row = s.verify('k1', 'run', 'small', *s.on('lab1'))
     s.check(row['out'].include?('等 lab1：ws/else 占着'), 'an outsider has it', row)
     s.check(s.verify('k1', 'return', 't1')['out'].include?('t1 不排了'), 'returned while it waits')
     s.lease('release', 'lab1', 'ws/else')
@@ -441,7 +457,7 @@ if E2eCases.run?('stop')
     s.wait_for('t3 runs') { s.uses('begin').size == 2 }
     s.check(s.run('c-main', ['queue', '--stop'])['out'].include?('队列停着'), 'stopped')
     s.wait_for('nothing is held') { s.held.empty? && s.state('t3') == 'waiting' }
-    row = s.verify('k1', 'run', 'other', '--machine', 'lab2')
+    row = s.verify('k1', 'run', 'other', *s.on('lab2'))
     s.check(row['status'].zero? && row['out'].include?('队列停着'), 'handed in meanwhile', row)
     sleep 2
     s.check(s.held.empty?, 'nothing is taken', s.held)
@@ -463,15 +479,18 @@ if E2eCases.run?('build')
   QueueScene.run('qbuild', ks: 3, own: true) do |s|
     hold = -> { File.write(s.flag('wait.build'), '') }
     go = -> { File.delete(s.flag('wait.build')) }
+    row = s.verify('k1', 'run', 'a', '--machine', 'x86')
+    s.check(row['status'] == 1 && row['err'].include?('a：没有写 `--takes`') && row['err'].include?('`--minutes`'), 'what it has to say', row)
     hold.()
-    row = s.verify('k1', 'run', 'a', '--machine', 'any')
+    say = %w[--takes svc-a --minutes 5]
+    row = s.verify('k1', 'run', 'a', '--machine', 'x86', *say)
     s.check(row['out'].match?(/^t1 收下了：编译中.*编好就去排机器/), 'the reply says it is built first', row)
     s.wait_for('it is built') { s.uses('build').size == 1 }
-    s.tests('k1', 'b', on: 'any')
-    s.tests('k1', 'c', on: 'lab1')
+    s.tests('k1', 'b', on: 'x86', more: say)
+    s.tests('k1', 'c', on: 'lab1', more: say)
     queue = -> { s.run('m1', ['queue'])['out'] }
     s.wait_for('what it is at is shown') { queue.().match?(/先编译，不占机器 3：\n  t1 .*编译中：compile，没占机器/) }
-    s.tests('k2', 'a', on: 'any')
+    s.tests('k2', 'a', on: 'x86')
     s.wait_for('another change is built at the same time') { s.uses('build').size == 2 }
     sleep 2
     s.check(s.held.empty?, 'no machine is taken meanwhile', s.held)
@@ -481,14 +500,15 @@ if E2eCases.run?('build')
     go.()
     s.done('t1', 't2', 't3', 't4')
     all = 'lab1,lab2,lab3'
-    s.check(s.uses('build') == [['a', all], ['a', all], ['b,c', all]], 'for each machine they may get; what came meanwhile together, for other machines too', s.uses('build'))
-    s.check(s.uses('self').empty? && s.uses('begin').size == 4, 'the runs took what was built', s.uses('self'))
+    s.check(s.uses('build') == [['a', all], ['a', all], ['b', all], ['c', 'lab1']], 'for each machine they may get, those that want others after it', s.uses('build'))
+    s.check(s.uses('unbuilt').empty? && s.uses('begin').map(&:last) == ['svc-a:exclusive'] * 4, 'the runs took what was built and know what they have', s.uses('begin'))
+    s.check(s.uses('list').empty?, 'nobody lists the tests')
     s.clean
     # It does not compile; the same code is built again when it is handed in again.
     File.write(s.flag('fail.build'), '')
     hold.()
     s.work('k1')
-    s.tests('k1', 'a', on: 'any')
+    s.tests('k1', 'a', on: 'x86')
     go.()
     s.done('t5')
     text = s.mail('t5')[0]['text']
@@ -496,29 +516,29 @@ if E2eCases.run?('build')
     s.check(File.read(text[/日志：(\S+)/, 1]).include?('no such symbol'), 'its log', text)
     s.check(s.uses('begin').size == 4, 'no machine was taken for it')
     File.delete(s.flag('fail.build'))
-    s.tests('k1', 'a', on: 'any')
+    s.tests('k1', 'a', on: 'x86')
     s.done('t6')
     # gsdv is killed meanwhile: the same build goes on.
     hold.()
     s.work('k1')
-    s.tests('k1', 'a', 'b', on: 'any')
-    s.wait_for('t7 is built') { s.uses('build').size == 6 }
+    s.tests('k1', 'a', 'b', on: 'x86')
+    s.wait_for('t7 is built') { s.uses('build').size == 7 }
     s.kill
     s.start
     s.back
     sleep 2
     go.()
     s.done('t7')
-    s.check(s.uses('build').size == 6 && s.uses('self').empty?, 'built once', s.uses('build'))
+    s.check(s.uses('build').size == 7 && s.uses('unbuilt').empty?, 'built once', s.uses('build'))
     # The process that builds is killed: once more. Then nobody wants it: it ends.
     hold.()
     s.work('k1')
-    s.tests('k1', 'c', on: 'any')
-    s.wait_for('t8 is built') { s.uses('build').size == 7 }
+    s.tests('k1', 'c', on: 'x86')
+    s.wait_for('t8 is built') { s.uses('build').size == 8 }
     pids = IO.popen(['pgrep', '-f', "verify runner #{s.nmk_dir}/builds/"], &:read).split.map(&:to_i)
     s.check(pids.size == 1, 'the process that builds', pids)
     Process.kill('KILL', pids[0])
-    s.wait_for('once more') { s.uses('build').size == 8 }
+    s.wait_for('once more') { s.uses('build').size == 9 }
     s.check(s.verify('k1', 'return', 't8')['status'].zero?, 'returned')
     s.clean
     go.()
@@ -526,10 +546,31 @@ if E2eCases.run?('build')
     # Deliveries nobody ran before.
     s.json('m1', ['result', 'done', '--case', 'c002', '--run', 'b', '--machine', 'any'], as: 'k2')
     s.land(s.changes['k2'])
-    s.check(s.uses('build').size == 9 && s.uses('self').empty?, 'built before for a delivery too', s.uses('build'))
+    s.check(s.uses('build').size == 10 && s.uses('unbuilt').empty?, 'built before for a delivery too', s.uses('build'))
     File.write(s.flag('fail.build'), '')
     s.json('m1', ['result', 'done', '--case', 'c003', '--run', 'b', '--machine', 'any'], as: 'k3')
     s.wait_for('the K hears why') { s.ledger['mail'].to_a.any? { |one| one['change'] == s.changes['k3'] && one['text'].include?('no such symbol') } }
+    File.delete(s.flag('fail.build'))
+    s.wait_for('nothing is queued') { s.jobs.empty? }
+    # The workspace builds for one of them only: the test goes there, though others are free.
+    File.write(s.flag('for.build'), '["lab3"]')
+    s.work('k1')
+    s.done(s.tests('k1', 'a', on: 'x86'))
+    s.check(s.uses('begin').last[0] == 'lab3', 'where what was built runs', s.uses('begin'))
+    File.delete(s.flag('for.build'))
+    # What a K wants to run on a machine it borrows is built before; there nothing else runs.
+    s.work('k1')
+    hold.()
+    lent = s.borrow('k1', 'lab1', minutes: 5, tests: %w[a])
+    sleep 2
+    s.check(s.held.empty? && s.state(lent) == 'waiting', 'built before it is lent', s.held)
+    go.()
+    s.wait_for('lent') { s.held == {'lab1' => ["workspace/gsdv/#{lent}"]} }
+    row = s.verify('k1', 'run', 'a', '--on', lent)
+    s.check(row['status'].zero? && s.uses('unbuilt').empty?, 'what was built runs there', row)
+    row = s.verify('k1', 'run', 'b', '--on', lent)
+    s.check(row['status'] == 1 && row['err'].include?('占着机器不编译') && row['err'].include?("return #{lent}"), 'nothing else', row)
+    s.verify('k1', 'return', lent)
     s.clean
   end
   puts 'ok build: built without a machine, together, on through kills, ended when returned; what does not build takes none'
@@ -562,20 +603,20 @@ if E2eCases.run?('chaos')
   QueueScene.run('qchaos', ks: 4) do |s|
     s.fault(odds: 0.2)
     File.write(s.flag('secs'), '1')
-    places = ['any', 'any', 'any+any', 'lab1', 'lab1,lab2', 'lab2+lab3', 'lab3,lab4', 'lab1,lab2,lab3,lab4', 'lab4']
+    places = [%w[any], %w[any], %w[any any], %w[lab1], %w[x86], %w[lab2 lab3], %w[disk any], %w[x86 x86], %w[lab4]]
     handed = []
     rounds.times do |round|
       4.times do |at|
         k = "k#{at + 1}"
         s.work(k)
         QueueScene::TESTS.keys.sample(random.rand(1..3), random: random).each do |test|
-          handed << s.tests(k, test, on: places.sample(random: random))
+          handed << s.tests(k, test, on: places.sample(random: random), more: ['--with-old'])
         end
       end
       sleep random.rand(0.0..3.0)
       # One is being handed in as gsdv goes: it is in the queue or it is not, its K sees which.
       s.work('k1')
-      late = Thread.new { s.tests('k1', 'small', on: 'lab1,lab2,lab3,lab4') rescue nil }
+      late = Thread.new { s.tests('k1', 'small', on: 'any', more: ['--with-old']) rescue nil }
       sleep random.rand(0.0..1.2)
       s.kill
       late.kill

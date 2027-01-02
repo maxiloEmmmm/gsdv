@@ -62,6 +62,14 @@ pub fn whole_machine() -> Claims {
     Claims::from([(WHOLE.to_owned(), Mode::Exclusive)])
 }
 
+/// Claims as [`parse_resources`] reads them. Example: {svc-a: Shared, svc-b: Exclusive} ->
+/// "svc-a:shared,svc-b:exclusive"; the whole machine -> "*:exclusive"; {} -> "".
+pub fn written(claims: &Claims) -> String {
+    let each = claims.iter();
+    let each = each.map(|(name, mode)| format!("{name}:{}", mode.as_str()));
+    each.collect::<Vec<_>>().join(",")
+}
+
 /// Parse RESOURCES, a comma list of `name[:shared|:exclusive]` (mode omitted = exclusive).
 /// Example: "svc-a:shared, svc-b" -> {svc-a: Shared, svc-b: Exclusive}; "*" -> {*: Exclusive};
 /// "svc-a," / "svc-a:rw" / "*:shared" / "svc-a,svc-a" -> Err.

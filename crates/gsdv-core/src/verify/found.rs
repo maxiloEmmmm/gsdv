@@ -1,6 +1,7 @@
 //! The test scripts of a repository: what lies in `tests/e2e/` and what their first lines say.
 use super::Listed;
 use crate::lease::{Claims, Mode, parse_resources};
+use crate::nmk_ledger::Written;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -40,11 +41,22 @@ pub(super) struct Found {
 }
 
 impl Found {
-    /// The scripts as tests. What a deployment occupies and needs counts for each: it runs before them.
-    /// Example: tasks.sh says svc-a:shared, deploy.sh svc-b -> tasks {svc-a: shared, svc-b:
-    /// exclusive}; one of the two says nothing -> {} (the whole machine).
-    pub fn listed(&self) -> Vec<Listed> {
-        let claims = |script: &Script| -> Option<Claims> {
+    /// The script `test` belongs to, the longest name that fits; None: it is a command.
+    /// Example: [tasks, tasks/big], "tasks/big/重名" -> tasks/big; "make unit" -> None.
+    pub fn script(&self, test: &str) -> Option<&Script> {
+        let fits = |script: &&Script| {
+            let rest = test.strip_prefix(&script.name);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        let fits = self.scripts.iter().filter(fits);
+        fits.max_by_key(|script| script.name.len())
+    }
+
+    /// What a script says it needs. What the deployment takes and needs counts for each: it runs before them.
+    /// Example: tasks.sh says svc-a:shared, deploy.sh svc-b -> {svc-a: shared, svc-b: exclusive}; one of
+    /// the two says nothing -> None.
+    pub fn written(&self, script: &Script) -> Written {
+        let takes = || -> Option<Claims> {
             let mut claims = script.resources.clone()?;
             if let Some(deploy) = &self.deploy {
                 for (name, mode) in deploy.resources.clone()? {
@@ -56,27 +68,34 @@ impl Found {
             }
             Some(claims)
         };
-        let needs = |script: &Script| {
-            let mut needs = script.needs.clone();
-            let deploy = self.deploy.iter().flat_map(|deploy| &deploy.needs);
-            needs.extend(deploy.cloned());
-            needs.sort();
-            needs.dedup();
-            needs
-        };
-        self.scripts
-            .iter()
-            .map(|script| Listed {
+        let mut needs = script.needs.clone();
+        let deploy = self.deploy.iter().flat_map(|deploy| &deploy.needs);
+        needs.extend(deploy.cloned());
+        needs.sort();
+        needs.dedup();
+        Written {
+            takes: takes(),
+            needs,
+            minutes: script.minutes,
+        }
+    }
+
+    /// The scripts as tests. Example: tasks.sh that says svc-a:shared -> tasks {svc-a: shared}; it says
+    /// nothing -> {} (the whole machine).
+    pub fn listed(&self) -> Vec<Listed> {
+        let each = self.scripts.iter().map(|script| {
+            let written = self.written(script);
+            let takes = written.takes.unwrap_or_default().into_iter();
+            Listed {
                 name: script.name.clone(),
-                resources: claims(script)
-                    .unwrap_or_default()
-                    .into_iter()
+                resources: takes
                     .map(|(name, mode)| (name, mode.as_str().to_owned()))
                     .collect(),
-                needs: needs(script),
-                minutes: script.minutes,
-            })
-            .collect()
+                needs: written.needs,
+                minutes: written.minutes,
+            }
+        });
+        each.collect()
     }
 }
 
@@ -156,13 +175,6 @@ fn is_executable(_meta: &std::fs::Metadata) -> bool {
     false
 }
 
-/// The words of a list a person wrote. Example: "x86, ui" -> [x86, ui]; "" -> [].
-pub(super) fn words(text: &str) -> Vec<String> {
-    let words = text.split([',', '，', '、']).map(str::trim);
-    let words = words.filter(|word| !word.is_empty());
-    words.map(str::to_owned).collect()
-}
-
 /// What the comments at the top of a script say about it.
 struct Header {
     /// `resources:`, e.g. {svc-a: Shared}; None: it does not say.
@@ -193,7 +205,9 @@ fn header(path: &Path) -> Header {
     let minutes = says("minutes:").and_then(|text| text.parse().ok());
     Header {
         resources,
-        needs: words(&says("needs:").unwrap_or_default()),
+        needs: crate::nmk_ledger::words(&says("needs:").unwrap_or_default())
+            .map(str::to_owned)
+            .collect(),
         minutes: minutes.filter(|minutes| *minutes > 0),
     }
 }

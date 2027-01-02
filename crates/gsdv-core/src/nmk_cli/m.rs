@@ -33,7 +33,7 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
             })
         }),
         ("accept", _) => Err(anyhow!(
-            "expected `accept C ROUND [--run TEST [--machine M]]…`"
+            "expected `accept C ROUND [--run TEST [--machine M]…]…`"
         )),
         ("return", [change, number, feedback]) => round(number).map(|round| Command::Return {
             change: text(change),
@@ -46,7 +46,9 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
             change: text(change),
             tests,
         }),
-        ("continue", _) => Err(anyhow!("expected `continue C [--run TEST [--machine M]]…`")),
+        ("continue", _) => Err(anyhow!(
+            "expected `continue C [--run TEST [--machine M]…]…`"
+        )),
         ("halt", [reason]) => Ok(Command::Halt {
             reason: text(reason),
         }),

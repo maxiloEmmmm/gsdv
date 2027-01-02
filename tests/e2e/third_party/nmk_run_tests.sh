@@ -24,7 +24,7 @@
 #            the case is not tested, the mail names those there are and nothing counts towards the three.
 # needs      `--machine any`: of three tests handed in together the two that need nothing special run on the machine
 #            with fewer tags, the one that needs `ui` on the one that has it, at the same time; the M reads where.
-# make       the workspace's own verify-* targets: a name they do not list is not tested, naming theirs, and what
+# make       the workspace's own verify-* targets: tests nobody said the needs of are not tested, and what
 #            passed beside it is not run again; one pass and one fail; fixed, accepted, landed.
 # Example: sh tests/e2e/third_party/nmk_run_tests.sh [gsdv binary]
 set -eu
@@ -42,7 +42,7 @@ E2eCases.declare({
   'ui' => '--ui with evidence: nothing run, M reads, file kept',
   'unknown' => 'no such machine, test or command: not tested, the mail names those there are, not counted',
   'needs' => '--machine any: each test on a machine that has what it needs, side by side',
-  'make' => 'the workspace\'s verify-* targets: unknown name, one pass and one fail, landed'
+  'make' => 'the workspace\'s verify-* targets: needs said once, one pass and one fail, landed'
 })
 
 if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
@@ -74,7 +74,7 @@ if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
         s.check(mail[0]['text'].match?(line), "the mail has #{line.inspect}", mail[0])
       end
       proof = s.ledger.dig('changes', a, 'delivery', 'verified', 'cases', 'c001', 'run')
-      s.check(proof.slice('test', 'machine') == {'test' => 'tasks/重启后还在', 'machine' => 'lab1'} &&
+      s.check(proof.slice('test', 'machines') == {'test' => 'tasks/重启后还在', 'machines' => ['lab1']} &&
               proof['result'].slice('verdict', 'step', 'numbers', 'out') == {'verdict' => 'pass', 'step' => '检查', 'numbers' => ['启动用时 1.2 s'], 'out' => out[0]},
               'the proof in the ledger', proof)
       sleep 2
@@ -163,18 +163,18 @@ if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
     if E2eCases.run?('ran')
       i = s.begin_change('si0009', 'k9')
       both = {'c009' => s.on_lab1('tasks/重启后还在'), 'i002' => s.on_lab1('page')}
-      lent = s.verify('k9', i, 'borrow', 'lab1', '--minutes', '30', '试一下')[/借给你了（(t\d+)）/, 1]
+      lent = s.borrow('k9', i)
       FileUtils.mkdir_p(File.join(s.tree(i), 'src'))
       File.write(File.join(s.tree(i), 'src', 'iota.txt'), "iota\n")
-      said = s.try('k9', i, 'tasks/重启后还在', '--machine', 'lab1')
-      s.check(said.include?('这次不算交付用的：有没提交的改动：src/'), 'not committed: it does not count', said)
+      said = s.try('k9', i, 'tasks/重启后还在', '--on', lent)
+      s.check(said.include?('有没提交的改动：src/') && said.include?('先提交'), 'not committed: refused', said)
       s.commit(s.tree(i), 'src/iota.txt', "iota\n")
       # Failed on this code, then passed: only gsdv can tell.
       File.write(File.join(s.run_dir, 'flaky'), '')
-      said = s.try('k9', i, 'tasks/重启后还在', '--machine', 'lab1')
+      said = s.try('k9', i, 'tasks/重启后还在', '--on', lent)
       s.check(said.include?('任务少了 3 个') && said.include?('已记下'), 'failed and kept', said)
       File.delete(File.join(s.run_dir, 'flaky'))
-      said = s.try('k9', i, 'tasks/重启后还在', 'page', '--machine', 'lab1')
+      said = s.try('k9', i, 'tasks/重启后还在', 'page', '--on', lent)
       s.check(said.include?('已记下：交付的就是这份代码时，gsdv 用这次的结果，不再跑'), 'passed and kept', said)
       result = {argv: ['result', 'done', *both.flat_map { |id, proof| ['--case', id, *proof] }, '--change', i], as: 'k9'}
       s.check(s.lab1.keys == ["workspace/gsdv/#{lent}"], 'k9 has lab1', s.lab1)
@@ -185,14 +185,14 @@ if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
       # Other code, run on lab1: the delivery takes it; on lab2 nobody ran it.
       s.commit(s.tree(i), 'src/iota2.txt', "iota\n")
       s.wait_for('lab1 went back with the result') { s.lab1.empty? }
-      lent = s.verify('k9', i, 'borrow', 'lab1', '--minutes', '30', '再试一下')[/借给你了（(t\d+)）/, 1]
-      said = s.try('k9', i, 'tasks/重启后还在', 'page', '--machine', 'lab1')
+      lent = s.borrow('k9', i)
+      said = s.try('k9', i, 'tasks/重启后还在', 'page', '--on', lent)
       out = said[/^输出：(.+)$/, 1]
       kept = -> { Dir.glob(File.join(s.nmk_dir, 'evidence', 'ran', '*', '*.json')).size }
       before = kept.()
-      again = s.try('k9', i, 'page', 'tasks/重启后还在', '--machine', 'lab1')
+      again = s.try('k9', i, 'page', 'tasks/重启后还在', '--on', lent)
       s.check(again.include?('这份代码上都跑过了，没有再跑') && again.match?(/^tasks\/重启后还在：通过/) && !again.include?('"step"') && kept.() == before, 'once is enough', again)
-      again = s.try('k9', i, 'page', '--machine', 'lab1', '--again')
+      again = s.try('k9', i, 'page', '--on', lent, '--again')
       s.check(again.include?('"step":"打开"') && kept.() == before + 1, 'unless told to', again)
       s.verify('k9', i, 'return', lent)
       s.wait_for('given back') { s.lab1.empty? }
@@ -208,7 +208,7 @@ if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
       s.check(s.runs(i).size == 1 && s.ledger.dig('changes', i, 'delivery', 'verified', 'cases', 'c009', 'run', 'result', 'out') == out, 'not run again', s.runs(i))
       s.deliver('k9', i, both.merge('i002' => ['--run', 'page', '--machine', 'lab2']))
       s.wait_for('page ran on lab2') { s.runs(i).size == 2 }
-      s.check(s.runs(i).last['results'].keys == ['i002'] && Dir.glob(File.join(s.nmk_dir, 'evidence', i, 'r*', 'lab2')).size == 1, 'another machine runs', s.runs(i))
+      s.check(s.runs(i).last['results'].keys == ['i002'] && Dir.glob(File.join(s.nmk_dir, 'evidence', i, 'r*', 'lab2.*')).size == 1, 'another machine runs', s.runs(i))
       s.accept(i, round: 3)
       s.wait_for("#{i} landed") { s.ledger.dig('changes', i, 'landed_at') }
       s.wait_for('lab1 is free') { s.lab1.empty? }
@@ -241,7 +241,7 @@ if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
       h = s.begin_change('sh0008', 'k8')
       s.commit(s.tree(h), 'src/theta.txt', "theta\n")
       mail = s.failed('k8', h, 'c008' => ['--run', 'tasks', '--machine', 'lab9'])
-      s.check(mail['text'].include?('case c008 没有测成：没有测试机 lab9：有 lab1、lab2'), 'the machines there are', mail)
+      s.check(mail['text'].include?('case c008 没有测成：没有机器是「lab9」。登记的是 lab1（没有标）、lab2（没有标）'), 'the machines there are', mail)
       mail = s.failed('k8', h, 'c008' => s.on_lab1('tasks/断网后还在'))
       s.check(mail['text'].match?(/case c008 没有测成：没有给出结果.*脚本打出的测试：tasks\/重名被拒绝、tasks\/重启后还在/m), 'the tests the script prints', mail)
       mail = s.failed('k8', h, 'c008' => ['--run', 'todo-check'])
@@ -276,8 +276,14 @@ if E2eCases.run?('make')
   RunScene.run('runmake', steps: {'sa0001' => 'Alpha'}, cases: {'sa0001' => %w[a002]}, verify: OWN_TARGETS, makefile: MAKEFILE) do |s|
     a = s.begin_change('sa0001', 'k1')
     s.commit(s.tree(a), DOUBLED, "x\n")
-    mail = s.failed('k1', a, 'c001' => s.on_lab1('重启后还在'), 'a002' => s.on_lab1('断网后还在'))
-    s.check(mail['text'].include?('case a002 没有测成：这份代码里没有测试 断网后还在；有的是 重启后还在、重名被拒绝') && !mail['text'].include?('case c001'), 'the tests there are', mail)
+    mail = s.failed('k1', a, 'c001' => s.on_lab1('重启后还在'), 'a002' => s.on_lab1('重名被拒绝'))
+    s.check(%w[c001 a002].all? { |id| mail['text'].match?(/case #{id} 没有测成：没有说过它要什么，缺 `--takes`/) }, 'nobody said what they need', mail)
+    s.check(s.outs(a).all? { |out| s.lines(out, 'asked').empty? }, 'nothing ran')
+    # The K says it once, by handing them in; the delivery knows it then.
+    said = s.verify('k1', a, 'run', '重启后还在', '重名被拒绝', '--machine', 'lab1', '--why', '只装在这里', '--takes', 'svc-a', '--minutes', '3')
+    job = said[/^(t\d+) /, 1]
+    s.check(job, 'handed in', said)
+    s.wait_for('the K hears of it') { s.ledger['mail'].to_a.any? { |one| one['kind'] == 'tests_done' && one['text'].start_with?(job) } }
     s.check(s.ledger.dig('changes', a, 'verify_failures').to_a.empty?, 'and that does not count', s.ledger.dig('changes', a))
     mail = s.failed('k1', a, 'c001' => s.on_lab1('重启后还在'), 'a002' => s.on_lab1('重名被拒绝'))
     s.check(mail['text'].include?('case a002 没有通过：建了两个同名的（停在「检查」）') && !mail['text'].include?('case c001'), 'one failed, one not named', mail)
@@ -293,7 +299,7 @@ if E2eCases.run?('make')
     s.land(a)
     s.wait_for('lab1 is free') { s.lab1.empty? }
     s.check(s.ticked?('sa0001'), 'landed and ticked')
-    puts 'ok make: the workspace\'s own targets: an unknown name told theirs, one pass and one fail, fixed it landed'
+    puts 'ok make: the workspace\'s own targets: what the tests need is said once, one pass and one fail, fixed it landed'
   end
 end
 puts 'PASS nmk_run_tests'

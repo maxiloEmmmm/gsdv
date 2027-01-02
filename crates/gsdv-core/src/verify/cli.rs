@@ -1,9 +1,11 @@
 //! `gsdv verify list|run|show|setup`: the tests gsdv would run, run by whoever wrote them, in this
 //! process, which takes no lease. A K's tests on a machine are handed to the running gsdv instead
-//! ([`super::client`]), unless it has borrowed that machine.
+//! ([`super::client`]), unless they are to run on one it has borrowed.
 use super::parent::Parent;
-use super::{Ask, By, Listed, Report, Step, TestReport, Verdict, client, line, saved, scripts};
+use super::{Ask, By, MINUTES, Report, Step, TestReport, Verdict, client, line, saved, scripts};
+use crate::lease::Claims;
 use crate::nmk_cli::Command;
+use crate::nmk_ledger::{Asked, condition, words};
 use crate::nmk_procs;
 use crate::nmk_verify::{CaseResult, ran};
 use std::collections::BTreeMap;
@@ -15,49 +17,55 @@ use std::time::Duration;
 const USAGE: &str = "\
 usage:
   gsdv verify list [--dir D]
-  gsdv verify run TEST… [--machine M] [--dir D] [--out O] [--again]
+  gsdv verify run TEST… [--machine M]… [--takes R] [--minutes N] [--dir D] [--out O] [--again]
   gsdv verify show DIR [TEST]
   gsdv verify setup gsdv
-A K inside its M, for tests on a test machine:
-  gsdv verify --as kNN run TEST… --machine any [--dir D] [--again] [--keep MINUTES]
-      any+any: two at once; M[,M2][,M3+M4] --why REASON: only these
-  gsdv verify --as kNN borrow any --minutes N [--needs x86] [--resources R] [--change C] WHAT FOR
-      M[,M2] instead of any: only these
+A K inside its M, for tests on test machines:
+  gsdv verify --as kNN run TEST… (--machine WHAT [--takes R])… [--minutes N]
+                           [--keep MINUTES] [--again] [--with-old] [--why REASON] [--dir D]
+  gsdv verify --as kNN borrow (--machine WHAT --takes R)… --minutes N [--test T]… [--change C] WHAT FOR
+  gsdv verify --as kNN run TEST… --on T [--again] [--dir D] [--out O]
   gsdv verify --as kNN extend T --minutes N
   gsdv verify --as kNN return T
 
 The tests gsdv runs for NMK deliveries (`--run TEST`), e.g. to try your own before you deliver.
-They come from the workspace's `verify-list` / `verify-run` make targets, else from gsdv's own
-way: TEST is a script of D/tests/e2e without its extension (`tasks`), one test it prints
-(`tasks/重启后还在`), or any command (`\"make unit\"`, exit 0 = pass). D defaults to the git top
-level of the current directory; the workspace is $GSDV_WORKSPACE_DIR, else the same.
+They are run by the workspace's `verify-run` make target, else in gsdv's own way: TEST is a script of
+D/tests/e2e without its extension (`tasks`), one test it prints (`tasks/重启后还在`), or any command
+(`\"make unit\"`, exit 0 = pass). D defaults to the git top level of the current directory; the
+workspace is $GSDV_WORKSPACE_DIR, else the same.
 
 A script prints one JSON object per line, everything else is its log:
   {\"test\": \"重启后还在\", \"step\": \"重启\"}                       before each action and each wait
   {\"test\": \"重启后还在\", \"metric\": \"启动用时\", \"value\": 1.2, \"unit\": \"s\", \"better\": \"lower\"}
   {\"test\": \"重启后还在\", \"result\": \"fail\", \"reason\": \"任务少了 3 个\"}   or pass, suspect, broken
-It gets MACHINE (empty: this computer), PEERS (the other machines of --machine any+any or M3+M4:
-MACHINE is the one under test, M3, PEERS is M4, several with commas; else empty), HOLDER, WORKSPACE (its root), OUT (a directory for
-files) and a TMPDIR of its own, and starts in D. Its first 20 lines may say
-`# resources: svc-a:shared,svc-b` (taken on each machine), `# needs: x86,ui` (what the machine has to
-be, in the words of the machines' tags) and `# minutes: 10` (default: the whole machine, any machine,
-30 minutes). tests/e2e/deploy.* runs once before the scripts; its resources and needs count for every
-script, so without a resources line they all need the whole machine.
+It gets MACHINE (the one under test; empty: this computer), PEERS (the other machines, with commas),
+HOLDER, WORKSPACE (its root), OUT (a directory for files) and a TMPDIR of its own, and starts in D.
+Its first 20 lines may say `# resources: svc-a:shared,svc-b` (taken on each machine), `# needs: x86,ui`
+(what the machine has to be, in the words of the machines' tags) and `# minutes: 10` (default: the
+whole machine, any machine, 30 minutes). tests/e2e/deploy.* runs once before the scripts; its resources
+and needs count for every script, so without a resources line they all need the whole machine.
 
-Inside an agent, run also keeps the results for the exact commit it ran on: a delivery of that code
-takes them and gsdv does not run the tests again. So commit first; uncommitted work does not count.
-Tests that passed on this code and machine before do not run again either, unless --again.
+A K's tests on a machine are handed in, and the K says all they need:
+  --machine WHAT   one machine, the first is the one under test. WHAT: words that all have to be among its tags
+                   (`lease-list`), e.g. x86 or x86,ui; any: each does. Two machines: two --machine.
+                   The name of a machine: only that one; takes --why REASON
+  --takes R        what of it is taken: svc-a:shared,svc-b, or all. After its --machine; said once: of each
+  --minutes N      longest one test may take
+gsdv keeps --takes and --minutes of each test: the next time, and at the delivery, they need not be said
+again. A script that says it in its first lines need not be told either.
+What the tests need is built first, without a machine; what cannot be built gets none. Then they wait
+for a machine, run on the commit that was handed in, the machine goes back, and the K gets mail with what came
+of it. So commit first. Handed in again on newer code, the older ones that still wait are dropped, unless
+--with-old. --keep: when a test does not pass, the K has the machine for that long.
+Tests that passed on this code and such a machine before do not run again, unless --again; a delivery takes
+those results too.
 
-A K's tests on a machine are handed in, not run here: gsdv queues them, takes the first free machine
-whose tags (see `lease-list`) have all that the tests need, runs the committed code there, gives the
-machine back and mails the K what came of it. A test that can run on a few machines only says so in
-its needs; naming machines instead takes --why and waits for these alone. --keep: when a test does not pass, the K has
-the machine for that long.
-borrow queues for a machine the K changes itself; run --machine M runs there at once then, also code
-that is not committed. To look at a machine, or to clean up what the K's own tests left, takes
+borrow is for a K that changes something on a machine by hand. With --test the K can run these there: they are
+built before it gets the machine, out of what is committed. run --on T runs them at once on what was borrowed as T;
+for other code return it and hand that in. To look at a machine, or to clean up what the K's own tests left, takes
 no borrow. extend makes a borrow longer, once. return ends either kind.
 
-list prints one JSON object per test. run prints the lines as they come, then a summary; it exits
+list prints one JSON object per test of the workspace. run prints the lines as they come, then a summary; it exits
 0 only when every TEST passed. Without --as, run takes NO machine lease: with --machine, acquire it
 first (`gsdv lease acquire`) and release it afterwards. show reads what run left in its --out
 directory: every test, or one test's steps, numbers and log. setup records that gsdv runs this
@@ -134,6 +142,92 @@ impl From<String> for Wrong {
     }
 }
 
+/// The words after `list`, `run` or `borrow`, sorted.
+#[derive(Default)]
+struct Words<'a> {
+    /// Those without a flag, e.g. ["tasks"].
+    plain: Vec<&'a str>,
+    /// `--machine WHAT [--takes R]`, in order.
+    machines: Vec<Asked>,
+    /// `--test T`, in order.
+    tests: Vec<String>,
+    /// The other flags with their values, e.g. {"--minutes": "20"}; "" for one that has none.
+    flags: BTreeMap<&'a str, &'a str>,
+}
+
+/// The flags without a value.
+const SWITCHES: [&str; 2] = ["--again", "--with-old"];
+
+impl<'a> Words<'a> {
+    /// Sort `words`, of which only the flags in `allowed` may be there.
+    /// Example: [tasks, --machine, x86, --takes, all, --again] -> tasks, an x86 machine as a whole, {--again}.
+    fn of(words: &[&'a str], allowed: &[&str]) -> Result<Self, Wrong> {
+        let mut all = Self::default();
+        let mut words = words.iter().copied();
+        while let Some(word) = words.next() {
+            if !word.starts_with("--") {
+                all.plain.push(word);
+                continue;
+            }
+            if !allowed.contains(&word) {
+                return Err(Wrong::Usage(format!("unexpected {word}")));
+            }
+            if SWITCHES.contains(&word) {
+                all.flags.insert(word, "");
+                continue;
+            }
+            let value = words
+                .next()
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            let value = value.ok_or_else(|| Wrong::Usage(format!("{word} needs a value")))?;
+            match word {
+                "--machine" => all.machines.push(Asked {
+                    is: condition(self::words(value)),
+                    takes: None,
+                }),
+                "--takes" => match all.machines.last_mut() {
+                    Some(one) if one.takes.is_none() => one.takes = Some(takes(value)?),
+                    _ => return Err(Wrong::Usage("--takes goes once after its --machine".into())),
+                },
+                "--test" => all.tests.push(value.to_owned()),
+                _ if all.flags.insert(word, value).is_some() => {
+                    return Err(Wrong::Usage(format!("{word} goes once")));
+                }
+                _ => {}
+            }
+        }
+        // Said once it is of each.
+        let said: Vec<Claims> = all
+            .machines
+            .iter()
+            .filter_map(|one| one.takes.clone())
+            .collect();
+        if let [claims] = said.as_slice() {
+            for one in &mut all.machines {
+                one.takes = Some(claims.clone());
+            }
+        }
+        Ok(all)
+    }
+
+    /// `--minutes`. Example: "20" -> Some(20); not there -> None.
+    fn minutes(&self) -> Result<Option<u64>, Wrong> {
+        self.flags
+            .get("--minutes")
+            .map(|word| minutes_of(word))
+            .transpose()
+    }
+}
+
+/// What `--takes` says. Example: "svc-a:shared" -> {svc-a: Shared}; "all" -> the whole machine.
+fn takes(text: &str) -> Result<Claims, Wrong> {
+    match text {
+        "all" => Ok(crate::lease::whole_machine()),
+        _ => Ok(crate::lease::parse_resources(text)?),
+    }
+}
+
 /// What `list` and `run` are told, resolved.
 struct Given {
     /// Who runs the workspace's tests.
@@ -144,27 +238,14 @@ struct Given {
     named: bool,
 }
 
-/// Read the arguments of `list` and `run` by `k` of this M, if any; `allowed` are the flags that may
-/// be there.
-/// Example: ["tasks", "--machine", "lab1"] in /w/svc/src -> tests [tasks], machine lab1, dir
-/// /w/svc; ["--nope", "x"] -> Err.
-fn given(k: Option<&str>, words: &[&str], allowed: &[&str]) -> Result<Given, Wrong> {
-    let mut flags: BTreeMap<&str, &str> = BTreeMap::new();
+/// What `list` and `run` by `k` of this M, if any, are told. Example: [tasks, --machine, lab1] in
+/// /w/svc/src -> tests [tasks], machine lab1, dir /w/svc.
+fn given(k: Option<&str>, words: &Words<'_>) -> Result<Given, Wrong> {
     let mut tests: Vec<String> = Vec::new();
-    let mut words = words.iter();
-    while let Some(word) = words.next() {
-        if !word.starts_with("--") {
-            if !tests.iter().any(|test| test == word) {
-                tests.push((*word).to_owned());
-            }
-            continue;
+    for word in &words.plain {
+        if !tests.iter().any(|test| test == word) {
+            tests.push((*word).to_owned());
         }
-        let value = words.next().filter(|value| !value.is_empty());
-        match value {
-            Some(value) if allowed.contains(word) => flags.insert(word, value),
-            Some(_) => return Err(Wrong::Usage(format!("unexpected {word}"))),
-            None => return Err(Wrong::Usage(format!("{word} needs a value"))),
-        };
     }
     let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
     // The nearest directory with a `.git` (a file in a worktree), else the current one.
@@ -172,7 +253,7 @@ fn given(k: Option<&str>, words: &[&str], allowed: &[&str]) -> Result<Given, Wro
         .ancestors()
         .find(|dir| dir.join(".git").exists())
         .unwrap_or(&cwd);
-    let dir = match flags.get("--dir") {
+    let dir = match words.flags.get("--dir") {
         Some(dir) => std::fs::canonicalize(dir).map_err(|error| format!("--dir {dir}: {error}"))?,
         None => top.to_owned(),
     };
@@ -184,14 +265,18 @@ fn given(k: Option<&str>, words: &[&str], allowed: &[&str]) -> Result<Given, Wro
         .unwrap_or(By::Gsdv);
     let agent = std::env::var("GSDV_AGENT_ID").unwrap_or_default();
     let name = workspace.file_name().unwrap_or_default().to_string_lossy();
-    let out = match flags.get("--out") {
+    let out = match words.flags.get("--out") {
         Some(out) => cwd.join(out),
         None => std::env::temp_dir().join(format!("gsdv-verify-out-{:08x}", rand::random::<u32>())),
     };
+    let names: Vec<&str> = words.machines.iter().map(|one| one.is.as_str()).collect();
+    let takes = words.machines.first().and_then(|one| one.takes.clone());
     let ask = Ask {
         dir,
+        minutes: words.minutes()?.unwrap_or(MINUTES) * tests.len() as u64,
         tests,
-        machine: flags.get("--machine").map(|name| (*name).to_owned()),
+        machine: (!names.is_empty()).then(|| crate::nmk_ledger::place_of(&names)),
+        takes: takes.unwrap_or_default(),
         // As `gsdv lease` names a holder, e.g. ws/m1/k13.
         holder: std::iter::once(&*name)
             .chain(Some(agent.as_str()).filter(|agent| !agent.is_empty()))
@@ -206,7 +291,7 @@ fn given(k: Option<&str>, words: &[&str], allowed: &[&str]) -> Result<Given, Wro
     Ok(Given {
         by,
         ask,
-        named: flags.contains_key("--out"),
+        named: words.flags.contains_key("--out"),
     })
 }
 
@@ -235,7 +320,7 @@ fn runtime() -> Result<tokio::runtime::Runtime, Wrong> {
 
 /// `gsdv verify list`: one JSON object per test, as `verify-list` prints them.
 fn list(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
-    let Given { by, ask, .. } = given(k, words, &["--dir"])?;
+    let Given { by, ask, .. } = given(k, &Words::of(words, &["--dir"])?)?;
     if let Some(extra) = ask.tests.first() {
         return Err(Wrong::Usage(format!("list takes no TEST: {extra}")));
     }
@@ -265,81 +350,128 @@ fn tell(k: Option<&str>, command: Command) -> Result<bool, Wrong> {
     Ok(true)
 }
 
-/// `gsdv verify --as kNN borrow any --needs x86 --minutes 30 试没提交的改动`.
+/// `gsdv verify --as kNN borrow --machine x86 --takes all --minutes 30 改一下配置看看`.
 fn borrow(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
-    let flags = ["--minutes", "--needs", "--resources", "--change"];
-    let mut given: BTreeMap<&str, &str> = BTreeMap::new();
-    let mut plain = Vec::new();
-    let mut words = words.iter().copied();
-    while let Some(word) = words.next() {
-        match flags.contains(&word) {
-            true => {
-                let value = words.next();
-                let value = value.ok_or_else(|| Wrong::Usage(format!("{word} needs a value")))?;
-                given.insert(word, value);
-            }
-            false if word.starts_with("--") => {
-                return Err(Wrong::Usage(format!("unexpected {word}")));
-            }
-            false => plain.push(word),
+    let allowed = [
+        "--machine",
+        "--takes",
+        "--minutes",
+        "--test",
+        "--change",
+        "--dir",
+    ];
+    let mut words = Words::of(words, &allowed)?;
+    let why = std::mem::take(&mut words.plain).join(" ");
+    if words.machines.is_empty() || why.is_empty() {
+        return Err(Wrong::Usage("borrow needs a --machine and what for".into()));
+    }
+    let minutes = words.minutes()?;
+    let minutes = minutes.ok_or_else(|| Wrong::Usage("borrow needs --minutes".into()))?;
+    let Given { ask, .. } = given(k, &words)?;
+    client::has_machines(&ask.workspace)?;
+    let mut change = words
+        .flags
+        .get("--change")
+        .map(|change| (*change).to_owned());
+    let code = match words.tests.is_empty() {
+        true => None,
+        false => {
+            let runtime = runtime()?;
+            let tree = runtime.block_on(committed(&ask.dir))?;
+            change = Some(client::change(&ask.workspace, &ask.dir)?);
+            Some(runtime.block_on(client::code(&ask.dir, tree, words.tests))?)
         }
-    }
-    let Some((machine, why)) = plain.split_first().filter(|(_, why)| !why.is_empty()) else {
-        return Err(Wrong::Usage("borrow needs a machine and what for".into()));
     };
-    let minutes = minutes_of(given.get("--minutes").copied().unwrap_or_default())?;
-    let claims = match given.get("--resources") {
-        Some(text) => crate::lease::parse_resources(text)?,
-        None => crate::lease::whole_machine(),
-    };
-    if let Some(workspace) = std::env::var_os("GSDV_WORKSPACE_DIR") {
-        client::has_machines(Path::new(&workspace))?;
-    }
     let command = Command::Borrow {
-        places: client::places(machine)?,
-        needs: super::found::words(given.get("--needs").copied().unwrap_or_default()),
-        claims,
+        machines: words.machines,
         minutes,
-        why: why.join(" "),
-        change: given.get("--change").map(|change| (*change).to_owned()),
+        why,
+        code,
+        change,
     };
     tell(k, command)
 }
 
-/// Hand the tests of K `k` in, for a machine it does not have. They run on what is committed, so
-/// anything else is refused; those that passed on this code there do not run again.
+/// The tree of what is committed in `dir`; Err when something is not: machines run commits only.
+/// Example: clean at 3f2a -> "4be1…"; src/a.rs edited -> Err("有没提交的改动：…").
+async fn committed(dir: &Path) -> Result<String, Wrong> {
+    let tree = ran::committed(dir, true).await;
+    tree.map_err(|why| Wrong::Failed(format!("{why}。测试机上只跑提交：先提交，再来")))
+}
+
+/// Hand the tests of K `k` in for machines. Those that passed on this code on such machines do not run again.
 /// Example: clean at 3f2a -> prints "t12 排上了：…", Ok(true).
-fn hand_in(
-    k: &str,
-    given: &Given,
-    keep: u64,
-    only: Option<String>,
-    again: bool,
-) -> Result<bool, Wrong> {
-    let ask = &given.ask;
-    if given.named {
+fn hand_in(k: &str, given: Given, words: Words<'_>) -> Result<bool, Wrong> {
+    let Given { by, ask, named } = given;
+    if named {
         return Err(Wrong::Usage(
-            "--out 只用于在借来的机器上跑；排队的测试，日志在来信里写明".into(),
+            "--out 只用于在借来的机器上跑（--on）；排队的测试，日志在来信里写明".into(),
         ));
     }
+    let keep = words
+        .flags
+        .get("--keep")
+        .map_or(Ok(0), |keep| minutes_of(keep))?;
     let runtime = runtime()?;
-    let code = runtime.block_on(ran::committed(&ask.dir, true));
-    let tree = code.map_err(|why| {
-        format!("{why}。测试机上跑的是提交：先提交；要跑没提交的代码，先 `borrow` 一台")
-    })?;
-    if !again && let Some(passed) = runtime.block_on(before(ask, &tree)) {
+    let tree = runtime.block_on(committed(&ask.dir))?;
+    let wanted: Vec<String> = words.machines.iter().map(|one| one.is.clone()).collect();
+    if !words.flags.contains_key("--again")
+        && let Some(passed) = runtime.block_on(before(&ask, &tree, &wanted))
+    {
         return Ok(passed);
     }
     client::has_machines(&ask.workspace)?;
-    let command = runtime.block_on(client::tests(given.by, ask, tree, keep, only))?;
+    let command = Command::HandIn {
+        written: runtime.block_on(client::written(by, &ask.dir, &ask.tests))?,
+        code: runtime.block_on(client::code(&ask.dir, tree, ask.tests))?,
+        minutes: words.minutes()?,
+        only: words.flags.get("--why").map(|why| (*why).to_owned()),
+        keep,
+        with_old: words.flags.contains_key("--with-old"),
+        change: client::change(&ask.workspace, &ask.dir)?,
+        machines: words.machines,
+    };
     println!("{}", client::say(k, command)?);
     Ok(true)
 }
 
-/// When `ask`'s tests all ran on this `tree` before: print the results, and whether all passed.
-async fn before(ask: &Ask, tree: &str) -> Option<bool> {
-    let machine = ask.machine.as_deref();
-    let before = ran::before(&ask.workspace, tree, &ask.tests, machine).await?;
+/// Make `given` the run of K `k` on what it has borrowed as `job`. What was built for it counts only for the code and the
+/// tests it was built from. Example: t13 with [tasks] of 3f2a9c1, now at 3f2a9c1 -> runs what was built; now at
+/// 9f1e2a -> Err("… 先 return，再 `run --machine`").
+fn on_lent(k: &str, job: &str, given: &mut Given, tree: &str) -> Result<client::Lent, Wrong> {
+    let lent = client::lent(k, job)?;
+    let prepares = crate::workspace_env::prepares(&given.ask.workspace);
+    if given.by == By::Own && prepares.map_err(|error| error.to_string())? {
+        let built = lent.code.as_ref().filter(|_| lent.prepared.is_some());
+        let built = built.filter(|code| {
+            code.tree == tree && given.ask.tests.iter().all(|test| code.tests.contains(test))
+        });
+        if built.is_none() {
+            let what = match &lent.code {
+                Some(code) => format!(
+                    "编好的是提交 {} 的 {}",
+                    code.commit.get(..7).unwrap_or(&code.commit),
+                    code.tests.join("、")
+                ),
+                None => "借的时候没有写要跑什么（`--test`）".to_owned(),
+            };
+            return Err(Wrong::Failed(format!(
+                "{job}：{what}，占着机器不编译。要跑别的：提交，`gsdv verify --as {k} return {job}`，再 `run … --machine` 交"
+            )));
+        }
+    }
+    let ask = &mut given.ask;
+    ask.machine = Some(lent.place.clone());
+    ask.takes.clone_from(&lent.takes);
+    ask.holder.clone_from(&lent.holder);
+    ask.minutes = lent.minutes;
+    ask.prepared.clone_from(&lent.prepared);
+    Ok(lent)
+}
+
+/// When `ask`'s tests all ran on this `tree` on machines that are `wanted` before: print the results, and whether all passed.
+async fn before(ask: &Ask, tree: &str, wanted: &[String]) -> Option<bool> {
+    let before = ran::before(&ask.workspace, tree, &ask.tests, wanted).await?;
     println!("这份代码上都跑过了，没有再跑；交付时用的就是这些结果（一定要再跑加 --again）：");
     for (test, result) in &before {
         println!("{test}：{}", result.words());
@@ -350,52 +482,47 @@ async fn before(ask: &Ask, tree: &str) -> Option<bool> {
 
 /// `gsdv verify run`: Ok(true) when every test passed.
 fn run_tests(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
-    let again = words.contains(&"--again");
-    let words: Vec<&str> = words
-        .iter()
-        .copied()
-        .filter(|word| *word != "--again")
-        .collect();
-    let words = words.as_slice();
-    let mut words = words.to_vec();
-    // These are about the queue, not about the run.
-    let mut take = |flag: &str| {
-        let at = words.iter().position(|word| *word == flag)?;
-        let value = words.get(at + 1).copied().unwrap_or_default();
-        words.drain(at..words.len().min(at + 2));
-        Some(value)
+    let on_machines: &[&str] = match k {
+        Some(_) => &["--on", "--takes", "--keep", "--with-old", "--why"],
+        None => &["--takes"],
     };
-    let keep = take("--keep").map_or(Ok(0), minutes_of)?;
-    let only = match take("--why").map(str::trim) {
-        Some("") => return Err(Wrong::Usage("--why needs a value".into())),
-        why => why.map(str::to_owned),
-    };
-    let given = given(k, &words, &["--machine", "--dir", "--out"])?;
+    let mut allowed = vec!["--machine", "--minutes", "--dir", "--out", "--again"];
+    allowed.extend(on_machines);
+    let words = Words::of(words, &allowed)?;
+    let mut given = given(k, &words)?;
     if given.ask.tests.is_empty() {
         return Err(Wrong::Usage("run needs a TEST".into()));
     }
-    // A K's tests on a machine go into the queue, unless it has borrowed the machine.
-    let (given, _used) = match (k, given.ask.machine.clone()) {
-        (Some(k), Some(machine)) => match client::lent(k, client::places(&machine)?)? {
-            Some(lent) => {
-                let used = client::in_use(&given.ask.workspace, &lent)?;
-                let mut given = given;
-                given.ask.machine = Some(lent.place);
-                given.ask.holder = lent.holder;
-                (given, Some(used))
-            }
-            None => return hand_in(k, &given, keep, only, again),
-        },
-        _ => (given, None),
+    let again = words.flags.contains_key("--again");
+    let runtime = runtime()?;
+    let mut lent = None;
+    match (k, words.flags.get("--on")) {
+        (Some(_), Some(_)) if !words.machines.is_empty() => {
+            return Err(Wrong::Usage(
+                "--machine 是排队，--on 是在借来的机器上跑：只写一个".into(),
+            ));
+        }
+        (Some(k), Some(job)) => {
+            let tree = runtime.block_on(committed(&given.ask.dir))?;
+            let on = on_lent(k, job, &mut given, &tree)?;
+            let used = client::in_use(&given.ask.workspace, &on)?;
+            lent = Some((on, used));
+        }
+        (Some(k), None) if !words.machines.is_empty() => return hand_in(k, given, words),
+        _ => {}
+    }
+    // What its machines are known as, for who asks for results on such.
+    let wanted: Vec<String> = match &lent {
+        Some((lent, _)) => lent.wanted.clone(),
+        None => words.machines.iter().map(|one| one.is.clone()).collect(),
     };
     let Given { by, mut ask, named } = given;
     let parent = Parent::take_over();
-    let runtime = runtime()?;
     // Outside an agent nobody delivers it.
     let agent = std::env::var_os("GSDV_AGENT_ID").is_some_and(|agent| !agent.is_empty());
     let code = agent.then(|| runtime.block_on(ran::committed(&ask.dir, true)));
     if let (false, Some(Ok(tree))) = (again, &code)
-        && let Some(passed) = runtime.block_on(before(&ask, tree))
+        && let Some(passed) = runtime.block_on(before(&ask, tree, &wanted))
     {
         return Ok(passed);
     }
@@ -409,8 +536,6 @@ fn run_tests(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
         .map(|out| ask.out = out)
         .map_err(|error| format!("{}: {error}", ask.out.display()))?;
     let report = runtime.block_on(async {
-        let listed = super::list(by, &ask).await?;
-        known(by, &listed, &ask.tests)?;
         catch_signals();
         let (keep, mut kept) = tokio::sync::watch::channel(());
         // What came so far, for a run that is stopped.
@@ -428,7 +553,7 @@ fn run_tests(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
                 so_far.add(line, begun.elapsed().as_millis() as u64);
             }
         };
-        let run = super::run(by, &ask, &listed, &mut heard, &mut kept);
+        let run = super::run(by, &ask, &mut heard, &mut kept);
         tokio::pin!(run);
         let stop = async {
             while STOP.load(Ordering::Acquire) == 0 {
@@ -466,7 +591,7 @@ fn run_tests(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
         ask.out.display()
     );
     if let Some(code) = code {
-        println!("{}", runtime.block_on(counts(&ask, code, &report)));
+        println!("{}", runtime.block_on(counts(&ask, &wanted, code, &report)));
     }
     let passed = |test: &String| {
         let report = report.tests.get(test);
@@ -477,7 +602,12 @@ fn run_tests(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
 
 /// Keep what came of a run for the delivery of its `code`, and say whether it counts for it.
 /// Example: all committed -> "交付这份代码时…"; src/a.rs edited -> "这次不算交付用的：有没提交的改动：…".
-async fn counts(ask: &Ask, code: Result<String, String>, report: &Report) -> String {
+async fn counts(
+    ask: &Ask,
+    wanted: &[String],
+    code: Result<String, String>,
+    report: &Report,
+) -> String {
     let same = match code {
         // It may have been edited while the tests ran.
         Ok(tree) => match ran::committed(&ask.dir, false).await {
@@ -490,28 +620,13 @@ async fn counts(ask: &Ask, code: Result<String, String>, report: &Report) -> Str
     let kept = match same {
         Ok(tree) => {
             let machine = ask.machine.as_deref();
-            ran::keep(&ask.workspace, &tree, machine, &ask.out, report).await
+            ran::keep(&ask.workspace, &tree, machine, wanted, &ask.out, report).await
         }
         Err(why) => Err(why),
     };
     match kept {
         Ok(()) => "已记下：交付的就是这份代码时，gsdv 用这次的结果，不再跑。".to_owned(),
         Err(why) => format!("这次不算交付用的：{why}。提交后再跑一次，交付时 gsdv 就不用再跑。"),
-    }
-}
-
-/// Err naming the first test that does not exist and those that do.
-/// Example: (Own, [重启后还在], [重名]) -> Err("没有测试「重名」；有：重启后还在").
-pub(super) fn known(by: By, listed: &[Listed], tests: &[String]) -> Result<(), String> {
-    match tests
-        .iter()
-        .find(|test| super::find(by, listed, test).is_none())
-    {
-        Some(test) => {
-            let names: Vec<&str> = listed.iter().map(|entry| entry.name.as_str()).collect();
-            Err(format!("没有测试「{test}」；有：{}", names.join("、")))
-        }
-        None => Ok(()),
     }
 }
 

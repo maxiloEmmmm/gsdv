@@ -117,7 +117,6 @@ with one case each, M / K flows), `nmk_v2_nav.rb` (NS tabs, tabs, `>_`, the righ
 - `E2E_ONLY=accept-run sh tests/e2e/third_party/nmk_land_tests.sh` — `accept … --run` behind a change still on its way in: the tests run in its turn, on main with that change, pass and it lands; a fail sends the round back to the K
 - `E2E_ONLY=broken sh tests/e2e/third_party/nmk_land_tests.sh` — an unknown test, an unknown command and an unregistered machine: the M is asked again, the round stays accepted, `continue` lands
 - `E2E_ONLY=documents sh tests/e2e/third_party/nmk_land_tests.sh` — only requirement documents moved: not asked, lands
-- `E2E_ONLY=old sh tests/e2e/third_party/nmk_land_tests.sh` — an older gsdv's ledger with a `cmd` and an `on` proof loads; the M is asked about the moved main, `continue` lands it without running the command again
 
 ### nmk_run_tests.sh — gsdv runs the tests of a delivery on the machine they name (docs/nmk-workflow.md 「跑测试」, 「反复验证」)
 - `E2E_ONLY=accept sh tests/e2e/third_party/nmk_run_tests.sh` — three cases on lab1: one deployment, each script once, lab1 held for what they name and free afterwards; the M gets [看代码] with each result, nothing lands without `accept`, then it lands and is ticked, not run again
@@ -130,9 +129,9 @@ with one case each, M / K flows), `nmk_v2_nav.rb` (NS tabs, tabs, `>_`, the righ
 - `E2E_ONLY=make sh tests/e2e/third_party/nmk_run_tests.sh` — the workspace Makefile's own verify-* targets: an unknown name is 「没有测成」 naming theirs, what passed beside it is not run again, one pass and one fail, fixed it lands
 
 ### nmk_machine_queue.sh — the queue for the test machines (docs/nmk-workflow.md 「测试机排队」): four machines that do not exist in a lease service that fails on demand
-- `E2E_ONLY=run sh tests/e2e/third_party/nmk_machine_queue.sh` — a K hands in tests: queued, run, one mail with each result; the same again only tells the results; uncommitted work and unknown machines refused; `result` waits for them, then takes them over
+- `E2E_ONLY=run sh tests/e2e/third_party/nmk_machine_queue.sh` — a K hands in tests: queued, run, one mail with each result; the same again only tells the results; uncommitted work and unknown machines refused; the same tests on newer code withdraw the older ones that wait; `result` waits for them, then takes them over
 - `E2E_ONLY=order sh tests/e2e/third_party/nmk_machine_queue.sh` — small tests that come later do not overtake a whole machine; two machines are taken together or not at all; `queue --first`; the tab 机器 lists who waits and why
-- `E2E_ONLY=borrow sh tests/e2e/third_party/nmk_machine_queue.sh` — a borrowed machine runs uncommitted code at once, is extended once, given back, taken back after its time once nothing runs there; `--keep` after a failure; `result` gives it back
+- `E2E_ONLY=borrow sh tests/e2e/third_party/nmk_machine_queue.sh` — a borrowed machine runs committed code at once and nothing else, is extended once, given back, taken back after its time once nothing runs there; `--keep` after a failure; `result` gives it back
 - `E2E_ONLY=faults sh tests/e2e/third_party/nmk_machine_queue.sh` — a failing release holds no result up and is tried until it works; the lease service down; the process that runs the tests killed once and twice
 - `E2E_ONLY=restart sh tests/e2e/third_party/nmk_machine_queue.sh` — gsdv killed (SIGKILL) during a test, while a test ends and while a machine is being taken: each job runs once, one mail each
 - `E2E_ONLY=stop sh tests/e2e/third_party/nmk_machine_queue.sh` — `return` of a waiting and a running job, `cancel`, `queue --stop` / `--go`, an outsider's lease

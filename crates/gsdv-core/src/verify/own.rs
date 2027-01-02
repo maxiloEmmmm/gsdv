@@ -8,12 +8,10 @@ use std::time::{Duration, Instant};
 
 /// Longest `verify-list` may take.
 const LIST_LIMIT: Duration = Duration::from_secs(300);
-/// Minutes of a test that does not say how long it takes.
-const MINUTES: u64 = 30;
-/// Minutes a run has besides its tests', e.g. to deploy.
+/// Minutes a run has besides its tests', e.g. to put the product there.
 const SPARE_MINUTES: u64 = 30;
-/// Longest `verify-prepare` may take.
-const PREPARE_LIMIT: Duration = Duration::from_secs(3600);
+/// Longest `verify-prepare` may take, waiting for its turn at a busy build host included.
+const PREPARE_LIMIT: Duration = Duration::from_secs(2 * 3600);
 /// A test of a run that ended well without a word about it.
 const SILENT: &str = "没有给出结果";
 
@@ -89,7 +87,7 @@ pub(super) async fn prepare(
     machines: &[String],
     heard: &mut (dyn FnMut(&Line) + Send),
     kept: &mut Kept,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let job = make(
         ask,
         "verify-prepare",
@@ -104,32 +102,28 @@ pub(super) async fn prepare(
         PREPARE_LIMIT,
     );
     let mut room = Room::open(ask);
+    let mut built = machines.to_owned();
     let mut hear = |text: &str| {
-        if let Some(line) = line::parse(text) {
-            heard(&line);
+        let line = line::parse(text);
+        if let Some(line) = &line {
+            heard(line);
+        }
+        if let Some(Line::Machines { machines }) = line {
+            built = machines;
         }
     };
     let ended = room.run(job, &mut hear, kept).await;
     room.close().await;
-    ended?.why().map_or(Ok(()), Err)
+    ended?.why().map_or(Ok(built), Err)
 }
 
 /// `make -s verify-run …` in the workspace, read line by line; its output goes to
 /// `<out>/verify.log`. Example: it exits 2 after 重启后还在 passed -> that Pass, the others Broken.
 pub(super) async fn run(
     ask: &Ask,
-    listed: &[Listed],
     heard: &mut (dyn FnMut(Heard<'_>) + Send),
     kept: &mut Kept,
 ) -> Result<Report, String> {
-    let minutes: u64 = ask
-        .tests
-        .iter()
-        .map(|test| {
-            let entry = listed.iter().find(|entry| entry.name == *test);
-            entry.and_then(|entry| entry.minutes).unwrap_or(MINUTES)
-        })
-        .sum();
     let (machine, peers) = ask.machines();
     let job = make(
         ask,
@@ -139,12 +133,13 @@ pub(super) async fn run(
             ("TESTS", ask.tests.join(",")),
             ("MACHINE", machine),
             ("PEERS", peers),
+            ("TAKES", crate::lease::written(&ask.takes)),
             ("HOLDER", ask.holder.clone()),
             ("OUT", ask.out.to_string_lossy().into_owned()),
             ("PREPARED", prepared(ask)),
         ],
         Some(ask.out.join("verify.log")),
-        Duration::from_secs((minutes + SPARE_MINUTES) * 60),
+        Duration::from_secs((ask.minutes + SPARE_MINUTES) * 60),
     );
     let started = Instant::now();
     let now = || started.elapsed().as_millis() as u64;

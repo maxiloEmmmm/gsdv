@@ -77,7 +77,6 @@ fn told(
             let asked = verified.asked.iter().find(|ran| ran.name() == *case);
             let (name, test) = match (verified.cases.get(case), asked) {
                 (Some(NmkCaseProof::Run(ran)), _) => (ran.name(), ran.test.as_str()),
-                (Some(NmkCaseProof::Cmd(command)), _) => (command.clone(), command.as_str()),
                 (_, Some(ran)) => (ran.name(), ran.test.as_str()),
                 _ => (String::new(), ""),
             };
@@ -164,7 +163,14 @@ impl WorkspaceRuntime {
         let Some(trunk) = change.base.as_ref().map(|base| base.branch.clone()) else {
             return;
         };
-        let job = self.nmk_change_repo(index, change).map(|repo| RunJob {
+        let mut cases = run.verified.runs();
+        let job = self.nmk_change_repo(index, change).map(|repo| {
+            for case in &mut cases {
+                case.said = ledger.said(&repo, &case.test).cloned();
+            }
+            repo
+        });
+        let job = job.map(|repo| RunJob {
             workspace: path.clone(),
             purpose: run.purpose,
             repo: self.nmk_repo_path(index, &repo),
@@ -173,7 +179,7 @@ impl WorkspaceRuntime {
             trunk,
             head: run.head.clone(),
             change: change_id.to_owned(),
-            cases: run.verified.runs(),
+            cases,
         });
         let delay = ERROR_BACKOFF * run.errors;
         let attempt = rand::random::<u64>() >> 12;

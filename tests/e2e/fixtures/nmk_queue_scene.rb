@@ -51,24 +51,26 @@ class QueueScene < NmkScene
   end
 
   # The workspace's own targets. `verify-prepare` builds what the tests `a`, `b` and `c` need: a file for each that holds
-  # the commit. It waits while `<run_dir>/wait.build` is there and fails while `<run_dir>/fail.build` is there. A run
-  # that does not find what it needs builds it itself, which `uses('self')` tells.
+  # the commit. It waits while `<run_dir>/wait.build` is there and fails while `<run_dir>/fail.build` is there; what
+  # `<run_dir>/for.build` names, e.g. ["lab2"], is what it is built for, else each machine. A run that does not find
+  # what it needs says so in `uses('unbuilt')`.
   OWN = <<~'MAKE'
     LOG := $(CURDIR)/..
     HEAD = $$(git -C "$(DIR)" rev-parse HEAD)
     EACH = for t in $$(echo "$(TESTS)" | tr , ' '); do
     verify-list:
-    	@for t in a b c; do echo "{\"name\": \"$$t\", \"resources\": {\"svc-a\": \"exclusive\"}, \"needs\": [\"x86\"]}"; done
+    	@echo "list" >> "$(LOG)/uses.log"
     verify-prepare:
     	@echo "build $(TESTS) $(MACHINES)" >> "$(LOG)/uses.log"
     	@echo '{"stage": "compile"}'
     	@while [ -f "$(LOG)/wait.build" ]; do sleep 0.1; done
     	@if [ -f "$(LOG)/fail.build" ]; then echo 'error: no such symbol'; exit 2; fi
     	@$(EACH) echo "$(HEAD)" > "$(PREPARED)/$$t"; done
+    	@if [ -f "$(LOG)/for.build" ]; then echo "{\"machines\": $$(cat "$(LOG)/for.build")}"; fi
     verify-run:
     	@$(EACH) \
-    	  if [ "$$(cat "$(PREPARED)/$$t")" != "$(HEAD)" ]; then echo "self $$t" >> "$(LOG)/uses.log"; fi; \
-    	  echo "begin $(MACHINE) $(HOLDER) $$t" >> "$(LOG)/uses.log"; \
+    	  if [ "$$(cat "$(PREPARED)/$$t")" != "$(HEAD)" ]; then echo "unbuilt $$t" >> "$(LOG)/uses.log"; fi; \
+    	  echo "begin $(MACHINE) $(HOLDER) $$t $(TAKES)" >> "$(LOG)/uses.log"; \
     	  while [ -f "$(LOG)/wait" ]; do sleep 0.1; done; \
     	  echo "{\"test\": \"$$t\", \"result\": \"pass\"}"; done
     	@echo '{"end": true, "run": "r1"}'
@@ -127,17 +129,28 @@ class QueueScene < NmkScene
     commit(tree(k), "src/#{k}.txt", "#{@works}\n")
   end
 
-  # `gsdv verify --as k ARGS`, as the K runs it in its worktree; a run on named machines says why.
-  # Example: verify('k1', 'return', 't1').
+  # `gsdv verify --as k ARGS`, as the K runs it in its worktree. Example: verify('k1', 'return', 't1').
   def verify(k, *args)
-    at = args.index('--machine') if args[0] == 'run'
-    args += ['--why', '只装在这里'] if at && !args[at + 1].include?('any')
     run(@of.fetch(k), {argv: args, as: k, tool: 'verify', dir: tree(k)})
   end
 
-  # Hand in tests and return the job's ID. Example: tests('k1', 'small', on: 'lab1,lab2') -> "t1".
+  # The flags for machines, one entry each; a run on a named one says why.
+  # Example: on(%w[x86 any]) -> ["--machine", "x86", "--machine", "any"].
+  def on(machines)
+    machines = Array(machines)
+    machines.flat_map { |one| ['--machine', one] } + (machines.any?(/^lab/) ? ['--why', '只装在这里'] : [])
+  end
+
+  # Borrow machines and return the job's ID. Example: borrow('k1', 'lab1', minutes: 30) -> "t1".
+  def borrow(k, machines, minutes:, tests: [])
+    flags = Array(machines).flat_map { |one| ['--machine', one] } + ['--takes', 'all', '--minutes', minutes.to_s]
+    row = verify(k, 'borrow', *flags, *tests.flat_map { |one| ['--test', one] }, '改一下配置')
+    row['out'][/t\d+/] || check(false, "#{k} borrows", row)
+  end
+
+  # Hand in tests and return the job's ID. Example: tests('k1', 'small', on: 'x86') -> "t1".
   def tests(k, *names, on: 'lab1', more: [])
-    row = verify(k, 'run', *names, '--machine', on, *more)
+    row = verify(k, 'run', *names, *on(on), *more)
     check(row['status'].zero?, "#{k} hands in #{names.join(' ')}", row)
     row['out'][/^(t\d+) /, 1] || check(false, 'the reply names the job', row)
   end

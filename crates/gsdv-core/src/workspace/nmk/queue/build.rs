@@ -1,7 +1,8 @@
 //! What the tests of waiting jobs need is built before they get a machine, where the workspace can do that
 //! ([`crate::workspace_env::prepares`]). One build goes on at a time for the same code, for the tests of
-//! every job that waits for it on every machine one of them may get; those of a job handed in meanwhile are built after
-//! it, into the same folder. Builds go by the tree of the code. A job is in the queue for a machine once [`Job::prepared`] names that folder.
+//! every job that waits for it and may get the same machines; those of the others and of a job handed in meanwhile are
+//! built after it, into the same folder. The workspace may choose some of these machines; the job then gets one of
+//! them ([`Job::built_for`]). Builds go by the tree of the code. A job is in the queue for a machine once [`Job::prepared`] names that folder.
 //!
 //! A build runs in a process of its own that goes on when gsdv ends, and is found again like a run of tests
 //! ([`crate::verify::scene`]). Nothing of it is in the ledger before it is done: what has to be built follows from the jobs.
@@ -20,7 +21,7 @@ const RUN: u32 = 1;
 pub(super) struct Unbuilt {
     /// The build: the tree of the code, e.g. "4be1…".
     pub(super) key: String,
-    /// The machines it may get, sorted, e.g. ["lab1", "lab2"].
+    /// The machines under test it may get, sorted, e.g. ["lab1", "lab2"].
     pub(super) machines: Vec<String>,
     /// It is not to begin now, e.g. while the queue is stopped.
     pub(super) not_now: bool,
@@ -44,8 +45,8 @@ pub struct Built {
     machines: Vec<String>,
     /// The directory of its log.
     out: PathBuf,
-    /// Why it is not built; None: it is.
-    why: Option<String>,
+    /// The machines it runs on, e.g. ["lab2"], or why it is not built.
+    done: Result<Vec<String>, String>,
 }
 
 /// The marker of the processes of build `key`.
@@ -72,7 +73,7 @@ async fn follow(key: String, scene: Scene, mut job: RunnerJob, tell: QueueTell, 
         let Ok((look, there)) = looked.await else {
             return;
         };
-        let why = match look {
+        let done = match look {
             Look::Fresh => {
                 let (scene, job) = (scene.clone(), job.clone());
                 let marker = marker(&job.workspace, &key);
@@ -80,7 +81,7 @@ async fn follow(key: String, scene: Scene, mut job: RunnerJob, tell: QueueTell, 
                 let started = started.map_err(|error| error.to_string());
                 match started.and_then(|one| one.map_err(|error| error.to_string())) {
                     Ok(()) => None,
-                    Err(why) => Some(Some(format!("起不来：{why}"))),
+                    Err(why) => Some(Err(format!("起不来：{why}"))),
                 }
             }
             Look::Running(at) => {
@@ -95,7 +96,11 @@ async fn follow(key: String, scene: Scene, mut job: RunnerJob, tell: QueueTell, 
                 clear(&scene).await;
                 None
             }
-            Look::Ended(ended) => Some(ended.unbuilt),
+            Look::Ended(ended) => Some(
+                ended
+                    .built
+                    .unwrap_or_else(|| Err("编译没有给出结果".to_owned())),
+            ),
             Look::Died(why) => {
                 stop_rest(&job.workspace, &key).await;
                 died += 1;
@@ -103,11 +108,11 @@ async fn follow(key: String, scene: Scene, mut job: RunnerJob, tell: QueueTell, 
                     clear(&scene).await;
                     None
                 } else {
-                    Some(Some(format!("编译的进程没了 {died} 次（{why}）")))
+                    Some(Err(format!("编译的进程没了 {died} 次（{why}）")))
                 }
             }
         };
-        if let Some(why) = why {
+        if let Some(done) = done {
             if let Ok(there) = there {
                 job = there;
             }
@@ -116,12 +121,24 @@ async fn follow(key: String, scene: Scene, mut job: RunnerJob, tell: QueueTell, 
                 tests: job.tests,
                 machines: job.build_for,
                 out: job.out,
-                why,
+                done,
             };
             return tell.send(QueueEvent::Built(key, Box::new(built)));
         }
         tokio::time::sleep(EVERY).await;
     }
+}
+
+/// What is built for several jobs: the tests of each, once. Example: [a, b] and [b, c] -> [a, b, c].
+fn codes_of(jobs: &[&Job]) -> Vec<String> {
+    let tests = jobs.iter().filter_map(|job| job.code());
+    let mut all: Vec<String> = Vec::new();
+    for test in tests.flat_map(|code| &code.tests) {
+        if !all.contains(test) {
+            all.push(test.clone());
+        }
+    }
+    all
 }
 
 /// Delete the folder of a build that is over.
@@ -162,18 +179,19 @@ impl WorkspaceRuntime {
         let Some(queue) = self.slots[index].nmk.as_ref().map(|view| &view.line.queue) else {
             return;
         };
-        let mut begin: BTreeMap<&str, (BTreeSet<&String>, Vec<&Job>)> = BTreeMap::new();
+        let mut begin: BTreeMap<&str, (&Vec<String>, Vec<&Job>)> = BTreeMap::new();
         for (id, one) in &queue.unbuilt {
             let job = ledger.job(id).filter(|_| !one.not_now);
             if let Some(job) = job.filter(|_| !begun.contains(&one.key)) {
-                let (machines, jobs) = begin.entry(&one.key).or_default();
-                machines.extend(&one.machines);
-                jobs.push(job);
+                let (machines, jobs) = begin.entry(&one.key).or_insert((&one.machines, Vec::new()));
+                if **machines == one.machines {
+                    jobs.push(job);
+                }
             }
         }
         let mut runners = Vec::new();
         for (key, (machines, jobs)) in begin {
-            let Some(tests) = jobs.first().and_then(|job| job.tests()) else {
+            let Some(tests) = jobs.first().and_then(|job| job.code()) else {
                 continue;
             };
             let Some(out) = crate::nmk_verify::ran::place_of(&path, &tests.tree, "build") else {
@@ -186,14 +204,16 @@ impl WorkspaceRuntime {
                 repo_key: self.nmk_repo_key(index, &tests.repo),
                 commit: tests.commit.clone(),
                 tree: tests.tree.clone(),
-                tests: tests_of(jobs.iter().copied()),
-                command: false,
+                tests: codes_of(&jobs),
+                minutes: 0,
                 machine: String::new(),
+                wanted: Vec::new(),
+                takes: Default::default(),
                 holder: String::new(),
                 out: out.with_file_name(format!("build-{:08x}", rand::random::<u32>())),
                 parts: Vec::new(),
                 prepared: Some(built_files(&nmk, key)),
-                build_for: machines.into_iter().cloned().collect(),
+                build_for: machines.clone(),
             };
             runners.push((key.to_owned(), jobs[0].clone(), runner));
         }
@@ -229,15 +249,13 @@ impl WorkspaceRuntime {
         queue.changed = true;
         let took = building.since.elapsed().as_millis() as u64;
         // (Those of a job handed in meanwhile are built next.)
-        let covers = |one: &Unbuilt| {
-            one.key == key && one.machines.iter().all(|one| built.machines.contains(one))
-        };
+        let covers = |one: &Unbuilt| one.key == key && one.machines == built.machines;
         let ids = queue.unbuilt.iter().filter(|(_, one)| covers(one));
         let ids: Vec<String> = ids.map(|(id, _)| id.clone()).collect();
         for id in ids {
             let job = self.nmk_ledger(index).ok().and_then(|one| one.job(&id));
             let waits = |job: &&Job| {
-                let tests = job.tests().map(|tests| &tests.tests);
+                let tests = job.code().map(|tests| &tests.tests);
                 job.state == JobState::Waiting
                     && tests.is_some_and(|tests| tests.iter().all(|one| built.tests.contains(one)))
             };
@@ -245,11 +263,16 @@ impl WorkspaceRuntime {
                 continue;
             };
             self.nmk_queue(index).unbuilt.remove(&id);
-            let Some(why) = &built.why else {
-                self.nmk_queue_note(index, &job, "built", json!({"ms": took}));
-                job.prepared = Some(key.to_owned());
-                self.nmk_queue_put(index, job);
-                continue;
+            let why = match &built.done {
+                Ok(machines) => {
+                    let note = json!({"ms": took, "for": machines});
+                    self.nmk_queue_note(index, &job, "built", note);
+                    job.prepared = Some(key.to_owned());
+                    job.built_for.clone_from(machines);
+                    self.nmk_queue_put(index, job);
+                    continue;
+                }
+                Err(why) => why,
             };
             let log = built.out.join("prepare.log");
             let why = format!("没有编译过，没有占机器：{why}\n日志：{}", log.display());

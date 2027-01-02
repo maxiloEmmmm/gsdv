@@ -31,6 +31,8 @@ struct HandedIn {
     rev: u64,
     /// Since when.
     since: Instant,
+    /// The same tests of older code, which leave the queue with the answer if they still wait, e.g. ["t9"].
+    instead: Vec<String>,
 }
 
 /// A run of a change's tests that waits for its job.
@@ -98,20 +100,20 @@ fn same(a: &Job, b: &Job) -> bool {
     let (Some(one), Some(other)) = (a.tests(), b.tests()) else {
         return false;
     };
-    (&a.change, &a.places, &a.k) == (&b.change, &b.places, &b.k)
-        && (&one.gate, &one.tree, &one.tests, one.command)
-            == (&other.gate, &other.tree, &other.tests, other.command)
+    (&a.change, &a.machines, &a.k) == (&b.change, &b.machines, &b.k)
+        && (&one.gate, &one.tree, &one.tests) == (&other.gate, &other.tree, &other.tests)
 }
 
 impl WorkspaceRuntime {
-    /// Put `job` at the end of the queue, and the reply to its K for later; the same tests of the same
+    /// Put `job` at the end of the queue, and the reply to its K for later, with the jobs it is instead of; the same tests of the same
     /// code are handed in once. Example: t12 is the same -> no new one, t12 is what it hears of.
     pub(in crate::workspace::nmk) fn nmk_queue_hand_in(
         &mut self,
         index: usize,
         job: Job,
-        later: Option<Later>,
+        reply: Option<(Later, Vec<String>)>,
     ) -> Result<String, (Option<Later>, String)> {
+        let (later, instead) = reply.unzip();
         let ledger = match self.nmk_ledger(index) {
             Ok(ledger) => ledger,
             Err(error) => return Err((later, error)),
@@ -137,7 +139,7 @@ impl WorkspaceRuntime {
                         index,
                         &job,
                         "queued",
-                        json!({"places": job.places, "tests": tests}),
+                        json!({"machines": job.conditions(), "tests": tests}),
                     );
                 }
                 id
@@ -151,6 +153,7 @@ impl WorkspaceRuntime {
                 later,
                 rev,
                 since: Instant::now(),
+                instead: instead.unwrap_or_default(),
             });
         }
         Ok(id)
@@ -203,13 +206,28 @@ impl WorkspaceRuntime {
                 queue.hand.replies.push(reply);
                 continue;
             }
-            let out = match &job {
+            let mut out = match &job {
                 Some(job) => self.nmk_queue_words(index, job),
                 None => Out {
                     text: format!("{} 已经结束，看 `inbox`。", reply.job),
                     json: json!({"job": reply.job, "state": "over"}),
                 },
             };
+            let ledger = self.nmk_ledger(index).ok();
+            let old = reply.instead.iter().filter(|id| {
+                let job = ledger.and_then(|one| one.job(id));
+                job.is_some_and(|job| job.state == JobState::Waiting)
+            });
+            let old: Vec<String> = old.cloned().collect();
+            if !old.is_empty() {
+                let ids = old.join("、");
+                out.text.push_str(&format!(
+                    "\n{ids} 是旧代码的同样测试，还没轮到，不排了（要它也跑：交的时候加 `--with-old`）。"
+                ));
+            }
+            for id in &old {
+                self.nmk_queue_withdraw(index, id);
+            }
             self.nmk_finish(reply.later, Ok(out));
         }
         let waiters = std::mem::take(&mut self.nmk_queue(index).hand.waiters);
@@ -242,17 +260,19 @@ impl WorkspaceRuntime {
         if own.is_some_and(|own| at.contains(&format!("{own} 占着"))) {
             at.push_str("（这是你自己占的：现在就 release，不然轮不到你）");
         }
+        let waits = || match self.nmk_queue_building(index, id) {
+            Some(at) => format!("收下了：{at}，编好就去排机器"),
+            None => format!("排上了：{at}"),
+        };
         let text = match (&job.work, &job.state) {
             (Work::Borrow(_), JobState::Held { .. }) => self.nmk_queue_lent_words(index, job),
             (Work::Borrow(_), _) => format!(
-                "{id} 排上了：{at}。轮到时 [测试机] 来信，时间从那时算。不要等、不要反复看：没有别的可做就结束本轮。"
+                "{id} {}。轮到时 [测试机] 来信，时间从那时算。不要等、不要反复看：没有别的可做就结束本轮。",
+                waits()
             ),
             (Work::Tests(tests), state) => {
                 let now = match state {
-                    JobState::Waiting if let Some(at) = self.nmk_queue_building(index, id) => {
-                        format!("收下了：{at}，编好就去排机器")
-                    }
-                    JobState::Waiting => format!("排上了：{at}"),
+                    JobState::Waiting => waits(),
                     _ => format!("已经有机器了：{at}"),
                 };
                 let commit = tests.commit.get(..7).unwrap_or(&tests.commit);
@@ -283,11 +303,17 @@ impl WorkspaceRuntime {
         let (JobState::Held { place, until, .. }, Some(k)) = (&job.state, &job.k) else {
             return String::new();
         };
+        let run = match job.code() {
+            Some(tests) => format!("{} 编好了，在上面跑", tests.tests.join("、")),
+            None => "在上面跑测试".to_owned(),
+        };
+        let place = shown(place);
         format!(
-            "{place} 借给你了（{}），到 {}，租约持有人是 {}。在上面跑测试：`gsdv verify --as {k} run 测试 --machine {place}`，没提交的代码也行。用完马上 `gsdv verify --as {k} return {}`。",
+            "{place} 借给你了（{}），到 {}，租约持有人是 {}。{run}：`gsdv verify --as {k} run 测试 --on {}`。用完马上 `gsdv verify --as {k} return {}`。",
             job.id,
             clock(until.unwrap_or_default()),
             self.nmk_queue_holder(index, &job.id),
+            job.id,
             job.id
         )
     }
@@ -333,13 +359,10 @@ impl WorkspaceRuntime {
             return;
         }
         let older = |one: &&Job| {
-            let command = |job: &Job| job.tests().map(|tests| tests.command);
             one.gate().is_some()
                 && one.change == job.change
-                && one.places == job.places
                 // (Those of one delivery that need other machines are jobs of their own.)
-                && one.needs == job.needs
-                && command(one) == command(&job)
+                && one.conditions() == job.conditions()
                 && !same(one, &job)
         };
         let older = self.nmk_ledger(index).map(|ledger| {

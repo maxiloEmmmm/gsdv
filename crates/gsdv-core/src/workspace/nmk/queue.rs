@@ -22,7 +22,8 @@ mod watch;
 use super::*;
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_ledger::{
-    Borrow, Job, JobState, Ledger, MailKind, Placed, Stop, Told, Work, ids_of, is_open, tests_of,
+    Borrow, Job, JobState, Ledger, MailKind, Placed, Stop, Told, Work, claims_of, flags, ids_of,
+    shown, tests_of,
 };
 use crate::nmk_machines::{Machines, Wait};
 use crate::nmk_verify::{CaseResult, Keep};
@@ -146,6 +147,8 @@ fn told(
     results: &[(String, CaseResult)],
 ) -> String {
     let commit = tests.commit.get(..7).unwrap_or(&tests.commit);
+    let conditions = job.conditions();
+    let place = shown(place);
     let mut text = format!("{} 在 {place} 上跑完了（提交 {commit}）：", job.id);
     for (test, result) in results {
         text.push_str(&format!("\n  {test}：{}", result.words()));
@@ -155,12 +158,9 @@ fn told(
         out.display()
     ));
     if results.iter().all(|(_, result)| result.delivers()) {
-        let machine = match job.places.iter().find(|place| is_open(place)) {
-            Some(open) => open,
-            None => place,
-        };
+        let flags = flags(conditions.iter().map(String::as_str));
         text.push_str(&format!(
-            "\n交付的就是这份代码时直接用这次的结果：result 里写 `--run 测试 --machine {machine}`，gsdv 不再跑。"
+            "\n交付的就是这份代码时直接用这次的结果：result 里写 `--run 测试 {flags}`，gsdv 不再跑。"
         ));
     }
     text
@@ -330,6 +330,8 @@ impl WorkspaceRuntime {
             tests: job.tests().map_or(Vec::new(), |tests| tests.tests.clone()),
         });
         let parts: Vec<Part> = parts.collect();
+        let parts_of = ledger.open_parts(&job.id).filter_map(Job::tests);
+        let tests_minutes = parts_of.map(|tests| tests.minutes).sum();
         let runner = RunnerJob {
             run: job.run,
             repo: self.nmk_repo_path(index, &tests.repo),
@@ -337,8 +339,13 @@ impl WorkspaceRuntime {
             commit: tests.commit.clone(),
             tree: tests.tree.clone(),
             tests: tests_of(ledger.open_parts(&job.id)),
-            command: tests.command,
+            minutes: tests_minutes,
             machine: place.to_owned(),
+            wanted: job.conditions(),
+            takes: claims_of(ledger.open_parts(&job.id))
+                .into_iter()
+                .next()
+                .unwrap_or_default(),
             holder: self.nmk_queue_holder(index, &job.id),
             out: tests.out.clone(),
             parts: if parts.len() > 1 { parts } else { Vec::new() },
@@ -349,7 +356,7 @@ impl WorkspaceRuntime {
         let (keep, kept) = tokio::sync::watch::channel(());
         let running = Running {
             run: job.run,
-            at: place.to_owned(),
+            at: shown(place),
             asked: false,
             _keep: keep,
         };
@@ -414,7 +421,8 @@ impl WorkspaceRuntime {
                 }
             };
             let text = format!(
-                "你借的 {place}（{id}）到 {} 为止。用完就 `gsdv verify --as {k} return {id}`{more}。到点没有测试在上面跑，gsdv 就收回。",
+                "你借的 {}（{id}）到 {} 为止。用完就 `gsdv verify --as {k} return {id}`{more}。到点没有测试在上面跑，gsdv 就收回。",
+                shown(place),
                 clock(until.unwrap_or_default())
             );
             if let Ok(ledger) = self.nmk_queue_edit(index) {
@@ -725,6 +733,7 @@ impl WorkspaceRuntime {
         if let Some(slot) = ledger.job_mut(id) {
             *slot = job;
         }
+        let place = shown(&place);
         if in_use {
             let m = ledger.changes.get(&change).map(|one| one.m.clone());
             let text = format!(
@@ -788,7 +797,7 @@ impl WorkspaceRuntime {
         ledger.job_over(&job.id);
         let others = ids_of(ledger.open_parts(&first.id));
         if !others.is_empty() {
-            text.push_str(&format!("\n{others} 还在 {place} 上接着跑。"));
+            text.push_str(&format!("\n{others} 还在 {} 上接着跑。", shown(place)));
         }
         let now = crate::file_sink::now_ms();
         ledger.mail_job(&job.change, MailKind::TestsDone, &text, now);
@@ -882,6 +891,7 @@ impl WorkspaceRuntime {
             job.work = Work::Borrow(Borrow {
                 minutes: tests.keep,
                 why: "没通过，留着看".into(),
+                tests: Some(tests.clone()),
                 extended: false,
                 told: Told::Nothing,
             });
@@ -892,12 +902,13 @@ impl WorkspaceRuntime {
             };
             let k = job.k.clone().unwrap_or_default();
             text.push_str(&format!(
-                "\n{place} 给你留到 {}：`gsdv verify --as {k} run 测试 --machine {place}` 直接在上面跑；看完马上 `gsdv verify --as {k} return {id}`。",
+                "\n{} 给你留到 {}（{id}）：再跑一次就 `gsdv verify --as {k} run 测试 --on {id} --again`；看完马上 `gsdv verify --as {k} return {id}`。",
+                shown(&place),
                 clock(until)
             ));
         } else {
             job.state = back(false);
-            text.push_str(&format!("\n{place} 已经还了。"));
+            text.push_str(&format!("\n{} 已经还了。", shown(&place)));
         }
         let change = job.change.clone();
         self.nmk_queue_put(index, job);
@@ -958,7 +969,7 @@ impl WorkspaceRuntime {
         let ended = Ended {
             stopped,
             report,
-            unbuilt: None,
+            built: None,
         };
         self.nmk_queue_ended(index, id, run, ended);
     }
@@ -998,16 +1009,16 @@ impl WorkspaceRuntime {
             JobState::Held { place, until, .. } => {
                 let run = queue.and_then(|queue| queue.runs.get(&job.id));
                 let at = match (run, until) {
-                    (_, Some(until)) => format!("{place} · 借到 {}", clock(*until)),
+                    (_, Some(until)) => format!("{} · 借到 {}", shown(place), clock(*until)),
                     (Some(run), _) if job.stop.is_some() => format!("{} · 停止中", run.at),
                     (Some(run), _) if !run.at.is_empty() => run.at.clone(),
-                    _ => place.clone(),
+                    _ => shown(place),
                 };
                 (at, false)
             }
             JobState::Returning { place, .. } => {
                 let why = why.map_or(String::new(), |why| format!("：{why}"));
-                (format!("{place} 还机中{why}"), false)
+                (format!("{} 还机中{why}", shown(place)), false)
             }
         }
     }
@@ -1039,8 +1050,7 @@ impl WorkspaceRuntime {
             match rows.last_mut() {
                 Some((jobs, known))
                     if *known == why
-                        && jobs[0].places == job.places
-                        && jobs[0].needs == job.needs
+                        && jobs[0].conditions() == job.conditions()
                         && jobs[0].goes_with(job) =>
                 {
                     jobs.push(job);

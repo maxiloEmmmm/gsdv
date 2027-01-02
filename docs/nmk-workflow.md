@@ -354,16 +354,17 @@ gsdv 分不出一条 case 是不是 UI：不是 UI 的用了 `--ui`，由 M 读�
   ```
 
   - 必须有：`machines`，每台的 `machine`，每个租约的 `info.holder` 和 `claims`（资源名 → `exclusive` / `shared`，`*` 是整台）。没有租约时 `leases` 是空数组。其余没有就不显示。
-  - `tags`：这台机器是什么、能做什么，词由项目定，测试的 `needs` 和它比（见「测试机排队」）。
+  - `tags`：这台机器是什么、能做什么，词由项目定，`--machine` 写的条件和它比（见「测试机排队」）。
   - 也认这几种写法：机器名 `name`，说明 `description`，`"disabled": true` 表示停用；持有人直接写在租约的 `holder`；租约用 `resources` 代替 `claims`，每个资源各带时间：`{"svc-a": {"mode": "exclusive", "since": "…"}}`。
   - 要在 1 秒左右返回、只读、不改任何东西；失败时退出码非零，原因写在标准错误的第一行。
 - **「机器」标签**（`workspace/nmk/machines.rs`）：只在有人看着它时读，从上一次开始算每秒一次，上一次没返回不发下一次，10 秒没返回就结束它；离开标签（Web 上还有切走浏览器页）就不再读。记的是 gsdv 的租约就直接读 gsdv 的，不起进程。
 
-**测试机排队**（`nmk_ledger/queue.rs`、`workspace/nmk/queue.rs` 和 `queue/`、`verify/scene.rs`、`verify/runner.rs`）：K 不抢机器。它把测试交给 gsdv，gsdv 排队、占机器、跑、还机器、来信。K 的测试、交付时要跑的、合入前 M 点的，都在一条队里。
+**测试机排队**（`nmk_ledger/queue.rs`、`workspace/nmk/queue.rs` 和 `queue/`、`verify/scene.rs`、`verify/runner.rs`）：K 不抢机器。它一次说清要跑什么、要什么机器，gsdv 编译、排队、占机器、跑、还机器、来信。机器只为两件事占着：装、跑。别的都在占之前做完，占着时不编译、不列测试。K 的测试、交付时要跑的、合入前 M 点的，都在一条队里。
 
-- **等的是满足条件的机器，不是某一台**（`nmk_ledger/fit.rs`）：测试写 `needs`，机器写 `tags`，词由项目定，gsdv 只比对。`--machine any` 是 tags 含有全部 needs 的每一台，`any+any` 是这样的两台；每次看机器时现算，机器增减、改 tags 马上生效。都空着时先用 tags 少的，少见的机器留给非它不可的。没有一台满足就当场拒收，写明缺什么、各台有什么。写死机器名（`lab1`）要带 `--why 原因`，不带就拒收；原因显示在 `queue` 里。
-- **一项**（编号 tN）是一次提交的几个测试加它能用的地方：`any`；写死的，`lab1,lab2` 是哪台先空用哪台，`lab1+lab2` 是两台一起，少一台就一台都不占；第一台是被测的，别的是对端，测试从 `MACHINE`、`PEERS` 分别拿到。占什么是这些测试的资源合起来，每台都占这些。借机器也是一项。
-- **先编译，再占机器**（`workspace/nmk/queue/build.rs`、`verify/build.rs`）：工作区 `Makefile` 有 `verify-prepare` 时，交上来的测试先编译，编好才去排机器，编译时不占。同一份代码只编一份：在等的全部测试、它们可能分到的全部机器一起；编的时候又交上来的，编完再编它们的，放进同一个目录。不同的代码同时编，要限制同时编几个，由 `verify-prepare` 自己排。没编译过的不占机器，原因和日志当场来信。编译也在自己的进程里跑，gsdv 重启后接着跟；没有任何一项还要它时停掉，编好的东西删掉。目录是 `<nmk 目录>/builds/<tree>/`，编好的在 `files/`。没有这个目标的工作区照旧，由 `verify-run` 自己编。
+- **要什么由 K 说**（`nmk_ledger/fit.rs`）：`--machine` 一条是一台，第一条是被测的，别的是对端，测试从 `MACHINE`、`PEERS` 分别拿到。每条写那台要满足的条件，几个词都要用逗号隔开：机器的 `tags`、机器名或 `any`，词由项目定，gsdv 只比对。`--takes` 是占它前面那台的什么，只写一次就是每台都占这些，`all` 是整台；`--minutes` 是一个测试最长几分钟。脚本开头写了的（`needs`、`resources`、`minutes`）以脚本为准，`needs` 加到每台的条件上。都没写的不收，写明缺什么；写过一次，台账按（仓库，测试）记住（`said`），再交、交付、合入前跑都用它。
+- **等的是满足条件的机器，不是某一台**：每次看机器时现算哪些能用，机器增减、改 tags 马上生效。都空着时先用 tags 少的，少见的机器留给非它不可的。凑不齐就当场拒收，写明缺什么、各台有什么。K 的测试写死机器名（`lab1`）要带 `--why 原因`，不带就拒收；原因显示在 `queue` 里。
+- **一项**（编号 tN）是一次提交的几个测试加它们要的机器；几台的，少一台就一台都不占。占什么按台算，是这些测试的合起来。借机器也是一项。
+- **先编译，再占机器**（`workspace/nmk/queue/build.rs`、`verify/build.rs`）：工作区 `Makefile` 有 `verify-prepare` 时，交上来的测试先编译，编好才去排机器，编译时不占；借机器时写了 `--test` 的也一样。给的是可能被测的那些机器，对端跑的时候才定，不进编译。工作区可以只给其中几台编（打一行 `machines`），这一项就只在这几台里挑（`built_for`）。同一份代码同时只编一次：在等的、可能分到的机器一样的一起编；别的和编的时候又交上来的，编完再编，放进同一个目录。不同的代码同时编，要限制同时编几个，由 `verify-prepare` 自己排。没编译过的不占机器，原因和日志当场来信。编译也在自己的进程里跑，gsdv 重启后接着跟；没有任何一项还要它时停掉，编好的东西删掉。目录是 `<nmk 目录>/builds/<tree>/`，编好的在 `files/`。没有这个目标的工作区由 `verify-run` 自己编，编译的时间就占着机器。
 - **几个 M 轮着来**（`nmk_ledger/share.rs`）：机器空出来，先给现在占得最少的 M，一样多就给最久没拿到的；同一个 M 的先来先跑。只有一个 M 在等时，空着的都给它。主对话 `queue --first` 提的排在所有人前面。
 - **后来的不挡前面的**：排在后面的，只有和前面在排的每一项要的都不冲突，才先跑。所以要整台机器的不会被零碎的一直插队。例外：要几台一起的在等另一台时，手上空着的那台让后面的先用，每台只让一次，总共不超过它要的台数，之后就给它留着（台账里记 `let_by`），所以机器不白空，它也轮得到。不在 gsdv 队里的人占着机器，就等它还。
 - **一起跑**：一项轮到一台（或一对）机器时，在等的里面同一个变更、同一份代码、这个地方也行、不挡前面任何人的，跟它一起上去，只部署一次，测试一个接一个跑。别的空机器能用就用别的，不为了一起跑而等。打头的那项占机器，占的是大家要的合起来；跟着的在台账里记 `rides`。一项的测试都完了就当场来信、结束（打头的记 `over`，替别的占着机器，直到都完）；撤掉其中一项，别的接着跑。停队列、进程没了两次以内，只有没完的再跑。交付、合入前要跑的和带 `--keep` 的不一起跑。
@@ -371,14 +372,15 @@ gsdv 分不出一条 case 是不是 UI：不是 UI 的用了 `--ui`，由 M 读�
 - **测试在自己的进程里跑**（`gsdv verify runner`），不随 gsdv 结束：每项有一个目录 `<nmk 目录>/queue/<tN>/`，里面是要跑什么、跑到哪了、结果（一起跑时先完的一项是 `part-<tN>.json`）；进程活着就一直锁着里面的 `lock`。gsdv 重启后凭它接回去：还锁着的继续跟，写了结果的就收，既没锁又没结果的（断电、被杀）从头再跑一次，再出事就算没有测成。
 - **不漏**：队列在台账里。一步落盘了才做下一步：K 收到编号时那一项已经在盘上；先建目录再占机器，目录在而台账没有的，下次看机器时把它占的还掉。结果和那封信一次写进台账，之后才删目录，所以信正好一封。
 - **还机器**：结果先给，机器随后还；还不掉就一直重试，没还掉之前不给别人。租约服务没有回应就都等着，原因写在每一项上。看机器的间隔是 `GSDV_NMK_MACHINE_RETRY_SECS`（默认 15 秒），有变化时马上看。
-- **借机器**：K 要改动机器才借；只是看、查、清理自己的测试留下的东西，直接上去做，不借。`borrow` 轮到了给 K，到点前 5 分钟来信。到点时没有东西在上面跑（K 的 `gsdv verify run` 在跑时锁着目录里的 `busy`），收回；有就不打断，告诉 M，「机器」里标红，跑完再收。可以延一次。`run --keep N`：测试没过时，机器转成借给 K N 分钟。
-- **撤掉**：`return`、变更取消、又交付了新的，在排的直接去掉，只为它编译的也停掉，在跑的停掉（SIGTERM，30 秒清理），机器照样还。
+- **借机器**：K 要改动机器才借；只是看、查、清理自己的测试留下的东西，直接上去做，不借。`borrow` 轮到了给 K，到点前 5 分钟来信。到点时没有东西在上面跑（K 的 `gsdv verify run` 在跑时锁着目录里的 `busy`），收回；有就不打断，告诉 M，「机器」里标红，跑完再收。可以延一次。在上面跑用 `run --on 编号`，只跑提交过的；工作区有 `verify-prepare` 的，只跑借之前编好的那份代码和测试，别的当场拒绝，不在占着的机器上编译。`run --keep N`：测试没过时，机器转成借给 K N 分钟，编好的留着。
+- **撤掉**：`return`、变更取消、又交付了新的、同一个 K 把同样的测试在新代码上又交了一次（加 `--with-old` 就两份都留；已经在跑的不动），在排的直接去掉，只为它编译的也停掉，在跑的停掉（SIGTERM，30 秒清理），机器照样还。
 - **停队列**：主对话 `queue --stop`，在跑的停掉、机器还掉、留在原来的位置，`queue --go` 后从头再跑；借出去的不动。整个工作区停下（磁盘满等）时只是不再占新的，在跑的跑完。
 
 | 命令 | 谁 | 做什么 |
 |---|---|---|
-| `gsdv verify --as kNN run 测试… --machine any [--keep 分钟] [--again]` | K，在变更的 worktree 里 | 交上去，马上得到编号；两台一起写 `any+any`，写死机器写 `--machine M[,M2][,M3+M4] --why 原因`；没提交的改动被拒；同一份代码、同一台机器都过了的不再跑；自己正借着这台机器就当场跑，没提交的也行 |
-| `gsdv verify --as kNN borrow any --minutes N [--needs x86] [--resources R] [--change C] 做什么` | K | 借一台自己用；`any` 换成 `M[,M2]` 就只要这几台 |
+| `gsdv verify --as kNN run 测试… (--machine 条件 [--takes 资源])… [--minutes N] [--keep 分钟] [--again] [--with-old] [--why 原因]` | K，在变更的 worktree 里 | 交上去，马上得到编号；两台就写两条 `--machine`；没提交的改动被拒；同一份代码在这样的机器上都过了的不再跑 |
+| `gsdv verify --as kNN borrow (--machine 条件 --takes 资源)… --minutes N [--test 测试]… [--change C] 做什么` | K | 借机器自己用 |
+| `gsdv verify --as kNN run 测试… --on T [--again]` | K | 在借来的机器上当场跑 |
 | `gsdv verify --as kNN extend T --minutes N`、`return T` | K | 延一次；还掉或撤掉 |
 | `gsdv nmk queue` | 所有角色 | 谁在跑、谁在等、等什么 |
 | `gsdv nmk queue --first T`、`--stop`、`--go` | 主对话 | 提到最前；停；接着跑 |
@@ -387,13 +389,13 @@ gsdv 分不出一条 case 是不是 UI：不是 UI 的用了 `--ui`，由 M 读�
 
 **反复验证**（`verify/`）：K 交的测试由谁、怎么跑，按工作区定，记在 `## gsdv` 段的「反复验证：…」一行，只有两种。NMK 只认下面这个接口，不管用的是什么测试框架、产品怎么部署。
 
-接口是工作区 `Makefile` 的三个目标，和一个可选的。`verify-list` 和 `verify-run` 一行打印一个 JSON 对象，别的行都算日志：
+接口是工作区 `Makefile` 的三个目标，和一个可选的，一行打印一个 JSON 对象，别的行都算日志：
 
 | 目标 | 参数 | 做什么 |
 |---|---|---|
-| `make -s verify-list` | `DIR` 要测的代码 | 每个测试一行：`{"name": "重启后还在", "resources": {"svc-a": "exclusive"}, "needs": ["x86"], "minutes": 3}`。名字里不能有逗号；`resources` 的写法和租约一样，不写就是整台机器；`needs` 是机器要有的 `tags`，不写就是哪台都行；`minutes` 是最长时间，不写就是 30 |
-| `make -s verify-prepare`（可以没有） | `DIR`；`TESTS`；`MACHINES` 可能分到的全部机器，用逗号隔开；`PREPARED` 放编好的东西的目录；`OUT` 放日志的目录 | 只编译 `TESTS` 在这些机器上要的东西，放进 `PREPARED`，不碰任何机器；机器有几种架构就都编。同一个 `PREPARED` 可能为别的测试再调一次，不清掉里面已有的。编不过就退出非零。可以打印 `stage`。最长 60 分钟 |
-| `make -s verify-run` | `DIR`；`TESTS` 用逗号隔开的名字；`MACHINE` 被测的那台机器，本机是空；`PEERS` 同时要用的别的机器，用逗号隔开，没有就是空；`HOLDER` 这些机器现在的持有人；`OUT` 放日志和文件的目录；`PREPARED` 是 `verify-prepare` 编好的东西，没有先编就是空（K 在借来的机器上跑、本机跑） | 部署一次，`PREPARED` 里有的直接用，没有的自己编，每个测试跑一次，边跑边打印。不申请也不释放机器，gsdv 已经占好 |
+| `make -s verify-list` | `DIR` 要测的代码 | 有哪些测试，只给 `gsdv verify list` 查名字，gsdv 跑测试不用它。每个一行：`{"name": "重启后还在"}`。名字里不能有逗号；可以带 `resources`、`needs`、`minutes` 给人看 |
+| `make -s verify-prepare`（可以没有） | `DIR`；`TESTS`；`MACHINES` 可能被测的全部机器，用逗号隔开；`PREPARED` 放编好的东西的目录；`OUT` 放日志的目录 | 只编译 `TESTS` 在这些机器上要的东西，放进 `PREPARED`，不碰任何机器。默认算每台都能用；只给其中几台编的，打一行 `{"machines": ["lab2"]}`。同一个 `PREPARED` 可能为别的测试、别的机器再调一次，不清掉里面已有的。编不过、编出来的用不了，都退出非零。可以打印 `stage`。最长 2 小时 |
+| `make -s verify-run` | `DIR`；`TESTS` 用逗号隔开的名字；`MACHINE` 被测的那台机器，本机是空；`PEERS` 同时要用的别的机器，用逗号隔开，没有就是空；`TAKES` 占了被测机器上的什么，如 `svc-a:shared,svc-b:exclusive`，整台是 `*:exclusive`；`HOLDER` 这些机器现在的持有人；`OUT` 放日志和文件的目录；`PREPARED` 是 `verify-prepare` 编好的东西，没有这个目标或在本机跑时是空 | 部署一次，用 `PREPARED` 里的，缺了就报错、退出非零，不占着机器编译；每个测试跑一次，边跑边打印。不申请也不释放机器，gsdv 已经占好 |
 | `make -s verify-show` | `RUN`，可选 `TEST`、`STEP` | 一次运行的细节，格式不限，只给 agent 看 |
 
 `verify-run` 打印的行（`verify/line.rs`）：
@@ -408,19 +410,19 @@ gsdv 分不出一条 case 是不是 UI：不是 UI 的用了 `--ui`，由 M 读�
 
 - `stage`：整次运行进到哪一段。`step`：一个测试的一步开始，上一步结束；名字固定，不带数字和时间，不嵌套；时间由 gsdv 按收到的时刻算。`metric`：量到的数字，`better` 是 `lower` 或 `higher`，可以不写。`end` 的 `run` 是 `verify-show` 的 `RUN`。
 - `result`：`pass`；`fail`；`suspect`，能用，可能变慢了，由 M 定；`broken`，什么都没测到。同一个测试打印几次，取最差的；但几项一起跑时，它的第一个结果一出来就算完了，凭它来信，所以测完才打。
-- 跑完就退出 0，有测试没过也一样；非零是没跑完。没给结果的测试，退出 0 时算 fail，非零时算 broken。`gsdv verify run` 中途被停（Ctrl-C、SIGTERM）：已经给了结果的照样记下，交付时能用，别的算 broken；所以测试一完就打印它的结果。启动它的进程要求子进程跟着退出时（Linux 的 `PR_SET_PDEATHSIG`，agent 程序这么起命令），只有那个进程真的退出才停；内核在起它的那条线程结束时就发的信号不算（`verify/parent.rs`）。一次最长是各测试的 `minutes` 加起来再加 30 分钟，`verify-list` 最长 5 分钟。
+- 跑完就退出 0，有测试没过也一样；非零是没跑完。没给结果的测试，退出 0 时算 fail，非零时算 broken。`gsdv verify run` 中途被停（Ctrl-C、SIGTERM）：已经给了结果的照样记下，交付时能用，别的算 broken；所以测试一完就打印它的结果。启动它的进程要求子进程跟着退出时（Linux 的 `PR_SET_PDEATHSIG`，agent 程序这么起命令），只有那个进程真的退出才停；内核在起它的那条线程结束时就发的信号不算（`verify/parent.rs`）。一次最长是各测试的 `--minutes` 加起来再加 30 分钟，`verify-list` 最长 5 分钟。
 
 两种跑法：
 
-- **工作区自己的**（`verify/own.rs`）：`Makefile` 里 `verify-list`、`verify-run`、`verify-show` 都有，gsdv 记「反复验证：工作区 Makefile（自带）」。`--run` 只能是 `verify-list` 列出的名字，没有的算没有测成。
+- **工作区自己的**（`verify/own.rs`）：`Makefile` 里 `verify-list`、`verify-run`、`verify-show` 都有，gsdv 记「反复验证：工作区 Makefile（自带）」。测试的名字原样交给它，它没有给结果的算没有测成。
 - **gsdv 自带的**（`gsdv verify setup gsdv`；`verify/scripts.rs`、`verify/found.rs`）：什么都不用装。
   - 脚本在 `<仓库>/tests/e2e/` 下任何一层：有执行权限的文件或 `*.sh`（没有执行权限的用 `sh` 跑）。名字是去掉扩展名的路径，`tests/e2e/tasks.sh` 是 `tasks`。
   - `--run tasks/重启后还在` 是脚本打印的一个测试（它自己只写 `重启后还在`），`--run tasks` 是整个脚本：退出 0，而且它打印的结果没有比 pass 差的，才算过。对不上任何脚本的是命令，用 `sh -c` 跑，退出 0 算过，不用打步骤。一个脚本被要了几个测试也只跑一次。
   - 直接放在 `tests/e2e/` 的 `deploy.*` 不是测试：要跑脚本时先跑它一次。它失败了，所有脚本的测试都是 broken，原因里有输出的末尾；命令不受影响。
   - 按名字要的测试没打过步骤，或没给结果，算 fail，原因里写着该怎么打。
-  - 脚本前 20 行的注释（`#` 或 `//`）写 `resources: svc-a:shared,svc-b`、`needs: x86,ui` 和 `minutes: 10`，不写就是整台机器、哪台都行、30 分钟。`deploy.*` 的资源和 needs 算进每个脚本，它不写资源，也是整台。超时先 SIGTERM，给 30 秒清理，再杀，算 broken。
+  - 脚本前 20 行的注释（`#` 或 `//`）写 `resources: svc-a:shared,svc-b`、`needs: x86,ui` 和 `minutes: 10`，不写的以 K 交的时候说的为准，也没说就是整台机器、30 分钟。`deploy.*` 的资源和 needs 算进每个脚本，它不写资源，也是整台。超时先 SIGTERM，给 30 秒清理，再杀，算 broken。
   - 环境：`MACHINE`（被测的那台，本机是空）、`PEERS`（同时要用的别的机器，用逗号隔开，没有就是空）、`HOLDER`、`WORKSPACE`（工作区根目录）、`OUT`、各自的 `TMPDIR`（用完就删），当前目录是代码根；`GSDV_*`、`NMK_*`、`CODEX_*` 这些认身份的变量都去掉。输出写进 `OUT`，结果写进 `OUT/report.json`。
-- **K 自己试**：`gsdv verify list|run|show`（`verify/cli.rs`）和 gsdv 跑的是同一套。本机的在它自己的进程里跑；带 `--machine` 的交给队列（`verify/client.rs`），除非它正借着那台机器。别的角色带 `--machine` 也在自己的进程里跑，不占机器，要先申请。
+- **K 自己试**：`gsdv verify list|run|show`（`verify/cli.rs`）和 gsdv 跑的是同一套。本机的在它自己的进程里跑；带 `--machine` 的交给队列（`verify/client.rs`），`--on 编号` 在它借来的机器上当场跑。别的角色带 `--machine` 也在自己的进程里跑，不占机器，要先申请。
 - 产品代码里不出现任何为测试写的东西（标记、开关、分支、日志、测试的字眼）：步骤只由测试打印，产品只从外面看；外面看不到的状态，顶多加一个运维本来就用得上的内部接口给测试调。这是 K 的规则，gsdv 不检查。
 
 ## 命令
@@ -432,8 +434,8 @@ gsdv 分不出一条 case 是不是 UI：不是 UI 的用了 `--ui`，由 M 读�
 | 所有角色（只读；K 带 `--as`） | `rules`、`whoami`、`status [--ns NS \| --all]`、`todo [--ns NS \| --all]`、`changes [--ns NS] [--m M] [--n N] [--state open\|landed\|all]`、`change C`、`docs [NODE] [--ns NS] [--all]`、`queue`、`questions [--ns NS] [--mine] [--all]`、`question D`、`log [C \| --agent ID] [-n N]`、`overview`、`history [--before N]` |
 | 主对话 | 用户同意后：`assign NODE M \| --new 名字`、`m new 名字`、`n new 名字`、`ns new 名字`、`ns rename 本NS 名字`、`m rename M 名字`、`n rename N 名字`、`ns remove NS`（别的 NS）、`bind N M`、`unbind N M`、`m stop M [--force]`、`m start M`；`queue --first T \| --stop \| --go`；`withdraw D 原因`；以及下面 N 的命令 |
 | N（主对话同样能用） | `spec edit NODE --old-file F --new-file F --why T`、`spec add-step 仓库#pppp/tttt --title T --file F --why T`、`spec add-step 仓库 --coord NODE --title T --file F --why T`、`spec add-task 仓库#pppp --name N --file F --why T`、`spec add-project 仓库 --name N --file F --why T`、`spec init 仓库 --file F --why T`、`spec drop NODE --why T`、`spec docs NODE --why T`、`fact TEXT --scope NODE`、`branch [仓库\|仓库#step [分支 [--from 基线] \| --unset]]`、`amend C --invalidates CASE… TEXT`、`cancel C 原因`；用户同意后 `assign NODE M \| --new 名字`（只给本 NS 里还没有 M 的节点）、`bind` / `unbind`（只绑自己）、`joint STEP --wait STEP… \| --off`（不分 NS） |
-| M | `inbox`、`start STEP`、`declare kNN C… \| declare kNN --none`、`declarations`、`ask …`、`withdraw D 原因`、`accept C ROUND [--run 测试 [--machine 机器]]…` / `return C ROUND 原因`、`block C 原因 --wait ID…`、`block C --hold land --wait ID…`、`continue C [--run 测试 [--machine 机器]]…`、`halt 原因` |
-| K（都带 `--as kNN`） | `inbox`、`worktree [C \| --change C]`、`result TEXT (--case ID (--run TEST [--machine M] \| --ui TEXT [--evidence FILE]… \| --note TEXT))… [--change C]`、`depend [ID…] [--change C]`、`ask …`、`withdraw D 原因`、`halt 原因` |
+| M | `inbox`、`start STEP`、`declare kNN C… \| declare kNN --none`、`declarations`、`ask …`、`withdraw D 原因`、`accept C ROUND [--run 测试 [--machine 条件]…]…` / `return C ROUND 原因`、`block C 原因 --wait ID…`、`block C --hold land --wait ID…`、`continue C [--run 测试 [--machine 条件]…]…`、`halt 原因` |
+| K（都带 `--as kNN`） | `inbox`、`worktree [C \| --change C]`、`result TEXT (--case ID (--run TEST [--machine M]… \| --ui TEXT [--evidence FILE]… \| --note TEXT))… [--change C]`、`depend [ID…] [--change C]`、`ask …`、`withdraw D 原因`、`halt 原因` |
 
 - `spec` 命令读的片段文件（`--old-file`、`--new-file`、`--file`）在 agent 自己的 `$TMPDIR` 里的，命令成功后由 CLI 删掉（`drop_fragments`）：agent 不用 `rm`，带变量的 `rm` 会让它的 CLI 停下来问人。
 - 一个 K 名下有多个变更时，`worktree`、`result`、`depend`、`ask` 都要带 `--change C`。

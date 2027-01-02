@@ -187,9 +187,9 @@ async fn prove(
     let mut proofs = BTreeMap::new();
     for (case, claim) in claims {
         let proof = match claim {
-            NmkCaseClaim::Run { test, machine } => NmkCaseProof::Run(Ran {
+            NmkCaseClaim::Run { test, machines } => NmkCaseProof::Run(Ran {
                 test,
-                machine,
+                machines,
                 result: None,
             }),
             NmkCaseClaim::Note(text) => NmkCaseProof::Note(text),
@@ -403,7 +403,6 @@ impl WorkspaceRuntime {
             .iter()
             .flat_map(|delivery| delivery.verified.cases.iter())
             .filter_map(|(case, proof)| match proof {
-                NmkCaseProof::On { machine, .. } => Some((case.clone(), machine.clone())),
                 NmkCaseProof::Run(ran) => Some((case.clone(), ran.at()?.to_owned())),
                 _ => None,
             })
@@ -556,7 +555,7 @@ impl WorkspaceRuntime {
         if !runs.is_empty() {
             // The run is in the ledger before it starts; the result is recorded once it passes.
             self.nmk_verify_queue(index, change_id, run);
-            let machines = runs.iter().any(|case| case.machine.is_some());
+            let machines = runs.iter().any(|case| !case.machines.is_empty());
             let taken = if run_before {
                 "其余的用你在这份代码上跑过的结果。"
             } else {
