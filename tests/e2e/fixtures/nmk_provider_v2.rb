@@ -59,6 +59,7 @@
 #   {"argv":["whoami"],"detached":true}        from a process whose starting command exited, so it
 #                                              no longer descends from this agent
 #   {"argv":["whoami"],"env":{"X":"y"}}        with extra environment
+#   {"argv":["run","tasks"],"as":"k13","tool":"verify","dir":"/w"}  `gsdv verify --as k13 run tasks` in /w
 #   [{...},{...}]                              a batch: all run at once (concurrent K)
 # A sub-agent context is what a K inside M looks like to gsdv: Codex gives its shell the
 # sub-thread's id in CODEX_THREAD_ID (a stable UUID per K name) and its state stays as it is;
@@ -290,7 +291,8 @@ run_one = lambda do |entry|
   if entry['detached']
     out, err, code = detached.call(env, ['nmk', *argv])
   else
-    out, err, status = Open3.capture3(env, ENV.fetch('GSDV_BIN'), 'nmk', *argv)
+    place = entry['dir'] ? {chdir: entry['dir']} : {}
+    out, err, status = Open3.capture3(env, ENV.fetch('GSDV_BIN'), entry.fetch('tool', 'nmk'), *argv, **place)
     code = status.exitstatus
   end
   print "\e]7501;state=clear:#{child}\a" if child

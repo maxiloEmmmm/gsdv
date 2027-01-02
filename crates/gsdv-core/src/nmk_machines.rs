@@ -28,7 +28,24 @@ pub enum Machines {
     Listed {
         /// None registered: empty.
         machines: Vec<Machine>,
+        /// Who waits for one in gsdv's queue, the next one first.
+        queue: Vec<Wait>,
+        /// The queue starts nothing until the main dialogue lets it go on.
+        stopped: bool,
     },
+}
+
+/// A job that waits for a machine, e.g. {id: "t12", what: "c34 k13：tasks", why: "等 lab1：…"}.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Wait {
+    /// The job, e.g. "t12".
+    pub id: String,
+    /// What for.
+    pub what: String,
+    /// What it waits for.
+    pub why: String,
+    /// Since when, Unix ms.
+    pub since: Option<u64>,
 }
 
 /// One machine, e.g. {name: "lab1", address: "10.0.0.5", holders: [ws/m1/k4]}.
@@ -97,6 +114,8 @@ pub struct Holder {
     pub exclusive: Vec<String>,
     /// What they share with others.
     pub shared: Vec<String>,
+    /// They borrowed it from gsdv and their time is over.
+    pub late: bool,
 }
 
 /// A text field of `object`, "" when it is absent or empty. Example: ({"name": "lab1"}, ["machine",
@@ -171,6 +190,7 @@ fn hold(holders: &mut Vec<Holder>, lease: &Value, workspace: &str) {
                 since: None,
                 exclusive: Vec::new(),
                 shared: Vec::new(),
+                late: false,
             });
             holders.len() - 1
         }
@@ -210,11 +230,17 @@ pub enum MachineLine<'a> {
     Holder(&'a Holder),
     /// Of an open one: what the holder above holds, e.g. "Exclusive: svc-a, svc-b".
     Claims(String),
+    /// Above those who wait, e.g. "Queue (3)", and whether the queue is stopped.
+    Queue(String, bool),
+    /// Somebody who waits; why is the next row.
+    Wait(&'a Wait),
+    /// Why, e.g. "等 lab1：ws/m1/k4 占着".
+    Why(&'a str),
 }
 
 /// The rows of the tab: each machine with its holders, and under one the user opened its address and
 /// what each holds. Example: lab1 free, lab2 held by k4, lab2 opened -> [lab1, lab2, its address, k4,
-/// "Exclusive: svc-a"].
+/// "Exclusive: svc-a"]; below them who waits for one, if anybody does.
 pub fn lines<'a>(
     machines: &'a Machines,
     folds: &NmkFolds,
@@ -231,11 +257,16 @@ pub fn lines<'a>(
         Machines::Local => return say("This workspace tests on this computer only"),
         Machines::Unsettled => return say("How tests use machines is not settled yet"),
         Machines::Failed { why } => return vec![MachineLine::Say(why.clone(), true)],
-        Machines::Listed { machines } if machines.is_empty() => {
+        Machines::Listed { machines, .. } if machines.is_empty() => {
             return say("No machines registered");
         }
-        Machines::Listed { machines } => machines,
+        Machines::Listed {
+            machines,
+            queue,
+            stopped,
+        } => (machines, queue, *stopped),
     };
+    let (machines, queue, stopped) = machines;
     let mut lines = Vec::new();
     for machine in machines {
         let open = folds.machine_open(&machine.name);
@@ -271,6 +302,19 @@ pub fn lines<'a>(
                 lines.push(MachineLine::Claims(text));
             }
         }
+    }
+    if stopped || !queue.is_empty() {
+        let source = match stopped {
+            true => "Queue ({count}), stopped",
+            false => "Queue ({count})",
+        };
+        let count = queue.len().to_string();
+        let text = i18n::text_with_arg(language, source, "{count}", count);
+        lines.push(MachineLine::Queue(text, stopped));
+    }
+    for wait in queue {
+        lines.push(MachineLine::Wait(wait));
+        lines.push(MachineLine::Why(&wait.why));
     }
     lines
 }

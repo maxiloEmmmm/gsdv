@@ -362,7 +362,7 @@ impl Leases {
 /// Whether two claims of different holders on one machine clash: only shared+shared on one
 /// resource coexist, different resources never clash, `*` clashes with anything.
 /// Example: (svc-a, Shared) vs (svc-a, Shared) -> false; (*, Exclusive) vs (svc-b, Shared) -> true.
-fn clash(a: (&str, Mode), b: (&str, Mode)) -> bool {
+pub(crate) fn clash(a: (&str, Mode), b: (&str, Mode)) -> bool {
     let same = a.0 == b.0 || a.0 == WHOLE || b.0 == WHOLE;
     same && !(a.1 == Mode::Shared && b.1 == Mode::Shared)
 }

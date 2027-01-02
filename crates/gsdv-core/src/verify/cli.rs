@@ -1,7 +1,9 @@
 //! `gsdv verify list|run|show|setup`: the tests gsdv would run, run by whoever wrote them, in this
-//! process. It asks no running gsdv (only `setup` does) and takes no lease.
+//! process, which takes no lease. A K's tests on a machine are handed to the running gsdv instead
+//! ([`super::client`]), unless it has borrowed that machine.
 use super::parent::Parent;
-use super::{Ask, By, Listed, Report, Step, TestReport, Verdict, line, saved, scripts};
+use super::{Ask, By, Listed, Report, Step, TestReport, Verdict, client, line, saved, scripts};
+use crate::nmk_cli::Command;
 use crate::nmk_procs;
 use crate::nmk_verify::{CaseResult, ran};
 use std::collections::BTreeMap;
@@ -16,7 +18,11 @@ usage:
   gsdv verify run TEST… [--machine M] [--dir D] [--out O] [--again]
   gsdv verify show DIR [TEST]
   gsdv verify setup gsdv
-  gsdv verify --as kNN run …   a K inside its M: HOLDER is <workspace>/<M>/<kNN>, as its leases
+A K inside its M, for tests on a test machine:
+  gsdv verify --as kNN run TEST… --machine M[,M2][,M3+M4] [--dir D] [--again] [--keep MINUTES]
+  gsdv verify --as kNN borrow M[,M2] --minutes N [--resources R] [--change C] WHAT FOR
+  gsdv verify --as kNN extend T --minutes N
+  gsdv verify --as kNN return T
 
 The tests gsdv runs for NMK deliveries (`--run TEST`), e.g. to try your own before you deliver.
 They come from the workspace's `verify-list` / `verify-run` make targets, else from gsdv's own
@@ -38,9 +44,15 @@ Inside an agent, run also keeps the results for the exact commit it ran on: a de
 takes them and gsdv does not run the tests again. So commit first; uncommitted work does not count.
 Tests that passed on this code and machine before do not run again either, unless --again.
 
+A K's tests on a machine are handed in, not run here: gsdv queues them, takes the first free one of
+the machines named (M3+M4: both at once), runs the committed code there, gives the machine back and
+mails the K what came of it. --keep: when a test does not pass, the K has the machine for that long.
+borrow queues for a machine the K works on itself; run --machine M runs there at once then, also code
+that is not committed. extend makes that longer, once. return ends either kind.
+
 list prints one JSON object per test. run prints the lines as they come, then a summary; it exits
-0 only when every TEST passed. run takes NO machine lease: with --machine, acquire it first
-(`gsdv lease acquire`) and release it afterwards. show reads what run left in its --out
+0 only when every TEST passed. Without --as, run takes NO machine lease: with --machine, acquire it
+first (`gsdv lease acquire`) and release it afterwards. show reads what run left in its --out
 directory: every test, or one test's steps, numbers and log. setup records that gsdv runs this
 workspace's tests its own way (AGENTS.md `## gsdv`); run it inside a gsdv terminal.
 ";
@@ -75,7 +87,14 @@ pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
         }
         ["setup", "gsdv"] => return crate::lease_cli::verify_setup(),
         ["list", rest @ ..] => list(k, rest),
+        ["runner", dir, lock] => return super::runner::main(dir, lock),
         ["run", rest @ ..] => run_tests(k, rest),
+        ["borrow", rest @ ..] => borrow(k, rest),
+        ["extend", job, "--minutes", minutes] => minutes_of(minutes).and_then(|minutes| {
+            let job = (*job).to_owned();
+            tell(k, Command::Extend { job, minutes })
+        }),
+        ["return", job] => tell(k, Command::GiveBack { job: (*job).into() }),
         ["show", dir] => show(Path::new(dir), None),
         ["show", dir, test] => show(Path::new(dir), Some(test)),
         _ => Err(Wrong::Usage("unexpected arguments".into())),
@@ -225,6 +244,95 @@ fn list(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
     Ok(true)
 }
 
+/// A number of minutes. Example: "30" -> 30; "0" -> Err.
+fn minutes_of(word: &str) -> Result<u64, Wrong> {
+    let minutes = word.parse::<u64>().ok().filter(|minutes| *minutes > 0);
+    minutes.ok_or_else(|| Wrong::Usage(format!("「{word}」不是分钟数")))
+}
+
+/// Send a K's command to gsdv and print the answer. Example: (k13, return t13) -> Ok(true).
+fn tell(k: Option<&str>, command: Command) -> Result<bool, Wrong> {
+    let k = k.ok_or_else(|| Wrong::Usage("这条命令要写明是哪个 K：--as kNN".into()))?;
+    println!("{}", client::say(k, command)?);
+    Ok(true)
+}
+
+/// `gsdv verify --as kNN borrow lab1 --minutes 30 查日志`.
+fn borrow(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
+    let flags = ["--minutes", "--resources", "--change"];
+    let mut given: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut plain = Vec::new();
+    let mut words = words.iter().copied();
+    while let Some(word) = words.next() {
+        match flags.contains(&word) {
+            true => {
+                let value = words.next();
+                let value = value.ok_or_else(|| Wrong::Usage(format!("{word} needs a value")))?;
+                given.insert(word, value);
+            }
+            false if word.starts_with("--") => {
+                return Err(Wrong::Usage(format!("unexpected {word}")));
+            }
+            false => plain.push(word),
+        }
+    }
+    let Some((machine, why)) = plain.split_first().filter(|(_, why)| !why.is_empty()) else {
+        return Err(Wrong::Usage("borrow needs a machine and what for".into()));
+    };
+    let minutes = minutes_of(given.get("--minutes").copied().unwrap_or_default())?;
+    let claims = match given.get("--resources") {
+        Some(text) => crate::lease::parse_resources(text)?,
+        None => crate::lease::whole_machine(),
+    };
+    if let Some(workspace) = std::env::var_os("GSDV_WORKSPACE_DIR") {
+        client::has_machines(Path::new(&workspace))?;
+    }
+    let command = Command::Borrow {
+        places: client::places(machine)?,
+        claims,
+        minutes,
+        why: why.join(" "),
+        change: given.get("--change").map(|change| (*change).to_owned()),
+    };
+    tell(k, command)
+}
+
+/// Hand the tests of K `k` in, for a machine it does not have. They run on what is committed, so
+/// anything else is refused; those that passed on this code there do not run again.
+/// Example: clean at 3f2a -> prints "t12 排上了：…", Ok(true).
+fn hand_in(k: &str, given: &Given, keep: u64, again: bool) -> Result<bool, Wrong> {
+    let ask = &given.ask;
+    if given.named {
+        return Err(Wrong::Usage(
+            "--out 只用于在借来的机器上跑；排队的测试，日志在来信里写明".into(),
+        ));
+    }
+    let runtime = runtime()?;
+    let code = runtime.block_on(ran::committed(&ask.dir, true));
+    let tree = code.map_err(|why| {
+        format!("{why}。测试机上跑的是提交：先提交；要跑没提交的代码，先 `borrow` 一台")
+    })?;
+    if !again && let Some(passed) = runtime.block_on(before(ask, &tree)) {
+        return Ok(passed);
+    }
+    client::has_machines(&ask.workspace)?;
+    let command = runtime.block_on(client::tests(given.by, ask, tree, keep))?;
+    println!("{}", client::say(k, command)?);
+    Ok(true)
+}
+
+/// When `ask`'s tests all ran on this `tree` before: print the results, and whether all passed.
+async fn before(ask: &Ask, tree: &str) -> Option<bool> {
+    let machine = ask.machine.as_deref();
+    let before = ran::before(&ask.workspace, tree, &ask.tests, machine).await?;
+    println!("这份代码上都跑过了，没有再跑；交付时用的就是这些结果（一定要再跑加 --again）：");
+    for (test, result) in &before {
+        println!("{test}：{}", result.words());
+    }
+    let pass = |(_, result): &(_, CaseResult)| result.verdict == Verdict::Pass;
+    Some(before.iter().all(pass))
+}
+
 /// `gsdv verify run`: Ok(true) when every test passed.
 fn run_tests(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
     let again = words.contains(&"--again");
@@ -234,28 +342,43 @@ fn run_tests(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
         .filter(|word| *word != "--again")
         .collect();
     let words = words.as_slice();
-    let Given { by, mut ask, named } = given(k, words, &["--machine", "--dir", "--out"])?;
-    if ask.tests.is_empty() {
+    let (keep, words) = match words.iter().position(|word| *word == "--keep") {
+        Some(at) => {
+            let keep = minutes_of(words.get(at + 1).copied().unwrap_or_default())?;
+            let mut words = words.to_vec();
+            words.drain(at..at + 2);
+            (keep, words)
+        }
+        None => (0, words.to_vec()),
+    };
+    let given = given(k, &words, &["--machine", "--dir", "--out"])?;
+    if given.ask.tests.is_empty() {
         return Err(Wrong::Usage("run needs a TEST".into()));
     }
+    // A K's tests on a machine go into the queue, unless it has borrowed the machine.
+    let (given, _used) = match (k, given.ask.machine.clone()) {
+        (Some(k), Some(machine)) => match client::lent(k, client::places(&machine)?)? {
+            Some(lent) => {
+                let used = client::in_use(&given.ask.workspace, &lent)?;
+                let mut given = given;
+                given.ask.machine = Some(lent.place);
+                given.ask.holder = lent.holder;
+                (given, Some(used))
+            }
+            None => return hand_in(k, &given, keep, again),
+        },
+        _ => (given, None),
+    };
+    let Given { by, mut ask, named } = given;
     let parent = Parent::take_over();
     let runtime = runtime()?;
     // Outside an agent nobody delivers it.
     let agent = std::env::var_os("GSDV_AGENT_ID").is_some_and(|agent| !agent.is_empty());
     let code = agent.then(|| runtime.block_on(ran::committed(&ask.dir, true)));
-    if let (false, Some(Ok(tree))) = (again, &code) {
-        let machine = ask.machine.as_deref();
-        let before = runtime.block_on(ran::before(&ask.workspace, tree, &ask.tests, machine));
-        if let Some(before) = before {
-            println!(
-                "这份代码上都跑过了，没有再跑；交付时用的就是这些结果（一定要再跑加 --again）："
-            );
-            for (test, result) in &before {
-                println!("{test}：{}", result.words());
-            }
-            let pass = |(_, result): &(_, CaseResult)| result.verdict == Verdict::Pass;
-            return Ok(before.iter().all(pass));
-        }
+    if let (false, Some(Ok(tree))) = (again, &code)
+        && let Some(passed) = runtime.block_on(before(&ask, tree))
+    {
+        return Ok(passed);
     }
     if let (false, Some(Ok(tree))) = (named, &code)
         && let Some(out) = ran::place(&ask.workspace, tree)
@@ -357,7 +480,7 @@ async fn counts(ask: &Ask, code: Result<String, String>, report: &Report) -> Str
 
 /// Err naming the first test that does not exist and those that do.
 /// Example: (Own, [重启后还在], [重名]) -> Err("没有测试「重名」；有：重启后还在").
-fn known(by: By, listed: &[Listed], tests: &[String]) -> Result<(), String> {
+pub(super) fn known(by: By, listed: &[Listed], tests: &[String]) -> Result<(), String> {
     match tests
         .iter()
         .find(|test| super::find(by, listed, test).is_none())

@@ -1,5 +1,5 @@
 //! K's `result` on its change's branch: the ledger is checked in the drain, the branch in the
-//! background (its K gave the test machines back, committed, only its own commits, no force-added ignored files, merges into the
+//! background (its K has no test machine any more, committed, only its own commits, no force-added ignored files, merges into the
 //! trunk, no requirement document changed), and only then is the result recorded and the K
 //! answered. A refusal leaves the ledger untouched, so the K fixes what it says and runs
 //! `result` again.
@@ -17,6 +17,7 @@ use crate::nmk_ledger::Ledger;
 use crate::nmk_verify::{
     NmkCaseClaim, NmkCaseProof, NmkVerified, NmkVerifyRun, NmkVerifyState, Purpose, Ran,
 };
+use crate::verify::leases::Leases;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -115,6 +116,16 @@ fn refuse_result(ledger: &Ledger, change_id: &str) -> Result<(), String> {
             hold.reason
         ));
     }
+    // The delivery would not know what comes of them.
+    if let Some(job) = ledger.jobs_of(change_id).find(|job| job.tests().is_some()) {
+        let id = &job.id;
+        return Err(format!(
+            "{id}（{}）还没结束：等它的 [测试结束] 来信再 result；不要它了就先 `gsdv verify --as kNN return {id}`",
+            job.tests()
+                .map(|tests| tests.tests.join("、"))
+                .unwrap_or_default()
+        ));
+    }
     Ok(())
 }
 
@@ -199,6 +210,23 @@ async fn prove(
     Ok(proofs)
 }
 
+/// Give back every machine `holder` took itself with the lease commands. A lease service that does not
+/// answer holds no delivery up. Example: ws/m1/k13 holds lab1 -> released; holds none -> Ok.
+async fn give_back(events: &EventSink, workspace: &Path, holder: &str) -> Result<(), String> {
+    let Ok(leases) = Leases::of(events, workspace).await else {
+        return Ok(());
+    };
+    let Ok(machines) = leases.machines().await else {
+        return Ok(());
+    };
+    for (machine, taken) in &machines {
+        if taken.held.iter().any(|(who, _)| who == holder) {
+            leases.release(machine, holder).await?;
+        }
+    }
+    Ok(())
+}
+
 impl WorkspaceRuntime {
     /// K `k` of M `m` delivers `change_id`: refused at once when the ledger says no, else
     /// checked in the background (the reply waits). Example: k13 `result c34 "done" --case a1
@@ -227,18 +255,24 @@ impl WorkspaceRuntime {
         let m = self.nmk_ledger(index).map_err(refuse)?.changes[change_id]
             .m
             .clone();
+        // It works on the machines itself no more.
+        let borrowed: Vec<String> = self
+            .nmk_ledger(index)
+            .map_err(refuse)?
+            .jobs_of(change_id)
+            .map(|job| job.id.clone())
+            .collect();
+        for id in borrowed {
+            self.nmk_queue_withdraw(index, &id);
+        }
         // As `gsdv lease --as kNN` names it.
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let holder = format!("{name}/{m}/{k}");
         crate::task::spawn_on(&self.background_runtime, async move {
-            // The next run on the machine, its M's for one, would wait for a K that is gone.
-            let held = crate::verify::hold::held_by(&events, &path, &holder).await;
-            let claims = match held.as_slice() {
-                [] => read_claims(&begin.cases).await,
-                held => Err(format!(
-                    "你（{holder}）还占着测试机 {}：先还掉（release），再 result",
-                    held.join("、")
-                )),
+            // The next one on the machine would wait for a K that is gone.
+            let claims = match give_back(&events, &path, &holder).await {
+                Ok(()) => read_claims(&begin.cases).await,
+                Err(why) => Err(format!("你（{holder}）还占着测试机，gsdv 也还不掉：{why}")),
             };
             let outcome = match &claims {
                 Ok(_) => nmk_branch::check_result(
@@ -535,7 +569,7 @@ impl WorkspaceRuntime {
                 String::new()
             } else {
                 let names = machines.into_iter().collect::<Vec<_>>().join("、");
-                format!("{names} 由 gsdv 占用来跑，你还占着就现在还掉。")
+                format!("{names} 由 gsdv 排队、占用、归还。")
             };
             return Ok(Out {
                 text: format!(

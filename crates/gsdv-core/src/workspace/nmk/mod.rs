@@ -46,6 +46,7 @@ mod pending;
 mod phase;
 mod plan_spec;
 mod probe;
+mod queue;
 mod read_limit;
 mod remote;
 mod repos;
@@ -73,6 +74,7 @@ pub use cmd::{Look, Texts, What};
 pub use lease::{LeaseEvent, LeaseSlot};
 pub use machines::MachineEvent;
 pub use nodes::{NmkInput, RoleChoice, StopM, WorkspaceNodes};
+pub(crate) use queue::{GateAsk, GateSaid, queue_gate};
 pub use spec_agent::{TOKEN_ENV as SPEC_TOKEN_ENV, spec_token};
 pub use workspace_env::{EnvDone, EnvState};
 
@@ -320,7 +322,8 @@ impl WorkspaceRuntime {
         (self.present)(Presentation::Toast(message.into(), level));
     }
     /// Apply an event from the application's drain, whatever view the workspace shows; then
-    /// bring what follows from the ledger in line with it: test runs nobody waits for end,
+    /// bring what follows from the ledger in line with it: test runs nobody waits for end, the queue for
+    /// the test machines goes on,
     /// changes stop and go on with their documents and get the time they entered their state, what no longer fits the documents is
     /// corrected, M processes start or stop, the phase everything is in goes to the journal, trees
     /// of closed changes go.
@@ -331,6 +334,7 @@ impl WorkspaceRuntime {
         self.nmk_retry_waiting();
         for index in 0..self.slots.len() {
             self.nmk_end_stale_runs(index);
+            self.nmk_queue_follow(index);
             self.nmk_follow_active(index);
             self.nmk_stamp_states(index);
             self.nmk_follow_docs(index);

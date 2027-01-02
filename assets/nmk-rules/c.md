@@ -75,4 +75,6 @@
   - `make -s verify-run DIR=… TESTS=名字,名字 MACHINE=机器或空 HOLDER=持有人 OUT=目录`：部署一次，每个测试跑一次，一个没过别的照跑。机器 gsdv 已经占好，不再申请。打印步骤、数字、结果，格式同 `"${GSDV_BIN:-gsdv}" verify --help` 里脚本打的行；开始部署打 `{"stage": "deploy"}`，最后打 `{"end": true, "run": "r81"}`。跑完了就退出 0，有测试没过也一样；没跑完才非零。
   - `make -s verify-show RUN=r81 [TEST=…] [STEP=…]`：给 agent 看一次运行的细节，格式不限。
 
+测试机由 gsdv 排队：`queue` 看谁在跑、谁在等。用户说某件事急，`queue --first 编号` 提到最前；用户要用全部机器或要停下来，`queue --stop`（在跑的停掉、机器还掉，之后从头再跑），好了 `queue --go`。借给 K 的机器不受影响。
+
 用 gsdv 的租约时，测试机由你登记：和用户确认后把每台的名字和地址写进工作区的 `.gsdv/machines.json`，如 `{"lab1": {"address": "192.0.2.10"}}`；用户说了用途才加一个粗略的 `"usage"`。

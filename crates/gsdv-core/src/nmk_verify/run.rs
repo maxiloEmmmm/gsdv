@@ -1,15 +1,17 @@
-//! One run of a change's tests: the candidate is checked out once, its tests are grouped by
-//! machine, and each group has the machine for itself, is deployed once and reports every test.
-//! Background only.
-use super::{CaseResult, Kept};
+//! One run of a change's tests: the candidate is checked out once and its tests are grouped by
+//! where they run. Those of this computer run here; those of each machine are handed in to the queue for
+//! the test machines (`workspace/nmk/queue.rs`), which runs them and says what came of them. Every test
+//! has a result in the end. Background only.
+use super::{CaseResult, Kept, Purpose, ran};
+use crate::nmk_ledger::{Gate, Job, JobState, JobTests, Work};
 use crate::nmk_runs::Checkout;
-use crate::verify::hold::{self, Hold};
-use crate::verify::{self, Ask, By, Line, Listed, Verdict};
-use crate::workspace::nmk::EventSink;
+use crate::verify::{self, Ask, By, Line, Listed, Progress};
+use crate::workspace::nmk::{EventSink, GateAsk, GateSaid, queue_gate};
 use crate::{nmk_git, nmk_trunk};
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use tokio::sync::watch;
 
 /// Names of other tests told when a test does not exist.
@@ -33,8 +35,12 @@ pub struct RunCase {
 pub struct RunJob {
     /// Workspace using its own store.
     pub workspace: PathBuf,
+    /// Why they run.
+    pub purpose: Purpose,
     /// Repository of the change, e.g. /w/svc.
     pub repo: PathBuf,
+    /// The same relative to the workspace, e.g. "svc".
+    pub repo_in: PathBuf,
     /// Directory name of the repository under `runs/`, e.g. "svc-1f2e3d4c".
     pub repo_key: String,
     /// Target branch the candidate is cut from, e.g. "main".
@@ -68,7 +74,7 @@ pub enum RunOutcome {
 pub struct RunAt {
     /// In the words shown; empty before the first stage.
     pub text: String,
-    /// It waits for a machine somebody else has: other changes may land meanwhile.
+    /// It only waits for a machine: other changes may land meanwhile.
     pub waiting: bool,
 }
 
@@ -80,7 +86,7 @@ pub async fn run(
     job: &RunJob,
     sink: &EventSink,
     at: &watch::Sender<RunAt>,
-    mut kept: Kept,
+    kept: Kept,
 ) -> RunOutcome {
     let outcome = async {
         let base = crate::nmk_worktree::workspace_dir(&job.workspace)
@@ -101,24 +107,60 @@ pub async fn run(
         .await?;
         let checkout =
             Checkout::take(&job.workspace, &job.repo, &job.repo_key, &candidate, &base).await?;
-        let results = run_groups(job, &checkout, &base, sink, at, &mut kept).await;
-        checkout.remove().await;
+        let code = Code {
+            commit: candidate,
+            tree,
+            checkout,
+        };
+        let results = run_groups(job, &code, &base, sink, at, &kept).await;
+        code.checkout.remove().await;
         let results = results?;
-        Ok(RunOutcome::Ran { tree, results })
+        Ok(RunOutcome::Ran {
+            tree: code.tree,
+            results,
+        })
     }
     .await;
     outcome.unwrap_or_else(|error: anyhow::Error| RunOutcome::Error(format!("{error:#}")))
 }
 
-/// Run the tests of each machine one machine after another, those of this computer first. Err:
-/// gsdv could not, or `kept` ended. Example: [55b0 here, fe85 on lab1] -> {55b0: Pass, fe85: Fail}.
+/// The code a run tests.
+struct Code {
+    /// The candidate, e.g. "7c0d9e1…".
+    commit: String,
+    /// Its tree, e.g. "4be1…".
+    tree: String,
+    /// It checked out.
+    checkout: Checkout,
+}
+
+/// The tests of one place, e.g. [55b0, fe85] on lab1.
+struct Group<'a> {
+    /// The run they belong to.
+    job: &'a RunJob,
+    /// The code.
+    code: &'a Code,
+    /// Who runs them.
+    by: By,
+    /// They are commands, whatever the workspace runs its tests by.
+    command: bool,
+    /// The machine or machines named, e.g. Some("lab1"); None: this computer.
+    machine: Option<&'a str>,
+    /// The cases.
+    cases: Vec<&'a RunCase>,
+    /// Directory for the logs of a run here or a new job.
+    out: PathBuf,
+}
+
+/// Run the tests of every place, all places at once. Err: gsdv could not, or `kept` ended.
+/// Example: [55b0 here, fe85 on lab1] -> {55b0: Pass, fe85: Fail}.
 async fn run_groups(
     job: &RunJob,
-    checkout: &Checkout,
+    code: &Code,
     base: &Path,
     sink: &EventSink,
     at: &watch::Sender<RunAt>,
-    kept: &mut Kept,
+    kept: &Kept,
 ) -> Result<BTreeMap<String, CaseResult>> {
     let workspace = job.workspace.clone();
     let chosen = crate::task::spawn_blocking(move || crate::workspace_env::verify_by(&workspace))
@@ -129,193 +171,244 @@ async fn run_groups(
         .join("evidence")
         .join(&job.change)
         .join(format!("r{:016x}", rand::random::<u64>()));
-    let mut groups: BTreeMap<(Option<&str>, bool), Vec<&RunCase>> = BTreeMap::new();
+    let mut places: BTreeMap<(Option<&str>, bool), Vec<&RunCase>> = BTreeMap::new();
     for case in &job.cases {
         let key = (case.machine.as_deref(), case.command);
-        groups.entry(key).or_default().push(case);
+        places.entry(key).or_default().push(case);
     }
-    let mut results = BTreeMap::new();
-    for ((machine, command), cases) in groups {
-        let by = if command { By::Gsdv } else { chosen };
-        let out = evidence.join(match (machine, command) {
-            (Some(machine), _) => machine,
-            (None, false) => "local",
-            (None, true) => "command",
+    // What each place is at; None once it is done.
+    let all: Mutex<Vec<Option<RunAt>>> = Mutex::new(vec![Some(RunAt::default()); places.len()]);
+    let say = |place: usize, now: Option<RunAt>| {
+        let Ok(mut all) = all.lock() else {
+            return;
+        };
+        all[place] = now;
+        let open: Vec<&RunAt> = all.iter().flatten().collect();
+        let texts: Vec<&str> = open.iter().map(|at| at.text.as_str()).collect();
+        let texts = texts.into_iter().filter(|text| !text.is_empty());
+        at.send_replace(RunAt {
+            text: texts.collect::<Vec<_>>().join("；"),
+            waiting: !open.is_empty() && open.iter().all(|at| at.waiting),
         });
-        tokio::fs::create_dir_all(&out).await?;
-        let ask = ask(job, checkout, &cases, machine, out);
-        results.extend(run_group(by, &cases, ask, sink, at, kept).await?);
+    };
+    let groups = places
+        .into_iter()
+        .enumerate()
+        .map(|(number, ((machine, command), cases))| {
+            let out = evidence.join(match (machine, command) {
+                (Some(machine), _) => machine,
+                (None, false) => "local",
+                (None, true) => "command",
+            });
+            let group = Group {
+                job,
+                code,
+                by: if command { By::Gsdv } else { chosen },
+                command,
+                machine,
+                cases,
+                out,
+            };
+            let say = &say;
+            async move {
+                let tell = |now| say(number, Some(now));
+                let results = group.run(sink, &tell, kept.clone()).await;
+                say(number, None);
+                results
+            }
+        });
+    let mut results = BTreeMap::new();
+    for group in futures::future::join_all(groups).await {
+        results.extend(group?);
     }
     Ok(results)
 }
 
-/// What to run of `cases` on `machine`, each test once.
-/// Example: 55b0 and 55b1 both by `tasks` -> tests [tasks].
-fn ask(
-    job: &RunJob,
-    checkout: &Checkout,
-    cases: &[&RunCase],
-    machine: Option<&str>,
-    out: PathBuf,
-) -> Ask {
-    let tests: BTreeSet<&str> = cases.iter().map(|case| case.test.as_str()).collect();
-    let workspace = job
-        .workspace
-        .file_name()
-        .map_or_else(|| "ws".into(), |name| name.to_string_lossy());
-    Ask {
-        workspace: job.workspace.clone(),
-        dir: checkout.tree.clone(),
-        tests: tests.into_iter().map(str::to_owned).collect(),
-        machine: machine.map(str::to_owned),
-        holder: format!("{workspace}/gsdv/{}", job.change),
-        out,
-        marker: checkout.marker.clone(),
-    }
-}
-
-/// Run one machine's tests: what the code does not have is broken at once, the rest run
-/// together with the machine held for them. Err: `kept` ended.
-/// Example: lab1 held by somebody -> waits, then deploys once and runs [重启后还在, 重名被拒绝].
-async fn run_group(
-    by: By,
-    cases: &[&RunCase],
-    mut ask: Ask,
-    sink: &EventSink,
-    at: &watch::Sender<RunAt>,
-    kept: &mut Kept,
-) -> Result<BTreeMap<String, CaseResult>> {
-    let out = ask.out.clone();
-    let all = |verdict: Verdict, reason: &str| -> BTreeMap<String, CaseResult> {
-        let result = CaseResult::without_run(verdict, reason.to_owned(), &out);
-        cases
+impl Group<'_> {
+    /// Run them: what the code does not have is broken at once, the rest run together. A delivery's
+    /// tests that passed on exactly this code before are not run again. Err: `kept` ended.
+    /// Example: lab1 held by somebody -> waits in the queue, then [重启后还在, 重名被拒绝] run there.
+    async fn run(
+        &self,
+        sink: &EventSink,
+        say: &(dyn Fn(RunAt) + Sync),
+        kept: Kept,
+    ) -> Result<BTreeMap<String, CaseResult>> {
+        let all = |reason: &str| -> BTreeMap<String, CaseResult> {
+            let result = CaseResult::broken(reason, &self.out);
+            let cases = self.cases.iter();
+            cases
+                .map(|case| (case.id.clone(), result.clone()))
+                .collect()
+        };
+        let tests: BTreeSet<&str> = self.cases.iter().map(|case| case.test.as_str()).collect();
+        let tests: Vec<String> = tests.into_iter().map(str::to_owned).collect();
+        if self.job.purpose == Purpose::Gate
+            && let Some(before) =
+                ran::before(&self.job.workspace, &self.code.tree, &tests, self.machine).await
+        {
+            let before: BTreeMap<String, CaseResult> = before.into_iter().collect();
+            let cases = self.cases.iter();
+            let found =
+                cases.filter_map(|case| Some((case.id.clone(), before.get(&case.test)?.clone())));
+            return Ok(found.collect());
+        }
+        tokio::fs::create_dir_all(&self.out).await?;
+        let mut ask = self.ask(tests);
+        let listed = match verify::list(self.by, &ask).await {
+            Ok(listed) => listed,
+            Err(error) => return Ok(all(&format!("列不出测试：{error}"))),
+        };
+        let (found, missing): (Vec<_>, Vec<_>) = std::mem::take(&mut ask.tests)
+            .into_iter()
+            .map(|test| (verify::find(self.by, &listed, &test), test))
+            .partition(|(entry, _)| entry.is_some());
+        let entries: Vec<Listed> = found
             .iter()
-            .map(|case| (case.id.clone(), result.clone()))
-            .collect()
-    };
-    let listed = match verify::list(by, &ask).await {
-        Ok(listed) => listed,
-        Err(error) => return Ok(all(Verdict::Broken, &format!("列不出测试：{error}"))),
-    };
-    let (found, missing): (Vec<_>, Vec<_>) = std::mem::take(&mut ask.tests)
-        .into_iter()
-        .map(|test| (verify::find(by, &listed, &test), test))
-        .partition(|(entry, _)| entry.is_some());
-    let entries: Vec<Listed> = found
-        .iter()
-        .filter_map(|(entry, _)| entry.clone())
-        .collect();
-    ask.tests = found.into_iter().map(|(_, test)| test).collect();
-    let missing: BTreeSet<String> = missing.into_iter().map(|(_, test)| test).collect();
-    let mut results = BTreeMap::new();
-    if !ask.tests.is_empty() {
-        let report = with_machine(by, &ask, &listed, &entries, sink, at, kept).await;
-        anyhow::ensure!(kept.has_changed().is_ok(), "the run was stopped");
-        match report {
-            Err(error) => results = all(Verdict::Broken, &error),
-            Ok(report) => {
-                for case in cases {
-                    let result = case_result(&report, &case.test, &out).unwrap_or_else(|| {
-                        CaseResult::without_run(Verdict::Broken, "没有给出结果".into(), &out)
-                    });
-                    results.insert(case.id.clone(), result);
+            .filter_map(|(entry, _)| entry.clone())
+            .collect();
+        ask.tests = found.into_iter().map(|(_, test)| test).collect();
+        let missing: BTreeSet<String> = missing.into_iter().map(|(_, test)| test).collect();
+        let mut results = BTreeMap::new();
+        if !ask.tests.is_empty() {
+            let (out, report) = match self.machine {
+                Some(machine) => {
+                    self.queue(ask.tests, machine, &entries, sink, say, kept)
+                        .await?
+                }
+                None => (
+                    self.out.clone(),
+                    here(self.by, &ask, &listed, say, kept).await?,
+                ),
+            };
+            match report {
+                Err(error) => results = all(&error),
+                Ok(report) => {
+                    for case in &self.cases {
+                        let result = case_result(&report, &case.test, &out)
+                            .unwrap_or_else(|| CaseResult::broken("没有给出结果", &out));
+                        results.insert(case.id.clone(), result);
+                    }
                 }
             }
         }
+        let names: Vec<&str> = listed
+            .iter()
+            .take(NAMES_TOLD)
+            .map(|entry| entry.name.as_str())
+            .collect();
+        for case in self
+            .cases
+            .iter()
+            .filter(|case| missing.contains(&case.test))
+        {
+            let reason = format!(
+                "这份代码里没有测试 {}；有的是 {}",
+                case.test,
+                names.join("、")
+            );
+            results.insert(case.id.clone(), CaseResult::broken(&reason, &self.out));
+        }
+        Ok(results)
     }
-    let names: Vec<&str> = listed
-        .iter()
-        .take(NAMES_TOLD)
-        .map(|entry| entry.name.as_str())
-        .collect();
-    for case in cases.iter().filter(|case| missing.contains(&case.test)) {
-        let reason = format!(
-            "这份代码里没有测试 {}；有的是 {}",
-            case.test,
-            names.join("、")
-        );
-        let result = CaseResult::without_run(Verdict::Broken, reason, &out);
-        results.insert(case.id.clone(), result);
+
+    /// What to run on this computer, or to list. Example: 55b0 and 55b1 both by `tasks` -> [tasks].
+    fn ask(&self, tests: Vec<String>) -> Ask {
+        let workspace = self.job.workspace.file_name();
+        let workspace = workspace.map_or_else(|| "ws".into(), |name| name.to_string_lossy());
+        Ask {
+            workspace: self.job.workspace.clone(),
+            dir: self.code.checkout.tree.clone(),
+            tests,
+            machine: self.machine.map(str::to_owned),
+            holder: format!("{workspace}/gsdv/{}", self.job.change),
+            out: self.out.clone(),
+            marker: self.code.checkout.marker.clone(),
+        }
     }
-    Ok(results)
+
+    /// Hand `tests` in for a machine and wait for what comes of them: (where the logs are, that). Err:
+    /// nobody wants them any more. Example: [tasks] on lab1 -> the report of job t14.
+    async fn queue(
+        &self,
+        tests: Vec<String>,
+        machine: &str,
+        entries: &[Listed],
+        sink: &EventSink,
+        say: &(dyn Fn(RunAt) + Sync),
+        mut kept: Kept,
+    ) -> Result<(PathBuf, Result<verify::Report, String>)> {
+        let claims = match verify::claims(entries) {
+            Ok(claims) => claims,
+            Err(error) => return Ok((self.out.clone(), Err(error))),
+        };
+        let job = Job {
+            id: String::new(),
+            change: self.job.change.clone(),
+            k: None,
+            at: 0,
+            places: verify::places(machine).map(str::to_owned).collect(),
+            claims,
+            work: Work::Tests(Box::new(JobTests {
+                repo: self.job.repo_in.clone(),
+                commit: self.code.commit.clone(),
+                tree: self.code.tree.clone(),
+                tests,
+                command: self.command,
+                out: self.out.clone(),
+                keep: 0,
+                gate: Some(Gate {
+                    purpose: self.job.purpose,
+                    head: self.job.head.clone(),
+                }),
+            })),
+            state: JobState::Waiting,
+            stop: None,
+            run: 0,
+            died: 0,
+        };
+        let (tell, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        queue_gate(sink, &self.job.workspace, GateAsk { job, tell });
+        loop {
+            tokio::select! {
+                said = heard.recv() => match said {
+                    Some(GateSaid::At(now)) => say(now),
+                    Some(GateSaid::Done(out, report)) => return Ok((out, report)),
+                    None => anyhow::bail!("the run was stopped"),
+                },
+                _ = kept.changed() => anyhow::bail!("the run was stopped"),
+            }
+        }
+    }
 }
 
-/// Run `ask` with its machine held, given back whatever comes of it; without a machine just run
-/// it. Example: lab1 free -> held, run, free again.
-async fn with_machine(
+/// Run `ask` on this computer. Err: `kept` ended. Example: [tasks] -> its report.
+async fn here(
     by: By,
     ask: &Ask,
     listed: &[Listed],
-    entries: &[Listed],
-    sink: &EventSink,
-    at: &watch::Sender<RunAt>,
-    kept: &mut Kept,
-) -> Result<verify::Report, String> {
-    let place = ask.machine.as_deref().unwrap_or("本机").to_owned();
-    let hold = ask.machine.as_ref().map(|machine| Hold {
-        workspace: ask.workspace.clone(),
-        machine: machine.clone(),
-        resources: claims(entries),
-        holder: ask.holder.clone(),
-        purpose: format!("gsdv 验证 {}", ask.tests.join("、")),
-    });
-    if let Some(hold) = &hold {
-        let mut waiting = |text: &str| {
-            at.send_replace(RunAt {
-                text: text.to_owned(),
-                waiting: true,
-            });
-        };
-        hold::take(sink, hold, &mut waiting, kept).await?;
-    }
-    let (mut ended, total) = (0, ask.tests.len());
-    let mut heard = |line: &Line| {
-        let what = match line {
-            Line::Stage { stage } => stage.clone(),
-            Line::Step { test, step } => format!("{test}：{step}"),
-            Line::Result { .. } => {
-                ended += 1;
-                return;
-            }
-            _ => return,
-        };
-        at.send_replace(RunAt {
-            text: format!("{place} · {}/{total} · {what}", ended.min(total)),
-            waiting: false,
-        });
-    };
-    at.send_replace(RunAt {
-        text: place.clone(),
+    say: &(dyn Fn(RunAt) + Sync),
+    mut kept: Kept,
+) -> Result<Result<verify::Report, String>> {
+    let mut progress = Progress::new(ask);
+    let now = |text: String| RunAt {
+        text,
         waiting: false,
-    });
-    let report = verify::run(by, ask, listed, &mut heard, kept).await;
-    if let Some(hold) = &hold {
-        hold::give_back(sink, hold).await;
-    }
-    report
-}
-
-/// What the tests together claim of a machine; empty: all of it, as soon as one names nothing.
-/// Example: [{svc-a: shared}, {svc-a: exclusive, svc-b: shared}] -> {svc-a: exclusive, svc-b: shared}.
-fn claims(entries: &[Listed]) -> BTreeMap<String, String> {
-    let mut all: BTreeMap<String, String> = BTreeMap::new();
-    for entry in entries {
-        if entry.resources.is_empty() {
-            return BTreeMap::new();
+    };
+    say(now("本机".into()));
+    let mut heard = |line: &Line| {
+        if let Some(text) = progress.heard(line) {
+            say(now(text));
         }
-        for (name, mode) in &entry.resources {
-            let known = all.entry(name.clone()).or_insert_with(|| mode.clone());
-            if mode != "shared" {
-                known.clone_from(mode);
-            }
-        }
-    }
-    all
+    };
+    let report = verify::run(by, ask, listed, &mut heard, &mut kept).await;
+    anyhow::ensure!(kept.has_changed().is_ok(), "the run was stopped");
+    Ok(report)
 }
 
 /// What `report` says of `test`, whose logs are in `out`; None: nothing.
 /// Example: (tasks/重启后还在 passed in 0.9 s, "tasks/重启后还在") -> Pass, 900 ms.
-pub(super) fn case_result(report: &verify::Report, test: &str, out: &Path) -> Option<CaseResult> {
+pub fn case_result(report: &verify::Report, test: &str, out: &Path) -> Option<CaseResult> {
     let told = report.tests.get(test)?;
     let mut result = CaseResult::new(told, out);
     if told.steps.is_empty() {

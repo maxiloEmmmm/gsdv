@@ -117,6 +117,7 @@ pub(super) fn owns(command: &Command) -> bool {
             | Command::Log { .. }
             | Command::Overview
             | Command::History { .. }
+            | Command::Queue
     )
 }
 
@@ -148,6 +149,7 @@ pub(super) fn run(
 ) -> Handled {
     match command {
         Command::Rules => Ok(rules(caller)),
+        Command::Queue => super::queue::list(rt, caller.index),
         Command::Whoami => whoami(rt, caller),
         Command::Log {
             change,

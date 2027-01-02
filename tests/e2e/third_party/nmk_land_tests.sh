@@ -111,7 +111,7 @@ RunScene.run('landtests', steps: steps, cases: {'si0009' => %w[i002]}) do |s|
     text = s.asks(c)
     row = s.runs(c).last
     s.check(row.values_at('purpose', 'verdict') == %w[land passed] && row['results'].size == 2 && s.outs(c).size == 1 &&
-            s.lines(s.outs(c)[0], 'deploys') == ["lab1 workspace/gsdv/#{c}"], 'both ran in one deployment', row)
+            s.lines(s.outs(c)[0], 'deploys').one? { |line| line.match?(%r{\Alab1 workspace/gsdv/t\d+\z}) }, 'both ran in one deployment', row)
     s.check(text.include?('动了 src/delta.txt') && !text.include?('mate4'), 'what was tested with is settled, what landed meanwhile is not', text)
     s.json('m1', ['continue', c])
     done.(c, 'gamma')

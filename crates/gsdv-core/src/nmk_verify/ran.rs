@@ -46,7 +46,9 @@ pub async fn committed(dir: &Path, untracked: bool) -> Result<String, String> {
     };
     let changed = git(&["status", "--porcelain", files]).await?;
     if let Some(first) = changed.lines().next() {
-        let path = first.get(3..).unwrap_or(first);
+        // " M src/a.rs", whose first space git() cut off: what follows the letters is the path.
+        let path = first.trim_start().split_once(' ');
+        let path = path.map_or(first, |(_, path)| path.trim_start());
         let more = match changed.lines().count() {
             1 => String::new(),
             count => format!(" 等 {count} 个文件"),
@@ -59,6 +61,11 @@ pub async fn committed(dir: &Path, untracked: bool) -> Result<String, String> {
 /// A new directory for the logs of a run of `tree`. Example: -> <nmk dir>/evidence/ran/4be1…/r9c….
 pub fn place(workspace: &Path, tree: &str) -> Option<PathBuf> {
     Some(folder(workspace, tree)?.join(format!("r{:016x}", rand::random::<u64>())))
+}
+
+/// The directory for the logs of job `id` of the queue. Example: "t12" -> …/evidence/ran/4be1…/t12.
+pub fn place_of(workspace: &Path, tree: &str, id: &str) -> Option<PathBuf> {
+    Some(folder(workspace, tree)?.join(id))
 }
 
 /// Keep what came of a run of `tree` whose logs are in `out`.
@@ -112,13 +119,16 @@ async fn kept(workspace: &Path, tree: &str) -> Vec<Record> {
     records
 }
 
-/// What the last run of `test` on `machine` came to, when it may be delivered. A test that also
-/// failed on this very code is left for gsdv to run.
+/// What the last run of `test` on `machine` came to, when it may be delivered; "lab1,lab2" is either
+/// of them. A test that also failed on this very code is left for gsdv to run.
 /// Example: passed twice -> the later one; failed, then passed -> None.
 fn last(records: &[Record], test: &str, machine: Option<&str>) -> Option<CaseResult> {
     let runs: Vec<CaseResult> = records
         .iter()
-        .filter(|record| record.machine.as_deref() == machine)
+        .filter(|record| match (record.machine.as_deref(), machine) {
+            (Some(ran), Some(machines)) => crate::verify::places(machines).any(|one| one == ran),
+            (ran, machine) => ran == machine,
+        })
         .filter_map(|record| run::case_result(&record.report, test, &record.out))
         .collect();
     if runs.iter().any(|result| result.verdict == Verdict::Fail) {

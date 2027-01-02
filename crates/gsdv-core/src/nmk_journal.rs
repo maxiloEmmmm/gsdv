@@ -35,6 +35,9 @@ pub enum NmkEvent {
     /// A run of a delivery's tests (gate) or a landing changed state, e.g. {"change":"c34",
     /// "purpose":"gate","state":"running"} or {"verdict":"failed","case":"a1"}.
     Verify,
+    /// A job for the test machines went on, e.g. {"job":"t12","change":"c34","k":"k13","state":"held",
+    /// "place":"lab1"}; states: queued, held, ended (with the results), died, returned, withdrawn.
+    Queue,
     /// A delivery was checked or merged into the trial worktree, e.g. {"change":"c34",
     /// "agent":"k13","outcome":"queued"}.
     Merge,
@@ -128,6 +131,7 @@ impl NmkEvent {
             Self::WorktreeReady => "worktree_ready",
             Self::WorktreeFailed => "worktree_failed",
             Self::Verify => "verify",
+            Self::Queue => "queue",
             Self::Merge => "merge",
             Self::Integration => "integration",
             Self::Land => "land",

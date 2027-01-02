@@ -1,8 +1,8 @@
 //! A K's commands, run inside its M with `--as kNN`: inbox, worktree, result, depend, ask,
-//! withdraw, halt. Every one needs the K to be declared by its M; a command about a change
+//! withdraw, halt, and what it does on the test machines ([`super::queue`]). Every one needs the K to be declared by its M; a command about a change
 //! names it with `--change C` when the K holds several, and a change of another K or another M
 //! is refused naming its holder.
-use super::{Caller, Handled, Later, Out, m, not_yours, refuse};
+use super::{Caller, Handled, Later, Out, m, not_yours, queue, refuse};
 use crate::nmk_block::{BlockedAction, Blocks};
 use crate::nmk_cli::Command;
 use crate::nmk_ledger::{Asker, Ledger, Mail, QKind, QuestionDraft};
@@ -29,6 +29,11 @@ pub(super) fn handle(
             | Command::Ask { .. }
             | Command::Withdraw { .. }
             | Command::Halt { .. }
+            | Command::HandIn { .. }
+            | Command::Borrow { .. }
+            | Command::Extend { .. }
+            | Command::GiveBack { .. }
+            | Command::Borrowed { .. }
     ) {
         return Err(not_yours(&command, caller));
     }
@@ -87,6 +92,21 @@ pub(super) fn handle(
             };
             m::ask(rt, caller, draft)
         }
+        Command::HandIn { .. } => queue::hand_in(rt, caller, &k, command, later),
+        Command::Borrow {
+            places,
+            claims,
+            minutes,
+            why,
+            change,
+        } => {
+            let change = k_change(rt, caller, &k, change.as_deref())?;
+            let borrow = queue::borrowed(&k, &change, places, claims, minutes, why);
+            queue::wait(rt, caller, borrow, later)
+        }
+        Command::Extend { job, minutes } => queue::extend(rt, caller, &k, &job, minutes),
+        Command::GiveBack { job } => queue::give_back(rt, caller, &k, &job),
+        Command::Borrowed { places } => queue::has(rt, caller, &k, &places),
         Command::Withdraw { id, reason } => m::withdraw(rt, caller, &id, &reason),
         Command::Halt { reason } => m::halt(rt, caller, &reason),
         other => Err(not_yours(&other, caller)),
@@ -110,7 +130,7 @@ fn declared(rt: &WorkspaceRuntime, caller: &Caller, k: &str) -> Result<(), Out> 
 /// Example: k13 holding c34 and c40 without `--change` -> Err("… name one with --change C");
 /// k14 naming c34 declared to k13 -> Err("c34 is declared to m1:k13, not to k14 …"); c9 of m2
 /// -> Err("c9 belongs to m2 …").
-fn k_change(
+pub(super) fn k_change(
     rt: &WorkspaceRuntime,
     caller: &Caller,
     k: &str,
@@ -165,7 +185,9 @@ fn inbox(rt: &mut WorkspaceRuntime, caller: &Caller, k: &str) -> Handled {
     let mail = ledger.read_inbox_k(&caller.agent, k);
     rt.nmk_archive_mail(caller.index, &caller.agent);
     let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
-    inbox_out(ledger, caller, k, &mail)
+    let mut out = inbox_out(ledger, caller, k, &mail)?;
+    queue::to_inbox(rt, caller, k, &mut out);
+    Ok(out)
 }
 
 /// `inbox` for a look from outside (the web): the same, nothing marked read. Example: k13 with 2 on

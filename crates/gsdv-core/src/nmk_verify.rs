@@ -15,7 +15,7 @@ mod run;
 use crate::nmk_spec::Case;
 use crate::verify::{TestReport, Verdict};
 use anyhow::Result;
-pub use run::{RunAt, RunCase, RunJob, RunOutcome, run};
+pub use run::{RunAt, RunCase, RunJob, RunOutcome, case_result, run};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -160,6 +160,11 @@ impl CaseResult {
             numbers: Vec::new(),
             out: out.to_string_lossy().into_owned(),
         }
+    }
+
+    /// Nothing came of the test, e.g. "没有给出结果".
+    pub fn broken(reason: &str, out: &Path) -> Self {
+        Self::without_run(Verdict::Broken, reason.to_owned(), out)
     }
 
     /// Whether the case may be delivered with it: it passed, or works and is perhaps slower.

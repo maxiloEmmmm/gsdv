@@ -42,6 +42,10 @@ pub enum MailKind {
     Review,
     /// An accepted change cannot land until something is cleared and the M continues it.
     LandHeld,
+    /// Tests the K handed in for a test machine have ended.
+    TestsDone,
+    /// A machine the K borrowed: it has it now, its time is nearly over, or it was taken back.
+    Machine,
     /// The change's target branch was rewritten (e.g. `git pull --rebase`): its K merges the
     /// new target before delivering.
     TargetRewritten,
@@ -53,7 +57,13 @@ impl MailKind {
     fn stopped_k(self) -> bool {
         matches!(
             self,
-            Self::VerifyFailed | Self::Returned | Self::Conflict | Self::Answer | Self::Paused
+            Self::VerifyFailed
+                | Self::Returned
+                | Self::Conflict
+                | Self::Answer
+                | Self::Paused
+                | Self::TestsDone
+                | Self::Machine
         )
     }
 }

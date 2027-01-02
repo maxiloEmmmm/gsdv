@@ -14,16 +14,16 @@
 # busy       somebody has lab1: `change C` says it waits and for whom, nothing is deployed; given back, it
 #            runs.
 # cancel     cancelled while its tests run: the script and what it started end, lab1 is free.
-# ran        the K ran `gsdv verify run` on the code it delivers: taken, gsdv runs nothing; only the test
+# ran        the K borrowed lab1 and ran its tests there on the code it delivers: taken, gsdv runs nothing; only the test
 #            that also failed on that code, or that names another machine, is run; a run of uncommitted
 #            work says it does not count; a second run of the same code only tells the results, unless
-#            `--again`. While the K still has lab1, `result` is refused.
+#            `--again`. What the K still has of lab1, borrowed or taken itself, goes back with `result`.
 # ui         `--ui` with evidence: nothing is run, the M reads it, the file is kept after the landing; other
 #            code on main is no question.
 # unknown    a machine that is not registered, then a test no script prints, then no script and no command:
 #            the case is not tested, the mail names those there are and nothing counts towards the three.
-# make       the workspace's own verify-* targets: a name they do not list is not tested, naming theirs; one pass
-#            and one fail; fixed, accepted, landed.
+# make       the workspace's own verify-* targets: a name they do not list is not tested, naming theirs, and what
+#            passed beside it is not run again; one pass and one fail; fixed, accepted, landed.
 # Example: sh tests/e2e/third_party/nmk_run_tests.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -54,14 +54,14 @@ if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
       File.write(wait, '')
       reply = s.run('m1', {argv: ['result', 'done', '--case', 'c001', *s.on_lab1('tasks/重启后还在'), '--case', 'a002', *s.on_lab1('tasks/重名被拒绝'),
                                   '--case', 'a003', *s.on_lab1('page/首屏'), '--change', a], as: 'k1'})
-      s.check(reply['status'].zero? && reply['out'].include?('3 条测试') && reply['out'].include?('lab1 由 gsdv 占用来跑'), 'the reply', reply)
+      s.check(reply['status'].zero? && reply['out'].include?('3 条测试') && reply['out'].include?('lab1 由 gsdv 排队、占用、归还'), 'the reply', reply)
       s.said(a, '验证 gate running')
       s.said(a, 'lab1 · 1/3 · tasks/重启后还在：重启')
-      s.check(s.lab1 == {"workspace/gsdv/#{a}" => {'svc-a' => 'exclusive', 'svc-b' => 'shared'}}, 'lab1 is held for what the scripts name', s.lab1)
+      s.check(s.lab1 == {'workspace/gsdv/t1' => {'svc-a' => 'exclusive', 'svc-b' => 'shared'}}, 'lab1 is held for what the scripts name', s.lab1)
       File.delete(wait)
       s.pending_round(a)
       out = s.outs(a)
-      s.check(out.size == 1 && s.lines(out[0], 'deploys') == ["lab1 workspace/gsdv/#{a}"], 'one deployment', out.map { |one| s.lines(one, 'deploys') })
+      s.check(out.size == 1 && s.lines(out[0], 'deploys') == ['lab1 workspace/gsdv/t1'], 'one deployment', out.map { |one| s.lines(one, 'deploys') })
       s.check([s.lines(out[0], 'tasks-runs').size, s.lines(out[0], 'page-runs').size] == [1, 1], 'each script once')
       s.check(s.lab1.empty?, 'lab1 is free', s.lab1)
       mail = s.json('m1', ['inbox'])['mail'].select { |one| one['kind'] == 'review' }
@@ -145,7 +145,7 @@ if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
       File.write(wait, '')
       s.deliver('k4', d, 'c004' => s.on_lab1('tasks/重启后还在'))
       pid = s.wait_for('the script runs') { s.outs(d).flat_map { |out| s.lines(out, 'tasks-runs') }.first }.to_i
-      s.check(s.lab1.keys == ["workspace/gsdv/#{d}"], 'lab1 is held for it', s.lab1)
+      s.check(s.lab1.keys.one? { |who| who.match?(%r{\Aworkspace/gsdv/t\d+\z}) }, 'lab1 is held for it', s.lab1)
       s.check(s.run('c-main', ['cancel', d, '不做了'])['status'].zero?, 'cancelled while its tests run')
       s.wait_for('the script is gone', 15) { !(Process.kill(0, pid) rescue false) }
       s.wait_for('lab1 is free', 15) { s.lab1.empty? }
@@ -158,7 +158,7 @@ if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
     if E2eCases.run?('ran')
       i = s.begin_change('si0009', 'k9')
       both = {'c009' => s.on_lab1('tasks/重启后还在'), 'i002' => s.on_lab1('page')}
-      s.lease('m1', '--as', 'k9', 'acquire', 'lab1')
+      lent = s.verify('k9', i, 'borrow', 'lab1', '--minutes', '30', '试一下')[/借给你了（(t\d+)）/, 1]
       FileUtils.mkdir_p(File.join(s.tree(i), 'src'))
       File.write(File.join(s.tree(i), 'src', 'iota.txt'), "iota\n")
       said = s.try('k9', i, 'tasks/重启后还在', '--machine', 'lab1')
@@ -172,17 +172,15 @@ if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
       said = s.try('k9', i, 'tasks/重启后还在', 'page', '--machine', 'lab1')
       s.check(said.include?('已记下：交付的就是这份代码时，gsdv 用这次的结果，不再跑'), 'passed and kept', said)
       result = {argv: ['result', 'done', *both.flat_map { |id, proof| ['--case', id, *proof] }, '--change', i], as: 'k9'}
-      reply = s.run('m1', result)
-      s.check(reply['status'] == 1 && reply['err'].include?('你（workspace/m1/k9）还占着测试机 lab1：先还掉（release），再 result'), 'refused while k9 has lab1', reply)
-      s.check(s.ledger.dig('changes', i).values_at('delivery', 'verify').compact.empty? && s.lab1.keys == ['workspace/m1/k9'], 'nothing recorded, lab1 left to k9', s.ledger.dig('changes', i))
-      s.lease('m1', '--as', 'k9', 'release', 'lab1')
+      s.check(s.lab1.keys == ["workspace/gsdv/#{lent}"], 'k9 has lab1', s.lab1)
       reply = s.run('m1', result)
       s.check(reply['out'].include?('的 1 条测试') && reply['out'].include?('其余的用你在这份代码上跑过的结果'), 'only the one that also failed runs', reply)
       s.pending_round(i)
       s.check(s.runs(i).size == 1 && s.runs(i)[0]['results'].keys == ['c009'] && s.outs(i).sum { |out| s.lines(out, 'page-runs').size }.zero?, 'page did not run again', s.runs(i))
       # Other code, run on lab1: the delivery takes it; on lab2 nobody ran it.
       s.commit(s.tree(i), 'src/iota2.txt', "iota\n")
-      s.lease('m1', '--as', 'k9', 'acquire', 'lab1')
+      s.wait_for('lab1 went back with the result') { s.lab1.empty? }
+      lent = s.verify('k9', i, 'borrow', 'lab1', '--minutes', '30', '再试一下')[/借给你了（(t\d+)）/, 1]
       said = s.try('k9', i, 'tasks/重启后还在', 'page', '--machine', 'lab1')
       out = said[/^输出：(.+)$/, 1]
       kept = -> { Dir.glob(File.join(s.nmk_dir, 'evidence', 'ran', '*', '*.json')).size }
@@ -191,9 +189,12 @@ if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
       s.check(again.include?('这份代码上都跑过了，没有再跑') && again.match?(/^tasks\/重启后还在：通过/) && !again.include?('"step"') && kept.() == before, 'once is enough', again)
       again = s.try('k9', i, 'page', '--machine', 'lab1', '--again')
       s.check(again.include?('"step":"打开"') && kept.() == before + 1, 'unless told to', again)
-      s.lease('m1', '--as', 'k9', 'release', 'lab1')
+      s.verify('k9', i, 'return', lent)
+      s.wait_for('given back') { s.lab1.empty? }
+      # What it takes with the lease commands goes back with the result as well.
+      s.lease('m1', '--as', 'k9', 'acquire', 'lab1')
       s.check(out.to_s.include?("/evidence/ran/#{s.git('rev-parse', 'HEAD^{tree}', dir: s.tree(i))}/"), 'kept by its code', said)
-      s.check(s.lines(out, 'deploys') == ['lab1 workspace/m1/k9'], 'run as k9', s.lines(out, 'deploys'))
+      s.check(s.lines(out, 'deploys') == ["lab1 workspace/gsdv/#{lent}"], 'run under its lease', s.lines(out, 'deploys'))
       reply = s.run('m1', result)
       s.check(reply['status'].zero? && reply['out'].include?('测试用你在这份代码上跑过的结果，gsdv 不再跑'), 'the reply', reply)
       s.pending_round(i, round: 2)
@@ -255,7 +256,7 @@ if E2eCases.run?('make')
     mail = s.failed('k1', a, 'c001' => s.on_lab1('重启后还在'), 'a002' => s.on_lab1('重名被拒绝'))
     s.check(mail['text'].include?('case a002 没有通过：建了两个同名的（停在「检查」）') && !mail['text'].include?('case c001'), 'one failed, one not named', mail)
     asked = s.lines(s.outs(a).last, 'asked')
-    s.check(asked.size == 1 && asked[0].start_with?("lab1 workspace/gsdv/#{a} ") && asked[0].split.last.split(',').sort == %w[重名被拒绝 重启后还在], 'asked once for both', asked)
+    s.check(asked.size == 1 && asked[0].match?(%r{\Alab1 workspace/gsdv/t\d+ }) && asked[0].split.last == '重名被拒绝', 'the one that passed on this code already is not run again', asked)
     s.check(s.lab1.empty?, 'lab1 is free', s.lab1)
     s.drop(a, DOUBLED)
     s.commit(s.tree(a), 'src/alpha.txt', "alpha\n")

@@ -268,7 +268,7 @@ begin
     seen = message(labs)
     seen = message(labs) until seen['state'] == 'listed'
     t.check(seen['machines'].map { |one| one.values_at('name', 'taken') } == [%w[lab1 free], %w[lab2 partly]], 'the machines', seen)
-    t.check(seen['machines'][1]['holders'] == [{'who' => 'm1 / k1', 'what' => 'upload', 'since' => 1_577_836_800_000, 'exclusive' => [], 'shared' => ['svc-a']}],
+    t.check(seen['machines'][1]['holders'] == [{'who' => 'm1 / k1', 'what' => 'upload', 'since' => 1_577_836_800_000, 'exclusive' => [], 'shared' => ['svc-a'], 'late' => false}],
             'who holds lab2', seen)
     from = runs.call
     sleep 3

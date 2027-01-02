@@ -130,6 +130,8 @@ fn chinese_text(source: &'static str) -> &'static str {
         "This workspace tests on this computer only" => "这个工作区只在本机测试，没有测试机",
         "How tests use machines is not settled yet" => "测试机怎么用还没定",
         "No machines registered" => "还没有登记机器",
+        "Queue ({count})" => "排队（{count}）",
+        "Queue ({count}), stopped" => "排队（{count}），已停",
         "Exclusive: {names}" => "独占：{names}",
         "Shared: {names}" => "共用：{names}",
         "the whole machine" => "整台机器",
@@ -1122,6 +1124,8 @@ fn japanese_text(source: &'static str) -> &'static str {
             "テスト用マシンの使い方はまだ決まっていません"
         }
         "No machines registered" => "登録されたマシンはありません",
+        "Queue ({count})" => "待ち行列 ({count})",
+        "Queue ({count}), stopped" => "待ち行列 ({count})、停止中",
         "Exclusive: {names}" => "占有：{names}",
         "Shared: {names}" => "共有：{names}",
         "the whole machine" => "マシン全体",

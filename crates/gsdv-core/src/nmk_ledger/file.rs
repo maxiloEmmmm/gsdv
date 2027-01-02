@@ -97,6 +97,11 @@ impl LedgerFile {
         self.rev
     }
 
+    /// Whether the ledger as of revision `rev` is on disk. Example: rev 3, saved 2 -> 2: true, 3: false.
+    pub fn has_saved(&self, rev: u64) -> bool {
+        rev <= self.saved
+    }
+
     /// The ledger to change; the change is owed to the disk. Example: edit() then unsaved() ->
     /// Some(write of rev 1); an unreadable ledger -> Err and nothing owed.
     pub fn edit(&mut self) -> Result<&mut Ledger, String> {

@@ -87,7 +87,11 @@ impl WorkspaceRuntime {
                     (tx)(RuntimeEvent::Machines(path, MachineEvent::Read(found)));
                 });
             }
-            MachineEvent::Read(found) => {
+            MachineEvent::Read(mut found) => {
+                self.nmk_queue_show(path, &mut found);
+                let Some(watch) = self.nmk_view_mut(path).map(|view| &mut view.machines) else {
+                    return;
+                };
                 watch.going = false;
                 // Only a tab that still shows is painted, and says again that it wants to know.
                 watch.wanted = false;
@@ -125,7 +129,11 @@ async fn look(path: &Path, tx: &EventSink) -> Result<Machines, String> {
     let workspace = path.file_name().unwrap_or_default().to_string_lossy();
     let machines = crate::nmk_machines::read(&text, &workspace);
     let machines = machines.map_err(|why| format!("make lease-list: {why}"))?;
-    Ok(Machines::Listed { machines })
+    Ok(Machines::Listed {
+        machines,
+        queue: Vec::new(),
+        stopped: false,
+    })
 }
 
 /// What the workspace's own `make lease-list` prints; with everything it started it ends after

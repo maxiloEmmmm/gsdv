@@ -72,6 +72,9 @@ pub(super) fn run(view: &View, id: &str) -> Handled {
     delivery(&mut text, change);
     reviews(&mut text, view, change);
     verify(&mut text, change, view.marks.verifying.get(id));
+    if let (None, Some(at)) = (&change.verify, view.marks.verifying.get(id)) {
+        text.push_str(&format!("\n测试机 {at}"));
+    }
     holds(&mut text, view, id, change);
     let waited_by = waited_by(view, id);
     if !waited_by.is_empty() {

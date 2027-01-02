@@ -203,17 +203,17 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 
 gsdv 分不出一条 case 是不是 UI：不是 UI 的用了 `--ui`，由 M 读的时候退回。
 
-**先查再记下**：这个 K 名下没有还占着的测试机（`lease-list` 里持有人是 `<工作区>/<M>/<kNN>` 的；占着就拒收，先还再交，不然后面 M 点的测试要等一个已经结束的 K）、已提交、只有这个变更的提交、没有强制加入的忽略文件、能合入目标分支、没改需求文档（`gsdv-spec/` 里 `docs/` 文件夹以外的都是；`docs/` 里的文件是 K 的交付物，和代码一样验收、合入，`workflow_docs::spec_file` 一处判断）。不合格就拒收并写明原因，台账不动。
+**先查再记下**：它交给队列的测试都结束了（还在排、在跑就拒收：等结果，或 `gsdv verify return` 撤掉）、它名下的测试机都还了（借的，和它自己用租约命令占的，gsdv 当场还；还不掉才拒收）、已提交、只有这个变更的提交、没有强制加入的忽略文件、能合入目标分支、没改需求文档（`gsdv-spec/` 里 `docs/` 文件夹以外的都是；`docs/` 里的文件是 K 的交付物，和代码一样验收、合入，`workflow_docs::spec_file` 一处判断）。不合格就拒收并写明原因，台账不动。
 
 **跑测试**（`nmk_verify/run.rs`、`workspace/nmk/verify.rs`；测试本身怎么跑见「测试环境」的「反复验证」）
 
-- K 在要交付的这份代码上跑过的不再跑（`nmk_verify/ran.rs`）：agent 里的 `gsdv verify run`，代码都提交了、跑完没变，就按代码的 tree 把结果记在 `<nmk 目录>/evidence/ran/<tree>/`；`result` 时测试名和机器都对上、结果是 pass 或 suspect 就直接用。同一份代码上这个测试也有过 fail 的不用，gsdv 自己跑。没提交就跑的不记，命令最后会说明。同一份代码、同一台机器上都过了的，再 `verify run` 也不重跑，直接给出那次的结果（`--again` 才重跑）。
+- K 在要交付的这份代码上跑过的不再跑（`nmk_verify/ran.rs`）：K 交给队列的、agent 里用 `gsdv verify run` 跑的（代码都提交了、跑完没变），按代码的 tree 把结果记在 `<nmk 目录>/evidence/ran/<tree>/`；`result` 时测试名和机器都对上、结果是 pass 或 suspect 就直接用。同一份代码上这个测试也有过 fail 的不用，gsdv 自己跑。没提交就跑的不记，命令最后会说明。同一份代码、同一台机器上都过了的，再 `verify run` 也不重跑，直接给出那次的结果（`--again` 才重跑）。
 - gsdv 自己跑的有两种：交付时还没有结果的；M 在 `accept` / `continue` 后面用 `--run` 点的（见「合入」）。都在候选（目标分支加上这个分支的 squash）的独立 detached worktree 里跑，worktree 在 `<nmk 目录>/runs/<repo-key>/r…`，跑完即删（`nmk_runs.rs`）。
-- 一个变更里写同一台机器的全部 `--run` 是一次运行：占用机器，部署一次，每个测试跑一次，还掉机器。几台机器一台接一台，本机的最先。占什么是这些测试要的资源合起来，有一个没写就占整台；持有人是 `<工作区目录名>/gsdv/<change>`。别人占着就等，每 15 秒再试（`GSDV_NMK_MACHINE_RETRY_SECS`），等的时候不挡同一条车道后面的变更（`verify/hold.rs`）。
+- 一个变更里写同一台机器的全部 `--run` 是队列里的一项（见「测试机排队」）：占用机器，部署一次，每个测试跑一次，还掉机器。几台机器同时排，本机的当场跑。占什么是这些测试要的资源合起来，有一个没写就占整台。排队时不挡同一条车道后面的变更。
 - 正在做什么（如「lab1 · 1/3 · 重启后还在：重启」，或在等谁的机器）显示在变更上。
 - 一个测试没过不影响别的，所有结果一次给全。每条 case 记下结果、原因、停在哪一步、用时和量到的数字，`change C` 和给 M 的信里都有。日志和报告在 `<nmk 目录>/evidence/<change>/r…/<机器，本机是 local>/`，用 `gsdv verify show` 看。
 - 每条都是 pass 或 suspect（能用，可能变慢了），交付才记下；有 fail 或 broken（什么都没测到：部署没成、没有这台机器、没有这个测试、超时）就不记，作为 [验证失败] 挂在变更上，没过的全部列出。同一个变更连续三次有 fail，M 再收到一封汇总的 [验证失败]；只有 broken 的那次不计数，因为它没说明代码怎样。
-- 运行开始前先写进台账，gsdv 重启后照样重跑（闸门没过也跑）。
+- 运行开始前先写进台账，gsdv 重启后接着办：本机的重跑；测试机上的不受 gsdv 重启影响，接回原来那次。
 - 每次运行有自己的编号，台账和 `LineState::verifies_live` 各记一份；结果的编号对不上就丢掉。变更被取消、改 case、又交付、工作区关掉时，在跑的测试连同它起的进程一起停：先 SIGTERM，给 30 秒清理，还在的再杀；机器照样还掉。gsdv 退出或被杀留下的，由下次引擎启动清理（`nmk_runs.rs`）：先结束没有主人的测试进程，再重跑；没有主人的检出连同 git 的 worktree 登记在后台删掉。每次运行从建检出之前到删完，一直持有检出旁边 `r….lock` 的文件锁，进程一死内核就放锁：锁被占着的（另一个 gsdv 在跑，或关掉的工作区还在收尾）都不动，锁空着或没有锁文件的才算没有主人。
 - gsdv 自己跑不起来（不是测试没过）时，20 秒后重试；第三次还不行就暂停 NMK；这次运行留在台账里，用户「确认恢复」后接着跑，K 不用再交。
 
@@ -342,7 +342,7 @@ gsdv 分不出一条 case 是不是 UI：不是 UI 的用了 `--ui`，由 M 读�
   - 有一件没定：闸门不开。只有最早建的 NS 的主对话能跑，其他 NS 的主对话、N 和 M 都不启动；它的待确认里出现一项，写明还没定的是哪件（只有一项，定了一件就改写，重启后还在，都定了 gsdv 自动移除），点它打开它的主对话。主对话和用户讨论后，租约运行 `gsdv lease setup gsdv`（写 `.gsdv/lease.mk`，在 `Makefile` 末尾 include 它）或 `gsdv lease setup local`（只在本机测试），反复验证运行 `gsdv verify setup gsdv`（gsdv 自带的跑法，什么都不用装）；或者和用户把各自的目标写进 `Makefile`。
 - **gsdv 的租约**（`lease.rs`、`lease_cli.rs`）：
   - 机器登记在 `<工作区>/.gsdv/machines.json`；租约是「机器 + 资源」，资源模式为 shared / exclusive，`*` 表示整台机器。
-  - 租约存在 `.gsdv/leases.json`，永不过期，也没有排队。
+  - 租约存在 `.gsdv/leases.json`，永不过期。租约只管谁占着什么，排队在 gsdv 里（「测试机排队」）。
   - `gsdv lease list|acquire|take|release` 经 hook socket 交给运行中的 gsdv。K 用 `gsdv lease --as kNN …`，持有人是 `<工作区目录名>/<M>/<kNN>`。
 - **`lease-list` 的输出**（工作区自己的 `Makefile` 也按它写；「机器」标签读它，`nmk_machines.rs`）：标准输出只有一个 JSON，机器按要显示的顺序排：
 
@@ -357,7 +357,28 @@ gsdv 分不出一条 case 是不是 UI：不是 UI 的用了 `--ui`，由 M 读�
   - 也认这几种写法：机器名 `name`，说明 `description`，`"disabled": true` 表示停用；持有人直接写在租约的 `holder`；租约用 `resources` 代替 `claims`，每个资源各带时间：`{"svc-a": {"mode": "exclusive", "since": "…"}}`。
   - 要在 1 秒左右返回、只读、不改任何东西；失败时退出码非零，原因写在标准错误的第一行。
 - **「机器」标签**（`workspace/nmk/machines.rs`）：只在有人看着它时读，从上一次开始算每秒一次，上一次没返回不发下一次，10 秒没返回就结束它；离开标签（Web 上还有切走浏览器页）就不再读。记的是 gsdv 的租约就直接读 gsdv 的，不起进程。
-- K 自己试的时候，由它占用机器、部署自己的分支、测试、释放；`result` 之前要还掉，gsdv 跑它的测试时自己占。
+
+**测试机排队**（`nmk_ledger/queue.rs`、`workspace/nmk/queue.rs` 和 `queue/`、`verify/scene.rs`、`verify/runner.rs`）：K 不抢机器。它把测试交给 gsdv，gsdv 排队、占机器、跑、还机器、来信。K 的测试、交付时要跑的、合入前 M 点的，都在一条队里。
+
+- **一项**（编号 tN）是一次提交的几个测试加它能用的地方：`lab1,lab2` 是哪台先空用哪台，`lab1+lab2` 是两台一起，少一台就一台都不占。占什么是这些测试的资源合起来。借机器也是一项。
+- **先来先跑**；后来的，只有和前面在排的每一项要的都不冲突，才先跑。所以要整台机器的不会被零碎的一直插队。不在 gsdv 队里的人占着机器，就等它还。
+- **租约的持有人**是 `<工作区目录名>/gsdv/<tN>`。用的是工作区选定的租约命令，自带的和 gsdv 的都一样。
+- **测试在自己的进程里跑**（`gsdv verify runner`），不随 gsdv 结束：每项有一个目录 `<nmk 目录>/queue/<tN>/`，里面是要跑什么、跑到哪了、结果；进程活着就一直锁着里面的 `lock`。gsdv 重启后凭它接回去：还锁着的继续跟，写了结果的就收，既没锁又没结果的（断电、被杀）从头再跑一次，再出事就算没有测成。
+- **不漏**：队列在台账里。一步落盘了才做下一步：K 收到编号时那一项已经在盘上；先建目录再占机器，目录在而台账没有的，下次看机器时把它占的还掉。结果和那封信一次写进台账，之后才删目录，所以信正好一封。
+- **还机器**：结果先给，机器随后还；还不掉就一直重试，没还掉之前不给别人。租约服务没有回应就都等着，原因写在每一项上。看机器的间隔是 `GSDV_NMK_MACHINE_RETRY_SECS`（默认 15 秒），有变化时马上看。
+- **借机器**：`borrow` 轮到了给 K，到点前 5 分钟来信。到点时没有东西在上面跑（K 的 `gsdv verify run` 在跑时锁着目录里的 `busy`），收回；有就不打断，告诉 M，「机器」里标红，跑完再收。可以延一次。`run --keep N`：测试没过时，机器转成借给 K N 分钟。
+- **撤掉**：`return`、变更取消、又交付了新的，在排的直接去掉，在跑的停掉（SIGTERM，30 秒清理），机器照样还。
+- **停队列**：主对话 `queue --stop`，在跑的停掉、机器还掉、留在原来的位置，`queue --go` 后从头再跑；借出去的不动。整个工作区停下（磁盘满等）时只是不再占新的，在跑的跑完。
+
+| 命令 | 谁 | 做什么 |
+|---|---|---|
+| `gsdv verify --as kNN run 测试… --machine M[,M2][,M3+M4] [--keep 分钟] [--again]` | K，在变更的 worktree 里 | 交上去，马上得到编号；没提交的改动被拒；同一份代码、同一台机器都过了的不再跑；自己正借着这台机器就当场跑，没提交的也行 |
+| `gsdv verify --as kNN borrow M[,M2] --minutes N [--resources R] [--change C] 做什么` | K | 借一台自己用 |
+| `gsdv verify --as kNN extend T --minutes N`、`return T` | K | 延一次；还掉或撤掉 |
+| `gsdv nmk queue` | 所有角色 | 谁在跑、谁在等、等什么 |
+| `gsdv nmk queue --first T`、`--stop`、`--go` | 主对话 | 提到最前；停；接着跑 |
+
+给 K 的信：[测试结束]（每个测试的结果和看日志的命令）、[测试机]（轮到了、快到点、收回）。K 那一轮结束了的，M 凭它叫醒 K。
 
 **反复验证**（`verify/`）：K 交的测试由谁、怎么跑，按工作区定，记在 `## gsdv` 段的「反复验证：…」一行，只有两种。NMK 只认下面这个接口，不管用的是什么测试框架、产品怎么部署。
 
@@ -393,7 +414,7 @@ gsdv 分不出一条 case 是不是 UI：不是 UI 的用了 `--ui`，由 M 读�
   - 按名字要的测试没打过步骤，或没给结果，算 fail，原因里写着该怎么打。
   - 脚本前 20 行的注释（`#` 或 `//`）写 `resources: svc-a:shared,svc-b` 和 `minutes: 10`，不写就是整台机器、30 分钟。`deploy.*` 的资源算进每个脚本，它不写，也是整台。超时先 SIGTERM，给 30 秒清理，再杀，算 broken。
   - 环境：`MACHINE`（本机是空）、`HOLDER`、`WORKSPACE`（工作区根目录）、`OUT`、各自的 `TMPDIR`（用完就删），当前目录是代码根；`GSDV_*`、`NMK_*`、`CODEX_*` 这些认身份的变量都去掉。输出写进 `OUT`，结果写进 `OUT/report.json`。
-- **K 自己试**：`gsdv verify list|run|show`（`verify/cli.rs`）在它自己的进程里跑，和 gsdv 跑的是同一套，只是不占机器，要先申请。
+- **K 自己试**：`gsdv verify list|run|show`（`verify/cli.rs`）和 gsdv 跑的是同一套。本机的在它自己的进程里跑；带 `--machine` 的交给队列（`verify/client.rs`），除非它正借着那台机器。别的角色带 `--machine` 也在自己的进程里跑，不占机器，要先申请。
 - 产品代码里不出现任何为测试写的东西（标记、开关、分支、日志、测试的字眼）：步骤只由测试打印，产品只从外面看；外面看不到的状态，顶多加一个运维本来就用得上的内部接口给测试调。这是 K 的规则，gsdv 不检查。
 
 ## 命令
@@ -402,8 +423,8 @@ gsdv 分不出一条 case 是不是 UI：不是 UI 的用了 `--ui`，由 M 读�
 
 | 谁 | 命令 |
 |---|---|
-| 所有角色（只读；K 带 `--as`） | `rules`、`whoami`、`status [--ns NS \| --all]`、`todo [--ns NS \| --all]`、`changes [--ns NS] [--m M] [--n N] [--state open\|landed\|all]`、`change C`、`docs [NODE] [--ns NS] [--all]`、`questions [--ns NS] [--mine] [--all]`、`question D`、`log [C \| --agent ID] [-n N]`、`overview`、`history [--before N]` |
-| 主对话 | 用户同意后：`assign NODE M \| --new 名字`、`m new 名字`、`n new 名字`、`ns new 名字`、`ns rename 本NS 名字`、`m rename M 名字`、`n rename N 名字`、`ns remove NS`（别的 NS）、`bind N M`、`unbind N M`、`m stop M [--force]`、`m start M`；`withdraw D 原因`；以及下面 N 的命令 |
+| 所有角色（只读；K 带 `--as`） | `rules`、`whoami`、`status [--ns NS \| --all]`、`todo [--ns NS \| --all]`、`changes [--ns NS] [--m M] [--n N] [--state open\|landed\|all]`、`change C`、`docs [NODE] [--ns NS] [--all]`、`queue`、`questions [--ns NS] [--mine] [--all]`、`question D`、`log [C \| --agent ID] [-n N]`、`overview`、`history [--before N]` |
+| 主对话 | 用户同意后：`assign NODE M \| --new 名字`、`m new 名字`、`n new 名字`、`ns new 名字`、`ns rename 本NS 名字`、`m rename M 名字`、`n rename N 名字`、`ns remove NS`（别的 NS）、`bind N M`、`unbind N M`、`m stop M [--force]`、`m start M`；`queue --first T \| --stop \| --go`；`withdraw D 原因`；以及下面 N 的命令 |
 | N（主对话同样能用） | `spec edit NODE --old-file F --new-file F --why T`、`spec add-step 仓库#pppp/tttt --title T --file F --why T`、`spec add-step 仓库 --coord NODE --title T --file F --why T`、`spec add-task 仓库#pppp --name N --file F --why T`、`spec add-project 仓库 --name N --file F --why T`、`spec init 仓库 --file F --why T`、`spec drop NODE --why T`、`spec docs NODE --why T`、`fact TEXT --scope NODE`、`branch [仓库\|仓库#step [分支 [--from 基线] \| --unset]]`、`amend C --invalidates CASE… TEXT`、`cancel C 原因`；用户同意后 `assign NODE M \| --new 名字`（只给本 NS 里还没有 M 的节点）、`bind` / `unbind`（只绑自己）、`joint STEP --wait STEP… \| --off`（不分 NS） |
 | M | `inbox`、`start STEP`、`declare kNN C… \| declare kNN --none`、`declarations`、`ask …`、`withdraw D 原因`、`accept C ROUND [--run 测试 [--machine 机器]]…` / `return C ROUND 原因`、`block C 原因 --wait ID…`、`block C --hold land --wait ID…`、`continue C [--run 测试 [--machine 机器]]…`、`halt 原因` |
 | K（都带 `--as kNN`） | `inbox`、`worktree [C \| --change C]`、`result TEXT (--case ID (--run TEST [--machine M] \| --ui TEXT [--evidence FILE]… \| --note TEXT))… [--change C]`、`depend [ID…] [--change C]`、`ask …`、`withdraw D 原因`、`halt 原因` |
@@ -412,12 +433,12 @@ gsdv 分不出一条 case 是不是 UI：不是 UI 的用了 `--ui`，由 M 读�
 - 一个 K 名下有多个变更时，`worktree`、`result`、`depend`、`ask` 都要带 `--change C`。
 - M 没声明的 K，除了 `rules`、`whoami` 和读命令，一律被拒；碰别的 K 或别的 M 的变更也被拒，回复写明它在谁名下。
 - 普通 agent（`gsdv-nmk-handoff` skill）：`gsdv spec graph [--format json|g6]`（只读，在 CLI 进程内计算）、`gsdv spec add-step 仓库#pppp/tttt --title T --file F`、`gsdv spec submit 仓库#step TEXT [--m M]`。写命令以 `GSDV_SPEC_TOKEN` 认人，它由 gsdv 进程的密钥按工作区和 agent 推出（`workspace/nmk/spec_agent.rs`）。
-- 测试机：`gsdv lease list|acquire|take|release|setup`；测试：`gsdv verify list [--dir D]`、`gsdv verify run TEST… [--machine M] [--dir D] [--out O]`、`gsdv verify show DIR [TEST]`、`gsdv verify setup gsdv`（见「测试环境」）。
+- 测试机：`gsdv lease list|acquire|take|release|setup`；测试：`gsdv verify list [--dir D]`、`gsdv verify run TEST… [--machine M] [--dir D] [--out O]`、`gsdv verify show DIR [TEST]`、`gsdv verify setup gsdv`（见「测试环境」）；K 交测试、借机器见「测试机排队」。
 
 ## 存储、日志与 git
 
-- `<nmk 目录>` = `<store 目录>/nmk/<工作区路径的 xxh3>/`，里面有：`ledger.json`、`done/`（做完的变更和问题，一件一个文件）、`events.jsonl`、`worktrees/<change>`、`tmp/<agent>`、`spec/<repo-key>`（规格检出）、`say/<名字>.md`（gsdv 自动发进对话的内容，对话里只有一行 `Read this first: 路径`；7 天没写过的由 gsdv 自己删，`nmk_say.rs`）、`trial/<repo-key>/<分支键>`（试用树）、`runs/<repo-key>/r…`（跑测试的目录）、`evidence/<change>/…`（UI 用例的证据，测试的日志和报告）。
-- `events.jsonl`（`nmk_journal.rs`）：一行一个事件，`at` 是 Unix 毫秒，`time` 是带 UTC 偏移的本地时间（与 `gsdv.log` 一致），超出大小后轮转；`log` 命令从尾部倒着读。事件名：`busy`、`idle`、`start`、`stop`、`not_ready`、`session`、`cmd`、`worktree_prepare`、`worktree_ready`、`worktree_failed`、`verify`、`merge`、`integration`、`land`、`trunk_advance`、`merge_failed`、`review`、`manager_review`、`verdict`、`block`、`unblock`、`continue`、`halt`、`resume`、`pending`、`center`、`nudge`、`spin`、`evidence_swept`、`mail`（移出台账的信，全文）、`ns`（NS 的新建、移除、回来，NS 和 agent 改名）、`open` / `close`（gsdv 开始、结束管理这个工作区）、`phase`（变更或 M 的标记进入概览的另一段：`of`、`phase`、`why`；结束时 `phase` 为 null）。
+- `<nmk 目录>` = `<store 目录>/nmk/<工作区路径的 xxh3>/`，里面有：`ledger.json`、`done/`（做完的变更和问题，一件一个文件）、`events.jsonl`、`worktrees/<change>`、`tmp/<agent>`、`spec/<repo-key>`（规格检出）、`say/<名字>.md`（gsdv 自动发进对话的内容，对话里只有一行 `Read this first: 路径`；7 天没写过的由 gsdv 自己删，`nmk_say.rs`）、`trial/<repo-key>/<分支键>`（试用树）、`runs/<repo-key>/r…`（跑测试的目录）、`queue/<tN>/`（队列里占着机器的一项）、`evidence/<change>/…`（UI 用例的证据，测试的日志和报告）。
+- `events.jsonl`（`nmk_journal.rs`）：一行一个事件，`at` 是 Unix 毫秒，`time` 是带 UTC 偏移的本地时间（与 `gsdv.log` 一致），超出大小后轮转；`log` 命令从尾部倒着读。事件名：`busy`、`idle`、`start`、`stop`、`not_ready`、`session`、`cmd`、`worktree_prepare`、`worktree_ready`、`worktree_failed`、`verify`、`queue`（队列里的一项走到哪：queued、held、ended、returned，或 died、withdrawn、refused）、`merge`、`integration`、`land`、`trunk_advance`、`merge_failed`、`review`、`manager_review`、`verdict`、`block`、`unblock`、`continue`、`halt`、`resume`、`pending`、`center`、`nudge`、`spin`、`evidence_swept`、`mail`（移出台账的信，全文）、`ns`（NS 的新建、移除、回来，NS 和 agent 改名）、`open` / `close`（gsdv 开始、结束管理这个工作区）、`phase`（变更或 M 的标记进入概览的另一段：`of`、`phase`、`why`；结束时 `phase` 为 null）。
 - **字节精确**（`nmk_git.rs`）：gsdv 的每条 git 命令都不读全局和系统配置（`GIT_CONFIG_GLOBAL=/dev/null`、`GIT_CONFIG_NOSYSTEM`），用 `-c` 覆盖仓库配置里会改字节或执行代码的键，属性从空树读（`GIT_ATTR_SOURCE`），去掉继承的 `GIT_*` 变量。保留用户的仓库文件系统事实，以及全局配置里的 `core.excludesFile`、`safe.directory`、`user.name` / `user.email`（gsdv 以用户身份提交）。K 在自己的 worktree 里跑的 git 仍用用户的配置。
 
 ## 哪个 E2E 覆盖什么

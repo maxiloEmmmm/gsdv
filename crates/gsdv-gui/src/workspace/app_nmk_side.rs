@@ -509,8 +509,9 @@ fn doc_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLangua
 }
 
 /// 机器: each machine with how much of it is taken and who holds something there, what for and since
-/// when; an opened one says where it is and what each holds. Example: ["lab1" [Free], "lab2" [Partly in
-/// use], "m1 / k4" "c12 upload" "12 min ago"].
+/// when, marked once their time is over; an opened one says where it is and what each holds; then who waits
+/// for one and why. Example: ["lab1" [Free], "lab2" [Partly in use], "m1 / k4" "c12 upload" "12 min
+/// ago", "Queue (1)", "t12" "c34 k13：tasks", "等 lab2：…"].
 fn machine_lines(machines: &Machines, folds: &NmkFolds, language: AppLanguage) -> Vec<Line> {
     let color = |taken| match taken {
         Taken::Free => theme::success(),
@@ -537,9 +538,24 @@ fn machine_lines(machines: &Machines, folds: &NmkFolds, language: AppLanguage) -
             let mut item = Item::new(holder.what.clone(), None);
             item.before.clone_from(&holder.who);
             item.depth = 1;
+            if holder.late {
+                item.tone = Tone::Warn;
+                item.lead = Lead::Dot(Some(theme::danger()));
+            }
             item.tags.push(Tag::quiet(age(holder.since, language)));
             Line::Item(Box::new(item))
         }
+        MachineLine::Queue(text, stopped) => match stopped {
+            true => Line::Text(text, Tone::Warn),
+            false => Line::Group(text),
+        },
+        MachineLine::Wait(wait) => {
+            let mut item = Item::new(wait.what.clone(), None);
+            item.before.clone_from(&wait.id);
+            item.tags.push(Tag::quiet(age(wait.since, language)));
+            Line::Item(Box::new(item))
+        }
+        MachineLine::Why(text) => Line::Under(text.to_owned()),
         MachineLine::About(text) | MachineLine::Claims(text) => Line::Under(text),
     });
     lines.collect()

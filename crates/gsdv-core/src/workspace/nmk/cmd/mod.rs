@@ -2,7 +2,7 @@
 //! pause, routing to the caller's role (`common` for the read-only commands, then `main`, `n`,
 //! `m`, `k`; `doc` for the document commands and `hand` for handing documents to an M, which the main
 //! dialogue and N share, `plain` for a plain
-//! agent's `gsdv spec`), and the one reply exit, which ends every reply to an M or a K with its
+//! agent's `gsdv spec`, `queue` for the test machines), and the one reply exit, which ends every reply to an M or a K with its
 //! unread line.
 mod answer;
 mod common;
@@ -17,6 +17,7 @@ mod m;
 mod main;
 mod n;
 mod plain;
+mod queue;
 
 pub(super) use common::ReadDone;
 pub use common::Texts;

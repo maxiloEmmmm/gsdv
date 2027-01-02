@@ -29,6 +29,8 @@ pub struct LineState {
     pub(super) sweeping: bool,
     /// That is done and the recorded runs were started again; no run starts before.
     pub(super) resumed: bool,
+    /// What goes on here for the queue for the test machines. Written only by `queue.rs`.
+    pub(super) queue: super::queue::QueueState,
 }
 
 /// A finished background job of the line, e.g. the worktree of c34 is ready.
@@ -41,6 +43,8 @@ pub enum LineDone {
     Verify(Box<super::verify::VerifyDone>),
     /// A run of tests goes on to something else.
     VerifyAt(Box<super::verify::VerifyAt>),
+    /// The queue for the test machines goes on, e.g. a look at the machines ended.
+    Queue(PathBuf, Box<super::queue::QueueEvent>),
     /// A lane job finished: (workspace, lane, job, outcome).
     Lane(
         PathBuf,
@@ -64,6 +68,7 @@ impl std::fmt::Debug for LineDone {
             Self::Result(_) => write!(f, "Result"),
             Self::Verify(_) => write!(f, "Verify"),
             Self::VerifyAt(_) => write!(f, "VerifyAt"),
+            Self::Queue(..) => write!(f, "Queue"),
             Self::Lane(_, key, _, _) => write!(f, "Lane({key})"),
             Self::Probe(..) => write!(f, "Probe"),
             Self::Swept(_) => write!(f, "Swept"),
@@ -76,9 +81,10 @@ impl WorkspaceRuntime {
     /// Apply a finished job of the line, then release holds whose waits are done.
     /// Example: Verify(c34 passed) -> k13's delivery recorded, the lanes run.
     pub(super) fn nmk_line_done(&mut self, done: LineDone) {
-        // Only shown; it changes nothing in the ledger.
+        // No wait of a change ends with these.
         let done = match done {
             LineDone::VerifyAt(told) => return self.nmk_verify_at(*told),
+            LineDone::Queue(path, event) => return self.nmk_queue_event(&path, *event),
             done => done,
         };
         let path = match &done {
@@ -89,13 +95,13 @@ impl WorkspaceRuntime {
             | LineDone::Probe(path, _)
             | LineDone::Swept(path)
             | LineDone::Retry(path) => path.clone(),
-            LineDone::VerifyAt(_) => return,
+            LineDone::VerifyAt(_) | LineDone::Queue(..) => return,
         };
         match done {
             LineDone::Worktree(done) => self.nmk_worktree_done(*done),
             LineDone::Result(check) => self.nmk_result_checked(*check),
             LineDone::Verify(done) => self.nmk_verify_done(*done),
-            LineDone::VerifyAt(_) => {}
+            LineDone::VerifyAt(_) | LineDone::Queue(..) => {}
             LineDone::Lane(path, key, job, result) => self.nmk_merged(&path, key, job, result),
             LineDone::Probe(path, probe) => self.nmk_repos_probed(&path, probe),
             LineDone::Swept(path) => {

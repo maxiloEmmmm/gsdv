@@ -116,6 +116,8 @@ const messages = new Map([
   ["This workspace tests on this computer only", ["这个工作区只在本机测试，没有测试机", "このワークスペースはこのコンピューターだけでテストします"]],
   ["How tests use machines is not settled yet", ["测试机怎么用还没定", "テスト用マシンの使い方はまだ決まっていません"]],
   ["No machines registered", ["还没有登记机器", "登録されたマシンはありません"]],
+  ["Queue ({count})", ["排队（{count}）", "待ち行列 ({count})"]],
+  ["Queue ({count}), stopped", ["排队（{count}），已停", "待ち行列 ({count})、停止中"]],
   ["Exclusive: {names}", ["独占：{names}", "占有：{names}"]],
   ["Shared: {names}", ["共用：{names}", "共有：{names}"]],
   ["the whole machine", ["整台机器", "マシン全体"]],

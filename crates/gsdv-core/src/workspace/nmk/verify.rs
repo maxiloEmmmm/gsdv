@@ -166,8 +166,10 @@ impl WorkspaceRuntime {
         };
         let job = self.nmk_change_repo(index, change).map(|repo| RunJob {
             workspace: path.clone(),
+            purpose: run.purpose,
             repo: self.nmk_repo_path(index, &repo),
             repo_key: self.nmk_repo_key(index, &repo),
+            repo_in: repo,
             trunk,
             head: run.head.clone(),
             change: change_id.to_owned(),
@@ -243,7 +245,7 @@ impl WorkspaceRuntime {
         });
     }
 
-    /// A run goes on: what the views show of it. One that starts waiting for a machine lets the
+    /// A run goes on: what the views show of it. One that begins to wait for a machine lets the
     /// changes behind it land. Example: c84 at 重启 -> its row says so.
     pub(super) fn nmk_verify_at(&mut self, told: VerifyAt) {
         let Some(index) = self.slot_index_by_path(&told.path) else {
@@ -261,20 +263,22 @@ impl WorkspaceRuntime {
         self.mark_render_dirty();
     }
 
-    /// Whether a change's run waits for a machine somebody else has. Example: c84 before landing,
+    /// Whether a change's run only waits for a machine. Example: c84 before landing,
     /// lab1 taken -> true.
     pub(super) fn nmk_verify_waits(&mut self, index: usize, change: &str) -> bool {
         let live = self.nmk_line(index).verifies_live.get(change);
         live.is_some_and(|live| live.at.waiting)
     }
 
-    /// What each run going on is at, by change. Example: {c84: "lab1 · 1/3 · 重启后还在：重启"}.
+    /// What each run going on is at, and each job a K handed in, by change.
+    /// Example: {c84: "lab1 · 1/3 · 重启后还在：重启", c85: "t12 等 lab1：排在 t9 后面"}.
     pub(super) fn nmk_verifying(&self, index: usize) -> BTreeMap<String, String> {
         let line = self.slots[index].nmk.as_ref().map(|view| &view.line);
         line.into_iter()
             .flat_map(|line| &line.verifies_live)
             .filter(|(_, live)| !live.at.text.is_empty())
             .map(|(change, live)| (change.clone(), live.at.text.clone()))
+            .chain(self.nmk_queue_by_change(index))
             .collect()
     }
 

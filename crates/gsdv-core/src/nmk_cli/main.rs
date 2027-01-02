@@ -1,5 +1,5 @@
 //! Parsing of the main dialogue's own commands: `ns|n|m new|rename`, `ns remove`, bind, unbind, answer, assign,
-//! `activate|deactivate`, `joint`, `unlist|relist`, `m stop|start` (an N shares all but the first and last).
+//! `activate|deactivate`, `joint`, `queue --first|--stop|--go`, `unlist|relist`, `m stop|start` (an N shares all but the first and last).
 use super::{AnswerBody, AssignTo, Command, NewWhat};
 use anyhow::{Result, anyhow};
 
@@ -52,6 +52,12 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
             m: text(m),
         }),
         ("bind" | "unbind", _) => Err(anyhow!("expected `{verb} N M`, e.g. {verb} n1 m2")),
+        ("queue", ["--first", job]) => Ok(Command::QueueFirst { job: text(job) }),
+        ("queue", ["--stop"]) => Ok(Command::QueueStop { stop: true }),
+        ("queue", ["--go"]) => Ok(Command::QueueStop { stop: false }),
+        ("queue", _) => Err(anyhow!(
+            "expected `queue`, `queue --first T`, `queue --stop` or `queue --go`"
+        )),
         ("activate", [node]) => Ok(Command::Activate {
             node: text(node),
             on: true,

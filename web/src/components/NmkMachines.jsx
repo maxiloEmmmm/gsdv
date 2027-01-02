@@ -50,7 +50,8 @@ function names(held) {
 
 /**
  * The tab 机器 of the NMK page: each machine with how much of it is taken and who holds something
- * there; an opened one says where it is and what each holds. gsdv reads the machines only while this
+ * there, in red once their time is over; an opened one says where it is and what each holds. Below
+ * them is who waits for one and why. gsdv reads the machines only while this
  * is mounted and the browser shows the page.
  *
  * Props: `opened` are the names of the opened machines; `onTurn(name)` opens or closes one.
@@ -127,7 +128,10 @@ export default defineComponent({
      */
     function renderHolder(holder, open) {
       return (
-        <div class="nmk-machines__holder" key={holder.who}>
+        <div
+          class={["nmk-machines__holder", holder.late && "nmk-machines__holder--late"]}
+          key={holder.who}
+        >
           <span class="nmk-machines__who">{holder.who}</span>
           <span class="nmk-machines__what" title={holder.what}>{holder.what}</span>
           <span class="nmk-machines__age">{ago(now.value, holder.since)}</span>
@@ -171,8 +175,33 @@ export default defineComponent({
       );
     }
 
+    /**
+     * Who waits for a machine, if anybody does.
+     */
+    function renderQueue(queue, stopped) {
+      if (!queue.length && !stopped) {
+        return null;
+      }
+      const title = stopped ? "Queue ({count}), stopped" : "Queue ({count})";
+      return (
+        <div class="nmk-machines__queue">
+          <div class={["nmk-machines__title", stopped && "nmk-machines__title--stopped"]}>
+            {t(title, { count: queue.length })}
+          </div>
+          {queue.map((wait) => (
+            <div class="nmk-machines__holder" key={wait.id} data-job={wait.id}>
+              <span class="nmk-machines__who">{wait.id}</span>
+              <span class="nmk-machines__what" title={wait.what}>{wait.what}</span>
+              <span class="nmk-machines__age">{ago(now.value, wait.since)}</span>
+              <span class="nmk-machines__more">{wait.why}</span>
+            </div>
+          ))}
+        </div>
+      );
+    }
+
     return () => {
-      const { state, why, machines } = found.value;
+      const { state, why, machines, queue, stopped } = found.value;
       if (state === "failed") {
         return <div class="nmk-page__error">{why}</div>;
       }
@@ -180,7 +209,10 @@ export default defineComponent({
         return <div class="nmk-page__empty">{t(SAY[state])}</div>;
       }
       return machines.length ? (
-        <div class="nmk-machines">{machines.map(renderMachine)}</div>
+        <div class="nmk-machines">
+          {machines.map(renderMachine)}
+          {renderQueue(queue, stopped)}
+        </div>
       ) : (
         <div class="nmk-page__empty">{t("No machines registered")}</div>
       );

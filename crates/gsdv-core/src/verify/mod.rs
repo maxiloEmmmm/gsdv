@@ -5,17 +5,22 @@
 //! its own Makefile ([`own`]) or chose gsdv's ([`scripts`]: the scripts of the repository's
 //! `tests/e2e/`, or any command). The NMK runtime calls [`list`] and [`run`] and knows no more:
 //! not the framework, nor how the product gets onto a machine. Who holds the machine meanwhile is
-//! settled before, by the workspace's leases ([`hold`]).
+//! settled before, by the workspace's leases ([`leases`]): tests on a machine wait in the queue of the
+//! ledger and run in a process of their own ([`scene`], [`runner`]).
 mod child;
 pub mod cli;
+mod client;
 mod found;
-pub mod hold;
+pub mod leases;
 pub mod line;
 mod own;
 mod parent;
+mod runner;
 mod saved;
+pub mod scene;
 pub mod scripts;
 
+use crate::lease::Claims;
 use crate::nmk_verify::Kept;
 pub use child::sweep_rooms;
 pub use line::{Line, Metric, Report, Step, TestReport, Verdict};
@@ -64,6 +69,70 @@ pub struct Ask {
     pub out: PathBuf,
     /// `GSDV_NMK_PROC` of everything started ([`crate::nmk_procs::MARKER_ENV`]).
     pub marker: String,
+}
+
+/// The places `--machine` names, any of which will do. Example: "lab1,lab2+lab3" -> lab1, and lab2
+/// with lab3.
+pub fn places(machine: &str) -> impl Iterator<Item = &str> {
+    let places = machine.split(',').map(str::trim);
+    places.filter(|place| !place.is_empty())
+}
+
+/// What a run is at, in the words shown. Example: after the first of three ended, a step of the second
+/// -> "lab1 · 1/3 · 重启后还在：重启".
+pub struct Progress {
+    /// Where it runs, e.g. "lab1".
+    place: String,
+    /// How many tests it has.
+    total: usize,
+    /// How many ended.
+    ended: usize,
+}
+
+impl Progress {
+    /// Before the first line of `ask`'s run.
+    pub fn new(ask: &Ask) -> Self {
+        Self {
+            place: ask.machine.as_deref().unwrap_or("本机").to_owned(),
+            total: ask.tests.len(),
+            ended: 0,
+        }
+    }
+
+    /// Take in a line: what it is at now; None: nothing to tell.
+    pub fn heard(&mut self, line: &Line) -> Option<String> {
+        let what = match line {
+            Line::Stage { stage } => stage.clone(),
+            Line::Step { test, step } => format!("{test}：{step}"),
+            Line::Result { .. } => {
+                self.ended += 1;
+                return None;
+            }
+            _ => return None,
+        };
+        let (place, total) = (&self.place, self.total);
+        let ended = self.ended.min(total);
+        Some(format!("{place} · {ended}/{total} · {what}"))
+    }
+}
+
+/// What tests together take of a machine: all of it, as soon as one names nothing.
+/// Example: [{svc-a: shared}, {svc-a: exclusive, svc-b: shared}] -> {svc-a: exclusive, svc-b:
+/// shared}; "rw" as a mode -> Err.
+pub fn claims(entries: &[Listed]) -> Result<Claims, String> {
+    let mut all = Claims::new();
+    for entry in entries {
+        if entry.resources.is_empty() {
+            return Ok(crate::lease::whole_machine());
+        }
+        let named = entry.resources.iter();
+        let named: Vec<String> = named.map(|(name, mode)| format!("{name}:{mode}")).collect();
+        for (name, mode) in crate::lease::parse_resources(&named.join(","))? {
+            let known = all.entry(name).or_insert(mode);
+            *known = mode.max(*known);
+        }
+    }
+    Ok(all)
 }
 
 /// Every test of `dir`, e.g. By::Gsdv with tests/e2e/tasks.sh -> [tasks]. Err: why it cannot tell.

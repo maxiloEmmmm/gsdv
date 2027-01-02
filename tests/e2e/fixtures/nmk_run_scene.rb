@@ -103,7 +103,7 @@ class RunScene < NmkScene
     out
   end
 
-  # Who holds what on lab1. Example: lab1 -> {"workspace/gsdv/c1" => {"svc-a" => "exclusive"}}.
+  # Who holds what on lab1. Example: lab1 -> {"workspace/gsdv/t1" => {"svc-a" => "exclusive"}}.
   def lab1
     machine = JSON.parse(lease('c-main', 'list'))['machines'].find { |one| one['machine'] == 'lab1' }
     machine['leases'].to_h { |one| [one.dig('info', 'holder'), one['claims']] }
@@ -120,7 +120,7 @@ class RunScene < NmkScene
     Dir.glob(File.join(@nmk_dir, 'evidence', change, 'r*', 'lab1')).sort_by { |path| File.birthtime(path) rescue File.mtime(path) }
   end
 
-  # Lines of `file` in the output of one run. Example: lines(out, 'deploys') -> ["lab1 workspace/gsdv/c1"].
+  # Lines of `file` in the output of one run. Example: lines(out, 'deploys') -> ["lab1 workspace/gsdv/t1"].
   def lines(out, file)
     path = File.join(out, file)
     File.file?(path) ? File.readlines(path, chomp: true) : []
@@ -150,12 +150,16 @@ class RunScene < NmkScene
     check(false, "change #{change} says #{word}", text)
   end
 
-  # K `k` runs tests of its `change` itself, as its rules say: inside the M's process, in the worktree.
+  # K `k` runs `gsdv verify` in the worktree of its `change`, inside the M's process.
+  # Example: verify('k1', 'c1', 'borrow', 'lab1', '--minutes', '30', 'logs') -> what it prints.
+  def verify(k, change, *args)
+    run('m1', {argv: args, as: k, tool: 'verify', dir: tree(change)}).values_at('out', 'err').join
+  end
+
+  # K `k` runs tests of its `change` on a machine it has borrowed.
   # Example: try('k1', 'c1', 'page', '--machine', 'lab1') -> what `gsdv verify run` prints.
   def try(k, change, *args)
-    scope = JSON.parse(File.read(peer('m1', '.json'))).slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID')
-    out, = Open3.capture2e(scope.merge('GSDV_STORE_PATH' => store), binary, 'verify', '--as', k, 'run', *args, chdir: tree(change))
-    out
+    verify(k, change, 'run', *args)
   end
 
   # The mail that asks the M of the accepted `change` whether it lands, once it waits for that; the

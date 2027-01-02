@@ -2,7 +2,8 @@
 //! `ns remove`, `m stop|start`, [`super::hand`]: assign, bind, [`super::listing`]), answer ([`super::answer`]), withdraw, and
 //! the document commands it shares with N ([`super::doc`]).
 use super::{
-    Caller, Handled, Later, Out, answer, doc, hand, joint, ledger_error, listing, not_yours, refuse,
+    Caller, Handled, Later, Out, answer, doc, hand, joint, ledger_error, listing, not_yours, queue,
+    refuse,
 };
 use crate::nmk_cli::{Command, NewWhat};
 use crate::nmk_ledger::{AgentRole, main_agent_id};
@@ -41,6 +42,8 @@ pub(super) fn handle(
         Command::Activate { node, on } => hand::activate(rt, caller, &node, on),
         Command::Joint { step, parts } => joint::run(rt, caller, &step, &parts),
         Command::Listing { items, on } => listing::run(rt, caller, items, on),
+        Command::QueueFirst { job } => queue::first(rt, caller, &job),
+        Command::QueueStop { stop } => queue::stop(rt, caller, stop),
         Command::MStop { m, force } => m_stop(rt, caller, &m, force),
         Command::MStart { m } => m_start(rt, caller, &m),
         other => Err(not_yours(&other, caller)),

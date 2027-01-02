@@ -75,6 +75,8 @@ impl WorkspaceController {
                 for written in &done {
                     self.workspace.nmk_let_go_done(written);
                 }
+                // Tests start, and a K is answered, once their place in the queue is on disk.
+                self.workspace.nmk_queues_follow();
             }
             Err(error) => {
                 self.workspace.mark_workspace_store_dirty();

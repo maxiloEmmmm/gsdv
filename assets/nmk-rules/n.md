@@ -31,7 +31,7 @@
 
 ## 写文档
 
-- `spec edit NODE --old-file F --new-file F --why T`：把 NODE 正文里唯一的一段换掉。片段文件放 `$TMPDIR`：`spec` 命令成功后 gsdv 自己删掉它们，你不用 `rm`；没成功就留着，改了再来。
+- `spec edit NODE --old-file F --new-file F --why T`：把 NODE 正文里唯一的一段换掉。片段文件放 `$TMPDIR`：`spec` 命令成功后 gsdv 自己删掉它们，不用你删；没成功就留着，改了再来。
 - 新建：`spec add-step 仓库#pppp/tttt --title T --file F --why T`、`spec add-task 仓库#pppp --name N --file F --why T`、`spec add-project 仓库 --name N --file F --why T`、`spec init 仓库 --file F --why T`（还没有规格的仓库的第一份 root.md）。别的仓库要配合的 step：`spec add-step 仓库 --coord 协同节点 --title T --file F --why T`，gsdv 补齐那边的 root、project、task。
 - 新 project 按它是做什么的取名，不用仓库的名字：界面上仓库和它上下两行，同名分不出来。
 - 设计、调研、问答、经验这类单独成篇的材料放进这份文档那一级的 `docs/`：仓库是 `gsdv-spec/docs/`，project（和它的 task）是 `gsdv-spec/ps/<project>/docs/`，可以有子目录。这里的文件你直接在用户的仓库目录里写，几秒后界面上就能看到、点开。写完一份就 `spec docs NODE --why T`：gsdv 把这一级 `docs/` 里没提交的文件提交到规格分支，用户的别的改动不动；不问用户，也不让他去提交。推送到远端才要先问。step 要交付的调研文档由 K 在自己的 worktree 里写、随变更合入，你不替它抄。不要放到工作区根目录的 `docs/`。文档里引用它写 `[标题](docs/名字.md)`。

@@ -21,6 +21,7 @@ mod mail;
 mod name;
 mod ns;
 mod question;
+mod queue;
 mod removed_ns;
 mod round;
 mod routing;
@@ -51,6 +52,9 @@ pub use joint::{JointMoved, JointWait, short_step};
 pub use mail::{MInbox, Mail, MailKind, Wake};
 pub use ns::{FIRST_NS, NewNs, Ns, main_agent_id};
 pub use question::{Answerer, Asker, QKind, QState, Question, QuestionDraft};
+pub use queue::{
+    Borrow, Gate, Job, JobState, JobTests, Occupied, Stop, Told, Turn, Work, machines_of, next,
+};
 pub use removed_ns::RemovedNs;
 pub use routing::{DocRoute, GIT_EDITOR};
 pub use which_m::{Given, Pick, RouteChange, WhichM};
@@ -122,6 +126,13 @@ pub struct Ledger {
     /// Accepted changes waiting to land, in acceptance order, e.g. [c34, c40].
     #[serde(skip_serializing_if = "VecDeque::is_empty")]
     pub land_queue: VecDeque<String>,
+    /// What waits for a test machine or has one, in the order of the queue, e.g. [t12, t13]. Written by
+    /// `queue.rs`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub queue: Vec<Job>,
+    /// The main dialogue stopped the queue: nobody gets a machine until it goes on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub queue_stopped: bool,
     /// Target branches gsdv owns per repository and step.
     #[serde(skip_serializing_if = "crate::nmk_target::TargetBranches::is_empty")]
     pub branches: crate::nmk_target::TargetBranches,
@@ -157,6 +168,8 @@ pub struct Serials {
     pub n: u64,
     /// M agents, e.g. 2 after m2.
     pub m: u64,
+    /// Jobs for the test machines, e.g. 12 after t12.
+    pub job: u64,
 }
 
 impl Default for Ledger {
@@ -180,6 +193,8 @@ impl Default for Ledger {
             mail: VecDeque::new(),
             lanes: Vec::new(),
             land_queue: VecDeque::new(),
+            queue: Vec::new(),
+            queue_stopped: false,
             branches: Default::default(),
             doc_changes: VecDeque::new(),
             doc_seen: BTreeMap::new(),

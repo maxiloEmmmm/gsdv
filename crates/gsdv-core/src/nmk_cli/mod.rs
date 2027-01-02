@@ -400,6 +400,65 @@ pub enum Command {
         /// `--change C`.
         change: Option<String>,
     },
+    /// K (`gsdv verify run … --machine`): tests of a commit for the queue for the test machines.
+    HandIn {
+        /// The commit, e.g. "3f2a9c1…".
+        commit: String,
+        /// Its tree, e.g. "4be1…".
+        tree: String,
+        /// The tests.
+        tests: Vec<String>,
+        /// Where they may run, e.g. ["lab1", "lab2"].
+        places: Vec<String>,
+        /// What they take of a machine.
+        claims: crate::lease::Claims,
+        /// `--keep`: minutes the K keeps the machine when one did not pass; 0: none.
+        keep: u64,
+        /// The change in whose worktree the code is, e.g. "c34".
+        change: String,
+    },
+    /// K (`gsdv verify borrow`): a machine for itself.
+    Borrow {
+        /// Where, e.g. ["lab1"].
+        places: Vec<String>,
+        /// What it takes of it.
+        claims: crate::lease::Claims,
+        /// For how long.
+        minutes: u64,
+        /// What for.
+        why: String,
+        /// `--change C`.
+        change: Option<String>,
+    },
+    /// K (`gsdv verify extend`): a borrowed machine for longer, once.
+    Extend {
+        /// The job, e.g. "t13".
+        job: String,
+        /// How many minutes more.
+        minutes: u64,
+    },
+    /// K (`gsdv verify return`): a job is no longer wanted; its machine goes back.
+    GiveBack {
+        /// The job.
+        job: String,
+    },
+    /// K (`gsdv verify run … --machine`): whether it has borrowed one of these places now.
+    Borrowed {
+        /// The places, e.g. ["lab1"].
+        places: Vec<String>,
+    },
+    /// Any role: the queue for the test machines.
+    Queue,
+    /// Main: a waiting job goes to the front, e.g. `queue --first t12`.
+    QueueFirst {
+        /// The job.
+        job: String,
+    },
+    /// Main: stop the queue, with what runs, or let it go on, e.g. `queue --stop`.
+    QueueStop {
+        /// Stop it; false lets it go on.
+        stop: bool,
+    },
     /// Plain agent (`gsdv spec add-step`), after the user's `ok`: add a step to a task.
     PlainAddStep {
         /// The task, e.g. "shop-task#a1b2/c3d4".
@@ -519,6 +578,15 @@ impl Command {
             Self::Worktree { .. } => "worktree",
             Self::Result { .. } => "result",
             Self::Depend { .. } => "depend",
+            Self::HandIn { .. } => "verify run",
+            Self::Borrow { .. } => "verify borrow",
+            Self::Extend { .. } => "verify extend",
+            Self::GiveBack { .. } => "verify return",
+            Self::Borrowed { .. } => "verify borrowed",
+            Self::Queue => "queue",
+            Self::QueueFirst { .. } => "queue --first",
+            Self::QueueStop { stop: true } => "queue --stop",
+            Self::QueueStop { stop: false } => "queue --go",
             Self::PlainAddStep { .. } => "spec add-step",
             Self::PlainSubmit { .. } => "spec submit",
         }
@@ -548,6 +616,8 @@ impl Command {
                 | Self::Overview
                 | Self::History { .. }
                 | Self::Declarations
+                | Self::Borrowed { .. }
+                | Self::Queue
         )
     }
 }
@@ -572,6 +642,7 @@ Any role (read-only):
   question D                               one question in full
   log [C | --agent ID] [-n N]              the journal's tail, newest last
   overview                                 the whole workspace as Markdown
+  queue                                    test machines: what runs there, who waits and why
   history [--before N]                     your conversation before the CLI or provider changed (K: --as kNN history)
 Read commands: 20 per minute per caller, each K name its own count.
 Main dialogue (c), each once the user said yes in your conversation:
@@ -590,6 +661,8 @@ Main dialogue (c), N: a question of yours (`questions --mine`), once settled wit
   answer D TEXT | answer D --yes [NAME] | answer D --no REASON
                                            which M gets a document: M's ID, --yes or --no
 Main dialogue (c):
+  queue --first T                          a waiting job for the test machines goes to the front
+  queue --stop | queue --go                end what runs on the test machines and start nothing, or go on
   withdraw D REASON
   cancel C REASON
   spec …, fact, branch, amend              as N
@@ -630,6 +703,7 @@ K (always with --as kNN):
   worktree [C | --change C]
   result TEXT (--case ID (--run TEST [--machine M] | --ui TEXT [--evidence FILE]… | --note TEXT))… [--change C]
   depend [ID…] [--change C]
+  (tests on a machine: `gsdv verify --as kNN run|borrow|extend|return`, see `gsdv verify --help`)
   ask QUESTION [--option A]… [--recommend A] [--detail-file F] [--change C]
   withdraw D REASON
   halt REASON

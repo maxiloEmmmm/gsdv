@@ -56,6 +56,7 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
         "log" => log(rest),
         "overview" => none_after("overview", rest).map(|()| Command::Overview),
         "history" => history(rest),
+        "queue" if rest.is_empty() => Ok(Command::Queue),
         _ => return None,
     })
 }
@@ -189,6 +190,8 @@ impl Command {
             | Self::Depend { change, .. }
             | Self::Ask { change, .. }
             | Self::Log { change, .. } => change.iter().map(String::as_str).collect(),
+            Self::HandIn { change, .. } => vec![change.as_str()],
+            Self::Borrow { change, .. } => change.iter().map(String::as_str).collect(),
             Self::Declare { changes, .. } => changes.iter().map(String::as_str).collect(),
             _ => Vec::new(),
         }

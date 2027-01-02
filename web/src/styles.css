@@ -2310,6 +2310,22 @@ textarea {
   font-size: 12px;
 }
 
+.nmk-machines__holder--late,
+.nmk-machines__holder--late .nmk-machines__who,
+.nmk-machines__title--stopped {
+  color: #f87171;
+}
+
+.nmk-machines__queue {
+  margin-top: 12px;
+}
+
+.nmk-machines__title {
+  padding: 4px 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .nmk-machines__who,
 .nmk-machines__age {
   color: #8b929c;

@@ -825,7 +825,8 @@ fn doc_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLangua
 }
 
 /// 机器: each machine with how much of it is taken and who holds something there, what for and since
-/// when; an opened one says where it is and what each holds. Example: ["▸ lab1   ● Free", "▸ lab2
+/// when, red once their time is over; an opened one says where it is and what each holds; then who waits
+/// for one and why. Example: ["▸ lab1   ● Free", "▸ lab2
 ///  ◐ Partly in use", "    m1 / k4  c12 upload   12 min ago"].
 fn machine_lines(
     machines: &Machines,
@@ -860,8 +861,17 @@ fn machine_lines(
         }
         MachineLine::Holder(holder) => {
             let text = format!("    {}  {}", holder.who, holder.what);
-            vec![Line::plain(text.trim_end(), FG, false).since(holder.since, language)]
+            let fg = if holder.late { RED } else { FG };
+            vec![Line::plain(text.trim_end(), fg, false).since(holder.since, language)]
         }
+        MachineLine::Queue(text, stopped) => {
+            vec![Line::plain(text, if stopped { AMBER } else { HEAD }, true)]
+        }
+        MachineLine::Wait(wait) => {
+            let text = format!("  {}  {}", wait.id, wait.what);
+            vec![Line::plain(text, FG, false).since(wait.since, language)]
+        }
+        MachineLine::Why(text) => wrapped(text, 4, DIM),
         MachineLine::About(text) => wrapped(&text, 4, DIM),
         MachineLine::Claims(text) => wrapped(&text, 6, DIM),
     });

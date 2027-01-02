@@ -253,6 +253,8 @@ impl WorkspaceRuntime {
             // landing are gsdv's work, not the M's.
             !ledger.ms_with_work().is_empty()
                 || ledger.changes.values().any(|change| change.is_open())
+                // A machine may have to go back.
+                || !ledger.queue.is_empty()
         }) {
             self.nmk_engage(index, EngineWaiter::Resume);
         }
