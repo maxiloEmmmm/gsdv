@@ -47,6 +47,9 @@ pub struct Listed {
     /// the whole machine.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub resources: BTreeMap<String, String>,
+    /// What the machine has to be, in the words of the machines' `tags`, e.g. ["x86"]; empty: any does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
     /// Longest it may take, e.g. 10; None: 30.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minutes: Option<u64>,
@@ -85,8 +88,8 @@ impl Ask {
     }
 }
 
-/// The places `--machine` names, any of which will do. Example: "lab1,lab2+lab3" -> lab1, and lab2
-/// with lab3.
+/// The places `--machine` names, any of which will do. Example: "any" -> any; "lab1,lab2+lab3" ->
+/// lab1, and lab2 with lab3.
 pub fn places(machine: &str) -> impl Iterator<Item = &str> {
     let places = machine.split(',').map(str::trim);
     places.filter(|place| !place.is_empty())
@@ -136,6 +139,13 @@ impl Progress {
         let ended = self.ended.min(total);
         Some(format!("{place} · {ended}/{total} · {what}"))
     }
+}
+
+/// What tests together need the machine to be, each word once. Example: [[x86], [x86, ui]] -> [ui, x86].
+pub fn needs(entries: &[Listed]) -> Vec<String> {
+    let all = entries.iter().flat_map(|entry| &entry.needs);
+    let all: std::collections::BTreeSet<&String> = all.collect();
+    all.into_iter().cloned().collect()
 }
 
 /// What tests together take of a machine: all of it, as soon as one names nothing.

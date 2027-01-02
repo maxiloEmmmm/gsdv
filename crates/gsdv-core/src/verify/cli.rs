@@ -19,8 +19,10 @@ usage:
   gsdv verify show DIR [TEST]
   gsdv verify setup gsdv
 A K inside its M, for tests on a test machine:
-  gsdv verify --as kNN run TEST… --machine M[,M2][,M3+M4] [--dir D] [--again] [--keep MINUTES]
-  gsdv verify --as kNN borrow M[,M2] --minutes N [--resources R] [--change C] WHAT FOR
+  gsdv verify --as kNN run TEST… --machine any [--dir D] [--again] [--keep MINUTES]
+      any+any: two at once; M[,M2][,M3+M4] --why REASON: only these
+  gsdv verify --as kNN borrow any --minutes N [--needs x86] [--resources R] [--change C] WHAT FOR
+      M[,M2] instead of any: only these
   gsdv verify --as kNN extend T --minutes N
   gsdv verify --as kNN return T
 
@@ -34,20 +36,22 @@ A script prints one JSON object per line, everything else is its log:
   {\"test\": \"重启后还在\", \"step\": \"重启\"}                       before each action and each wait
   {\"test\": \"重启后还在\", \"metric\": \"启动用时\", \"value\": 1.2, \"unit\": \"s\", \"better\": \"lower\"}
   {\"test\": \"重启后还在\", \"result\": \"fail\", \"reason\": \"任务少了 3 个\"}   or pass, suspect, broken
-It gets MACHINE (empty: this computer), PEERS (the other machines of --machine M3+M4: MACHINE is M3,
-PEERS is M4, several with commas; else empty), HOLDER, WORKSPACE (its root), OUT (a directory for
+It gets MACHINE (empty: this computer), PEERS (the other machines of --machine any+any or M3+M4:
+MACHINE is the one under test, M3, PEERS is M4, several with commas; else empty), HOLDER, WORKSPACE (its root), OUT (a directory for
 files) and a TMPDIR of its own, and starts in D. Its first 20 lines may say
-`# resources: svc-a:shared,svc-b` (taken on each machine) and `# minutes: 10` (default: the whole
-machine, 30 minutes). tests/e2e/deploy.* runs once before the scripts; its resources count for every
-script, so without that line they all need the whole machine.
+`# resources: svc-a:shared,svc-b` (taken on each machine), `# needs: x86,ui` (what the machine has to
+be, in the words of the machines' tags) and `# minutes: 10` (default: the whole machine, any machine,
+30 minutes). tests/e2e/deploy.* runs once before the scripts; its resources and needs count for every
+script, so without a resources line they all need the whole machine.
 
 Inside an agent, run also keeps the results for the exact commit it ran on: a delivery of that code
 takes them and gsdv does not run the tests again. So commit first; uncommitted work does not count.
 Tests that passed on this code and machine before do not run again either, unless --again.
 
-A K's tests on a machine are handed in, not run here: gsdv queues them, takes the first free one of
-the machines named (M3+M4: both at once, M3 is the one under test), runs the committed code there,
-gives the machine back and mails the K what came of it. --keep: when a test does not pass, the K has
+A K's tests on a machine are handed in, not run here: gsdv queues them, takes the first free machine
+whose tags (see `lease-list`) have all that the tests need, runs the committed code there, gives the
+machine back and mails the K what came of it. A test that can run on a few machines only says so in
+its needs; naming machines instead takes --why and waits for these alone. --keep: when a test does not pass, the K has
 the machine for that long.
 borrow queues for a machine the K works on itself; run --machine M runs there at once then, also code
 that is not committed. extend makes that longer, once. return ends either kind.
@@ -259,9 +263,9 @@ fn tell(k: Option<&str>, command: Command) -> Result<bool, Wrong> {
     Ok(true)
 }
 
-/// `gsdv verify --as kNN borrow lab1 --minutes 30 查日志`.
+/// `gsdv verify --as kNN borrow any --needs x86 --minutes 30 查日志`.
 fn borrow(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
-    let flags = ["--minutes", "--resources", "--change"];
+    let flags = ["--minutes", "--needs", "--resources", "--change"];
     let mut given: BTreeMap<&str, &str> = BTreeMap::new();
     let mut plain = Vec::new();
     let mut words = words.iter().copied();
@@ -291,6 +295,7 @@ fn borrow(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
     }
     let command = Command::Borrow {
         places: client::places(machine)?,
+        needs: super::found::words(given.get("--needs").copied().unwrap_or_default()),
         claims,
         minutes,
         why: why.join(" "),
@@ -302,7 +307,13 @@ fn borrow(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
 /// Hand the tests of K `k` in, for a machine it does not have. They run on what is committed, so
 /// anything else is refused; those that passed on this code there do not run again.
 /// Example: clean at 3f2a -> prints "t12 排上了：…", Ok(true).
-fn hand_in(k: &str, given: &Given, keep: u64, again: bool) -> Result<bool, Wrong> {
+fn hand_in(
+    k: &str,
+    given: &Given,
+    keep: u64,
+    only: Option<String>,
+    again: bool,
+) -> Result<bool, Wrong> {
     let ask = &given.ask;
     if given.named {
         return Err(Wrong::Usage(
@@ -318,7 +329,7 @@ fn hand_in(k: &str, given: &Given, keep: u64, again: bool) -> Result<bool, Wrong
         return Ok(passed);
     }
     client::has_machines(&ask.workspace)?;
-    let command = runtime.block_on(client::tests(given.by, ask, tree, keep))?;
+    let command = runtime.block_on(client::tests(given.by, ask, tree, keep, only))?;
     println!("{}", client::say(k, command)?);
     Ok(true)
 }
@@ -344,14 +355,18 @@ fn run_tests(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
         .filter(|word| *word != "--again")
         .collect();
     let words = words.as_slice();
-    let (keep, words) = match words.iter().position(|word| *word == "--keep") {
-        Some(at) => {
-            let keep = minutes_of(words.get(at + 1).copied().unwrap_or_default())?;
-            let mut words = words.to_vec();
-            words.drain(at..at + 2);
-            (keep, words)
-        }
-        None => (0, words.to_vec()),
+    let mut words = words.to_vec();
+    // These are about the queue, not about the run.
+    let mut take = |flag: &str| {
+        let at = words.iter().position(|word| *word == flag)?;
+        let value = words.get(at + 1).copied().unwrap_or_default();
+        words.drain(at..words.len().min(at + 2));
+        Some(value)
+    };
+    let keep = take("--keep").map_or(Ok(0), minutes_of)?;
+    let only = match take("--why").map(str::trim) {
+        Some("") => return Err(Wrong::Usage("--why needs a value".into())),
+        why => why.map(str::to_owned),
     };
     let given = given(k, &words, &["--machine", "--dir", "--out"])?;
     if given.ask.tests.is_empty() {
@@ -367,7 +382,7 @@ fn run_tests(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
                 given.ask.holder = lent.holder;
                 (given, Some(used))
             }
-            None => return hand_in(k, &given, keep, again),
+            None => return hand_in(k, &given, keep, only, again),
         },
         _ => (given, None),
     };

@@ -6,7 +6,7 @@ use super::{CaseResult, Kept, Purpose, ran};
 use crate::nmk_ledger::{Gate, Job, JobState, JobTests, Work};
 use crate::nmk_runs::Checkout;
 use crate::verify::{self, Ask, By, Listed, Progress};
-use crate::workspace::nmk::{EventSink, GateAsk, GateSaid, queue_gate};
+use crate::workspace::nmk::{Done, EventSink, GateAsk, GateSaid, queue_gate};
 use crate::{nmk_git, nmk_trunk};
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -152,6 +152,32 @@ struct Group<'a> {
     out: PathBuf,
 }
 
+/// What several groups of tests that run at the same time are at; None once one is done.
+struct Ats(Mutex<Vec<Option<RunAt>>>);
+
+impl Ats {
+    /// `count` groups that did not say anything yet.
+    fn new(count: usize) -> Self {
+        Self(Mutex::new(vec![Some(RunAt::default()); count]))
+    }
+
+    /// Group `at` is at `now`: what all of them are at. Example: lab1 at "重启", lab2 waiting -> "lab1 ·
+    /// 重启；等 lab2：…", which does not wait as a whole.
+    fn set(&self, at: usize, now: Option<RunAt>) -> RunAt {
+        let Ok(mut all) = self.0.lock() else {
+            return RunAt::default();
+        };
+        all[at] = now;
+        let open: Vec<&RunAt> = all.iter().flatten().collect();
+        let texts: Vec<&str> = open.iter().map(|at| at.text.as_str()).collect();
+        let texts = texts.into_iter().filter(|text| !text.is_empty());
+        RunAt {
+            text: texts.collect::<Vec<_>>().join("；"),
+            waiting: !open.is_empty() && open.iter().all(|at| at.waiting),
+        }
+    }
+}
+
 /// Run the tests of every place, all places at once. Err: gsdv could not, or `kept` ended.
 /// Example: [55b0 here, fe85 on lab1] -> {55b0: Pass, fe85: Fail}.
 async fn run_groups(
@@ -176,20 +202,9 @@ async fn run_groups(
         let key = (case.machine.as_deref(), case.command);
         places.entry(key).or_default().push(case);
     }
-    // What each place is at; None once it is done.
-    let all: Mutex<Vec<Option<RunAt>>> = Mutex::new(vec![Some(RunAt::default()); places.len()]);
+    let all = Ats::new(places.len());
     let say = |place: usize, now: Option<RunAt>| {
-        let Ok(mut all) = all.lock() else {
-            return;
-        };
-        all[place] = now;
-        let open: Vec<&RunAt> = all.iter().flatten().collect();
-        let texts: Vec<&str> = open.iter().map(|at| at.text.as_str()).collect();
-        let texts = texts.into_iter().filter(|text| !text.is_empty());
-        at.send_replace(RunAt {
-            text: texts.collect::<Vec<_>>().join("；"),
-            waiting: !open.is_empty() && open.iter().all(|at| at.waiting),
-        });
+        at.send_replace(all.set(place, now));
     };
     let groups = places
         .into_iter()
@@ -263,32 +278,32 @@ impl Group<'_> {
             .into_iter()
             .map(|test| (verify::find(self.by, &listed, &test), test))
             .partition(|(entry, _)| entry.is_some());
-        let entries: Vec<Listed> = found
-            .iter()
-            .filter_map(|(entry, _)| entry.clone())
-            .collect();
-        ask.tests = found.into_iter().map(|(_, test)| test).collect();
+        let found = found
+            .into_iter()
+            .filter_map(|(entry, test)| Some((entry?, test)));
+        let found: Vec<(Listed, String)> = found.collect();
+        ask.tests = found.iter().map(|(_, test)| test.clone()).collect();
         let missing: BTreeSet<String> = missing.into_iter().map(|(_, test)| test).collect();
         let mut results = BTreeMap::new();
         if !ask.tests.is_empty() {
-            let (out, report) = match self.machine {
-                Some(machine) => {
-                    self.queue(ask.tests, machine, &entries, sink, say, kept)
-                        .await?
+            let runs = match self.machine {
+                Some(machine) => self.queues(found, machine, sink, say, kept).await?,
+                None => {
+                    let report = here(self.by, &ask, &listed, say, kept).await?;
+                    let out = self.out.clone();
+                    let place = None;
+                    vec![(ask.tests, Done { place, out, report })]
                 }
-                None => (
-                    self.out.clone(),
-                    here(self.by, &ask, &listed, say, kept).await?,
-                ),
             };
-            match report {
-                Err(error) => results = all(&error),
-                Ok(report) => {
-                    for case in &self.cases {
-                        let result = case_result(&report, &case.test, &out)
-                            .unwrap_or_else(|| CaseResult::broken("没有给出结果", &out));
-                        results.insert(case.id.clone(), result);
-                    }
+            for (tests, done) in runs {
+                for case in self.cases.iter().filter(|case| tests.contains(&case.test)) {
+                    let result = match &done.report {
+                        Err(error) => CaseResult::broken(error, &done.out),
+                        Ok(report) => case_result(report, &case.test, &done.out)
+                            .unwrap_or_else(|| CaseResult::broken("没有给出结果", &done.out)),
+                    };
+                    let machine = done.place.clone();
+                    results.insert(case.id.clone(), CaseResult { machine, ..result });
                 }
             }
         }
@@ -327,20 +342,73 @@ impl Group<'_> {
         }
     }
 
-    /// Hand `tests` in for a machine and wait for what comes of them: (where the logs are, that). Err:
+    /// Hand the tests in for `machine`, and wait for all: the tests of each job and what came of them.
+    /// When the machine is left open, those that need another one are a job of their own.
+    /// Example: ("any", [tasks: x86, names: x86, sync: arm]) -> [tasks, names] and [sync].
+    async fn queues(
+        &self,
+        found: Vec<(Listed, String)>,
+        machine: &str,
+        sink: &EventSink,
+        say: &(dyn Fn(RunAt) + Sync),
+        kept: Kept,
+    ) -> Result<Vec<(Vec<String>, Done)>> {
+        let open = verify::places(machine).any(crate::nmk_ledger::is_open);
+        let mut jobs: BTreeMap<Vec<String>, (Vec<Listed>, Vec<String>)> = BTreeMap::new();
+        for (entry, test) in found {
+            let mut needs = match open {
+                true => entry.needs.clone(),
+                false => Vec::new(),
+            };
+            needs.sort();
+            let (entries, tests) = jobs.entry(needs).or_default();
+            entries.push(entry);
+            tests.push(test);
+        }
+        let all = &Ats::new(jobs.len());
+        let runs = jobs.into_values().enumerate();
+        let runs = runs.map(|(at, (entries, tests))| {
+            let kept = kept.clone();
+            let out = match at {
+                0 => self.out.clone(),
+                _ => {
+                    let name = self.out.file_name().unwrap_or_default().to_string_lossy();
+                    self.out.with_file_name(format!("{name}-{}", at + 1))
+                }
+            };
+            async move {
+                let tell = |now| say(all.set(at, Some(now)));
+                let run = self.queue(tests.clone(), machine, &entries, out, sink, &tell, kept);
+                let run = run.await;
+                say(all.set(at, None));
+                run.map(|done| (tests, done))
+            }
+        });
+        let runs = futures::future::join_all(runs).await;
+        runs.into_iter().collect()
+    }
+
+    /// Hand `tests` in for a machine and wait for what comes of them. Err:
     /// nobody wants them any more. Example: [tasks] on lab1 -> the report of job t14.
     async fn queue(
         &self,
         tests: Vec<String>,
         machine: &str,
         entries: &[Listed],
+        out: PathBuf,
         sink: &EventSink,
         say: &(dyn Fn(RunAt) + Sync),
         mut kept: Kept,
-    ) -> Result<(PathBuf, Result<verify::Report, String>)> {
+    ) -> Result<Done> {
         let claims = match verify::claims(entries) {
             Ok(claims) => claims,
-            Err(error) => return Ok((self.out.clone(), Err(error))),
+            Err(error) => {
+                return Ok(Done {
+                    place: None,
+                    out,
+                    report: Err(error),
+                });
+            }
         };
         let job = Job {
             id: String::new(),
@@ -348,6 +416,9 @@ impl Group<'_> {
             k: None,
             at: 0,
             places: verify::places(machine).map(str::to_owned).collect(),
+            needs: verify::needs(entries),
+            only: None,
+            let_by: Vec::new(),
             claims,
             work: Work::Tests(Box::new(JobTests {
                 repo: self.job.repo_in.clone(),
@@ -355,7 +426,7 @@ impl Group<'_> {
                 tree: self.code.tree.clone(),
                 tests,
                 command: self.command,
-                out: self.out.clone(),
+                out: out.clone(),
                 keep: 0,
                 gate: Some(Gate {
                     purpose: self.job.purpose,
@@ -375,7 +446,7 @@ impl Group<'_> {
             tokio::select! {
                 said = heard.recv() => match said {
                     Some(GateSaid::At(now)) => say(now),
-                    Some(GateSaid::Done(out, report)) => return Ok((out, report)),
+                    Some(GateSaid::Done(done)) => return Ok(done),
                     None => anyhow::bail!("the run was stopped"),
                 },
                 _ = kept.changed() => anyhow::bail!("the run was stopped"),

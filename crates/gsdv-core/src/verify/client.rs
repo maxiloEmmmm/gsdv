@@ -4,6 +4,7 @@
 use super::{By, leases, scene::Scene};
 use crate::nmk_cli::Command;
 use crate::nmk_git;
+use crate::nmk_ledger::is_open;
 use crate::nmk_socket::{CallFlags, call};
 use serde::Deserialize;
 use std::fs::File;
@@ -57,13 +58,22 @@ pub(super) fn in_use(workspace: &Path, lent: &Lent) -> Result<File, String> {
 }
 
 /// Hand in `ask`'s tests of the committed `tree` as K `k`, who keeps the machine for `keep` minutes
-/// when one does not pass. Example: -> "t12 排上了：等 lab1：…".
+/// when one does not pass; `only`: why none but the machines named do.
+/// Example: -> "t12 排上了：等 lab1：…".
 pub(super) async fn tests(
     by: By,
     ask: &super::Ask,
     tree: String,
     keep: u64,
+    only: Option<String>,
 ) -> Result<Command, String> {
+    let places = places(ask.machine.as_deref().unwrap_or_default())?;
+    if only.is_none() && !places.iter().all(|place| is_open(place)) {
+        return Err(format!(
+            "写死了机器「{}」：别的机器空着也轮不到它。写 `--machine any`（要两台 any+any），gsdv 在满足测试 needs 的机器里挑空的；真的只能在这几台上跑，加 --why 说明原因",
+            places.join(",")
+        ));
+    }
     let listed = super::list(by, ask).await?;
     super::cli::known(by, &listed, &ask.tests)?;
     let found = ask.tests.iter();
@@ -75,7 +85,9 @@ pub(super) async fn tests(
         commit: head.map_err(|error| format!("{error:#}"))?,
         tree,
         tests: ask.tests.clone(),
-        places: places(ask.machine.as_deref().unwrap_or_default())?,
+        places,
+        needs: super::needs(&found),
+        only,
         claims: super::claims(&found)?,
         keep,
         change: change(&ask.workspace, &ask.dir)?,

@@ -57,6 +57,8 @@ pub struct Machine {
     pub address: String,
     /// What it is or is for; "" when it is not told.
     pub about: String,
+    /// What tests can ask for, e.g. ["x86"].
+    pub tags: Vec<String>,
     /// How much of it is taken.
     pub taken: Taken,
     /// Who holds something on it, as listed.
@@ -126,6 +128,14 @@ fn field(object: &Value, names: &[&str]) -> String {
     found.next().unwrap_or_default().to_owned()
 }
 
+/// The words of a list. Example: ["x86", " ui "] -> [x86, ui]; absent -> [].
+fn words(list: Option<&Value>) -> Vec<String> {
+    let list = list.and_then(Value::as_array).into_iter().flatten();
+    let list = list.filter_map(Value::as_str).map(str::trim);
+    let list = list.filter(|word| !word.is_empty());
+    list.map(str::to_owned).collect()
+}
+
 /// A time of `object` in Unix ms. Example: {"since": "2027-01-01T00:00:00+08:00"} -> Some(1798732800000).
 fn since(object: &Value) -> Option<u64> {
     let at = object.get("since")?.as_str()?;
@@ -134,7 +144,7 @@ fn since(object: &Value) -> Option<u64> {
 }
 
 /// The machines in the output of `lease-list`; `workspace` is the name of the workspace's folder, which
-/// starts the holders in it. A machine is named by `machine` or `name`, what is held by `claims`
+/// starts the holders in it. `tags` are a list of words. A machine is named by `machine` or `name`, what is held by `claims`
 /// (`{"svc-a": "shared"}`) or `resources` (`{"svc-a": {"mode": "shared", "since": "…"}}`). Example:
 /// {"machines": [{"machine": "lab1", "address": "…", "leases": []}]} -> [lab1, free].
 pub fn read(text: &str, workspace: &str) -> Result<Vec<Machine>, String> {
@@ -158,6 +168,7 @@ pub fn read(text: &str, workspace: &str) -> Result<Vec<Machine>, String> {
             name: field(row, &["machine", "name"]),
             address: field(row, &["address"]),
             about: field(row, &["usage", "description"]),
+            tags: words(row.get("tags")),
             taken: match () {
                 _ if holders.iter().any(whole) => Taken::Whole,
                 _ if !holders.is_empty() => Taken::Partly,
@@ -271,7 +282,12 @@ pub fn lines<'a>(
     for machine in machines {
         let open = folds.machine_open(&machine.name);
         lines.push(MachineLine::Machine(machine, open));
-        let about = [machine.address.as_str(), machine.about.as_str()];
+        let tags = machine.tags.join(i18n::text(language, ", "));
+        let about = [
+            machine.address.as_str(),
+            machine.about.as_str(),
+            tags.as_str(),
+        ];
         let about: Vec<&str> = about.into_iter().filter(|text| !text.is_empty()).collect();
         if open && !about.is_empty() {
             lines.push(MachineLine::About(about.join(" · ")));

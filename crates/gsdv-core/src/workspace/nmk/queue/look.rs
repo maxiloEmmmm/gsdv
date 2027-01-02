@@ -2,7 +2,9 @@
 //! the next jobs in the queue need. Only one goes on per workspace, and nothing else takes or gives back
 //! a machine for the queue. It changes no state of gsdv: what it did comes back as [`Found`].
 use crate::lease::Claims;
-use crate::nmk_ledger::{Job, JobState, Occupied, Placed, claims_of, machines_of, next};
+use crate::nmk_ledger::{
+    Job, JobState, Occupied, Placed, claims_of, machines_of, next, places_for,
+};
 use crate::verify::leases::Leases;
 use crate::verify::scene::Scene;
 use crate::workspace::nmk::EventSink;
@@ -191,21 +193,19 @@ pub(super) async fn look(ask: Ask, sink: &EventSink) -> Found {
 
 /// Take machines for the jobs whose turn it is.
 async fn give(ask: &Ask, machines: &mut Machines, found: &mut Found) {
-    let mut waiting: Vec<&Job> = Vec::new();
+    // Which machines do is asked anew each time: one may have come, gone or got another tag.
+    let mut open: Vec<Job> = Vec::new();
     for job in ask.jobs.iter().filter(|job| job.state == JobState::Waiting) {
-        let there = |place: &String| machines_of(place).all(|name| machines.now.contains_key(name));
-        if !job.places.iter().any(there) {
-            let names: Vec<&str> = machines.now.keys().map(String::as_str).collect();
-            let wanted = job.places.join("、");
-            let why = match names.is_empty() {
-                true => format!("没有测试机 {wanted}：一台都没有登记"),
-                false => format!("没有测试机 {wanted}：有 {}", names.join("、")),
-            };
-            found.refused.push((job.id.clone(), why));
-        } else if !ask.not_now.contains(&job.id) {
-            waiting.push(job);
+        match places_for(&job.places, &job.needs, &machines.now) {
+            Err(why) => found.refused.push((job.id.clone(), why)),
+            Ok(_) if ask.not_now.contains(&job.id) => {}
+            Ok(places) => open.push(Job {
+                places,
+                ..job.clone()
+            }),
         }
     }
+    let waiting: Vec<&Job> = open.iter().collect();
     let turn = next(&waiting, &machines.now, &machines.own);
     found.why.extend(turn.why);
     for given in turn.given {

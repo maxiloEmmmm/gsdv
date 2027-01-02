@@ -14,7 +14,16 @@ const SKILLS: [(&str, &str); 5] = [
 ];
 
 /// Lowercase words that start a code span in the skills without being an nmk command.
-const NOT_COMMANDS: [&str; 5] = ["c", "chmod", "k", "make", "mkdir"];
+const NOT_COMMANDS: [&str; 8] = [
+    "c",
+    "chmod",
+    "k",
+    "lease-list",
+    "make",
+    "mkdir",
+    "needs",
+    "tags",
+];
 
 /// One verb of the CLI: its sub-words (`spec edit`, `m stop`) and the flags HELP shows for it.
 #[derive(Default)]

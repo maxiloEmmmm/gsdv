@@ -7,6 +7,8 @@ require File.expand_path('tests/e2e/fixtures/fake_leases.rb')
 
 class QueueScene < NmkScene
   LABS = %w[lab1 lab2 lab3 lab4].freeze
+  # What the machines are; `tags` changes it.
+  TAGS = {'lab1' => %w[x86 ui], 'lab2' => %w[x86], 'lab3' => %w[x86 disk big]}.freeze
   # Each test: what it takes of a machine; "" is the whole one.
   TESTS = {'small' => 'svc-a:shared', 'alone' => 'svc-a', 'other' => 'svc-b', 'whole' => ''}.freeze
 
@@ -15,10 +17,12 @@ class QueueScene < NmkScene
 
   # The script of a test. It waits `<run_dir>/secs` seconds (0.2), and while `<run_dir>/wait` or
   # `<run_dir>/wait.<name>` is there; it fails while `<run_dir>/fail` is there; `uses/<machine>/<pid>` is there while it runs.
-  def self.script(name, takes)
+  # `needs` is what it asks of the machine, e.g. 'ui'.
+  def self.script(name, takes, needs = '')
     mode = takes.empty? ? 'x' : takes
     <<~SH
       #{takes.empty? ? '' : "# resources: #{takes}"}
+      #{needs.empty? ? '' : "# needs: #{needs}"}
       # minutes: 5
       base="$WORKSPACE/.."
       echo '{"test": "走一遍", "step": "开始"}'
@@ -58,12 +62,19 @@ class QueueScene < NmkScene
     @leases = File.join(@run_dir, 'leases')
     FileUtils.mkdir_p(@leases)
     File.write(File.join(@leases, 'state.json'), LABS.to_h { |lab| [lab, {}] }.to_json)
+    tags(TAGS)
     service = File.expand_path('tests/e2e/fixtures/fake_leases.rb')
     targets = %w[list acquire release take].map { |one| "lease-#{one}:\n\t@#{RbConfig.ruby} #{service} #{@leases} #{one}\n" }
     File.write(File.join(@workspace, 'Makefile'), targets.join)
     File.write(File.join(@workspace, '.git', 'info', 'exclude'), "/AGENTS.md\n/Makefile\n")
     File.write(File.join(@workspace, 'AGENTS.md'), "# Rules\n\n## gsdv\n\n测试机租约：工作区 Makefile（自带）\n#{LeaseGate::VERIFY_LINE}\n")
     @changes = {}
+  end
+
+  # What the machines are from now on. Example: tags('lab1' => ['ui']).
+  def tags(all)
+    File.write(File.join(@leases, 'tags.json.tmp'), all.to_json)
+    File.rename(File.join(@leases, 'tags.json.tmp'), File.join(@leases, 'tags.json'))
   end
 
   # Start a change for every K, with a commit in its worktree.
@@ -87,8 +98,11 @@ class QueueScene < NmkScene
     commit(tree(k), "src/#{k}.txt", "#{@works}\n")
   end
 
-  # `gsdv verify --as k ARGS`, as the K runs it in its worktree. Example: verify('k1', 'return', 't1').
+  # `gsdv verify --as k ARGS`, as the K runs it in its worktree; a run on named machines says why.
+  # Example: verify('k1', 'return', 't1').
   def verify(k, *args)
+    at = args.index('--machine') if args[0] == 'run'
+    args += ['--why', '只装在这里'] if at && !args[at + 1].include?('any')
     run('m1', {argv: args, as: k, tool: 'verify', dir: tree(k)})
   end
 

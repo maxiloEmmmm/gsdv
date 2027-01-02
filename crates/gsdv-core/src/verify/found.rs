@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 const ROOT: &str = "tests/e2e";
 /// Name of the script that puts the product there before the others run.
 const DEPLOY: &str = "deploy";
-/// How many lines at the top of a script may hold its `resources:` and `minutes:`.
+/// How many lines at the top of a script may hold its `resources:`, `needs:` and `minutes:`.
 const HEADER_LINES: usize = 20;
 /// Most bytes read for those.
 const HEADER_BYTES: u64 = 16 * 1024;
@@ -24,6 +24,8 @@ pub(super) struct Script {
     pub executable: bool,
     /// What it occupies, e.g. {svc-a: Shared}; None: it does not say, the whole machine.
     resources: Option<Claims>,
+    /// What the machine has to be, e.g. ["x86"].
+    needs: Vec<String>,
     /// Longest it may take; None: it does not say.
     pub minutes: Option<u64>,
 }
@@ -38,7 +40,7 @@ pub(super) struct Found {
 }
 
 impl Found {
-    /// The scripts as tests. What a deployment occupies counts for each: it runs before them.
+    /// The scripts as tests. What a deployment occupies and needs counts for each: it runs before them.
     /// Example: tasks.sh says svc-a:shared, deploy.sh svc-b -> tasks {svc-a: shared, svc-b:
     /// exclusive}; one of the two says nothing -> {} (the whole machine).
     pub fn listed(&self) -> Vec<Listed> {
@@ -54,6 +56,14 @@ impl Found {
             }
             Some(claims)
         };
+        let needs = |script: &Script| {
+            let mut needs = script.needs.clone();
+            let deploy = self.deploy.iter().flat_map(|deploy| &deploy.needs);
+            needs.extend(deploy.cloned());
+            needs.sort();
+            needs.dedup();
+            needs
+        };
         self.scripts
             .iter()
             .map(|script| Listed {
@@ -63,6 +73,7 @@ impl Found {
                     .into_iter()
                     .map(|(name, mode)| (name, mode.as_str().to_owned()))
                     .collect(),
+                needs: needs(script),
                 minutes: script.minutes,
             })
             .collect()
@@ -117,12 +128,17 @@ fn script(root: &Path, path: PathBuf) -> Option<Script> {
     }
     let name = path.strip_prefix(root).ok()?.with_extension("");
     let name = name.to_str()?.to_owned();
-    let (resources, minutes) = header(&path);
+    let Header {
+        resources,
+        needs,
+        minutes,
+    } = header(&path);
     Some(Script {
         name,
         path,
         executable,
         resources,
+        needs,
         minutes,
     })
 }
@@ -140,10 +156,27 @@ fn is_executable(_meta: &std::fs::Metadata) -> bool {
     false
 }
 
-/// What the comments at the top of a script say about it; what cannot be read says nothing.
-/// Example: "# resources: svc-a:shared\n# minutes: 10" -> ({svc-a: Shared}, 10); "// minutes: x"
-/// -> (None, None).
-fn header(path: &Path) -> (Option<Claims>, Option<u64>) {
+/// The words of a list a person wrote. Example: "x86, ui" -> [x86, ui]; "" -> [].
+pub(super) fn words(text: &str) -> Vec<String> {
+    let words = text.split([',', '，', '、']).map(str::trim);
+    let words = words.filter(|word| !word.is_empty());
+    words.map(str::to_owned).collect()
+}
+
+/// What the comments at the top of a script say about it.
+struct Header {
+    /// `resources:`, e.g. {svc-a: Shared}; None: it does not say.
+    resources: Option<Claims>,
+    /// `needs:`, e.g. ["x86"].
+    needs: Vec<String>,
+    /// `minutes:`, e.g. 10; None: it does not say.
+    minutes: Option<u64>,
+}
+
+/// Read them; what cannot be read says nothing.
+/// Example: "# resources: svc-a:shared\n# needs: x86\n# minutes: 10" -> {svc-a: Shared}, [x86], 10;
+/// "// minutes: x" -> nothing.
+fn header(path: &Path) -> Header {
     let mut bytes = Vec::new();
     if let Ok(file) = std::fs::File::open(path) {
         let _ = file.take(HEADER_BYTES).read_to_end(&mut bytes);
@@ -158,5 +191,9 @@ fn header(path: &Path) -> (Option<Claims>, Option<u64>) {
     };
     let resources = says("resources:").and_then(|text| parse_resources(&text).ok());
     let minutes = says("minutes:").and_then(|text| text.parse().ok());
-    (resources, minutes.filter(|minutes| *minutes > 0))
+    Header {
+        resources,
+        needs: words(&says("needs:").unwrap_or_default()),
+        minutes: minutes.filter(|minutes| *minutes > 0),
+    }
 }

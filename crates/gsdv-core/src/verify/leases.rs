@@ -64,6 +64,7 @@ impl Leases {
         let machines = machines.into_iter().map(|machine| {
             let occupied = Occupied {
                 off: machine.taken == Taken::Off,
+                tags: machine.tags,
                 held: machine.holders.into_iter().map(held).collect(),
             };
             (machine.name, occupied)

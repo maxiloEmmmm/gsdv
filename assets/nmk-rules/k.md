@@ -62,17 +62,19 @@ if has_task "$MACHINE" "$id"; then say '"result": "pass"'
 else say '"result": "fail", "reason": "任务不见了"'; fi
 ```
 
-存成 `tests/e2e/tasks.sh`，这个测试就叫 `tasks/重启后还在`；一个脚本可以有几个。别的语言写的一样，文件头写 `#!`，加上执行权限（`chmod +x`）才算脚本；用 `python3 xx.py` 这样的命令去跑，看不到步骤。开头两行注释写它占什么、最长几分钟，不写就是整台机器、30 分钟；部署脚本也要写。结果除了 pass、fail，还有 suspect（能用，可能变慢了，M 看数字定）和 broken（什么都没测到：部署没成、机器没了）。量到的数字也打一行，格式看 `"${GSDV_BIN:-gsdv}" verify --help`。
+存成 `tests/e2e/tasks.sh`，这个测试就叫 `tasks/重启后还在`；一个脚本可以有几个。别的语言写的一样，文件头写 `#!`，加上执行权限（`chmod +x`）才算脚本；用 `python3 xx.py` 这样的命令去跑，看不到步骤。开头的注释写它占什么、要什么样的机器、最长几分钟，不写就是整台机器、哪台都行、30 分钟；部署脚本也要写。结果除了 pass、fail，还有 suspect（能用，可能变慢了，M 看数字定）和 broken（什么都没测到：部署没成、机器没了）。量到的数字也打一行，格式看 `"${GSDV_BIN:-gsdv}" verify --help`。
 
-交之前先提交，再自己跑通：`"${GSDV_BIN:-gsdv}" verify --as kNN run tasks/重启后还在 --machine lab1`（排队、结果怎么来见「测试机」；本机的不带 `--machine`，当场跑完）。在提交好的代码上跑过，交付的就是这份代码，gsdv 直接用这次的结果，不再跑，所以同一份代码跑一次就够；跑完又改了代码就不算，提交后再跑一次。自己跑只用这条命令，不直接跑 `make verify-run`，也不从测试框架自己的入口跑：那样跑过的 gsdv 不知道，你交付后它还得再跑一遍。没过的用 `"${GSDV_BIN:-gsdv}" verify show 目录 测试`（工作区自带的是 `make verify-show RUN=…`）看停在哪一步。
+交之前先提交，再自己跑通：`"${GSDV_BIN:-gsdv}" verify --as kNN run tasks/重启后还在 --machine any`（排队、结果怎么来见「测试机」；本机的不带 `--machine`，当场跑完）。在提交好的代码上跑过，交付的就是这份代码，gsdv 直接用这次的结果，不再跑，所以同一份代码跑一次就够；跑完又改了代码就不算，提交后再跑一次。自己跑只用这条命令，不直接跑 `make verify-run`，也不从测试框架自己的入口跑：那样跑过的 gsdv 不知道，你交付后它还得再跑一遍。没过的用 `"${GSDV_BIN:-gsdv}" verify show 目录 测试`（工作区自带的是 `make verify-show RUN=…`）看停在哪一步。
 
 ## 测试机
 
 机器由 gsdv 统一排队、占用、归还，你不用自己申请租约，也不用看哪台空着。先看工作区 AGENTS.md `## gsdv` 里「测试机租约：」那一行：只在本机测试的没有测试机，不带 `--machine`。命令都在变更的 worktree 里跑：
 
-- **跑测试**：`"${GSDV_BIN:-gsdv}" verify --as kNN run 测试… --machine lab1`。先提交：跑的是提交，交上去就可以接着改代码。几台都行写 `--machine lab1,lab2`（谁先空用谁），要同时用两台写 `--machine lab1+lab2`：被测的写前面，测试里 `$MACHINE` 是 lab1，`$PEERS` 是 lab2。命令马上返回一个编号（如 t12）：轮到了 gsdv 占机器、跑、还机器，结果作为 [测试结束] 来信。一条命令一个编号、一封信，里面的测试都跑完才来。要先测完先看，就每个测试交一条：同一份代码在等同一台机器的，轮到时 gsdv 一起跑，照样只部署一次，谁先完谁先来信。
+- **跑测试**：`"${GSDV_BIN:-gsdv}" verify --as kNN run 测试… --machine any`：满足条件的机器里哪台先空用哪台；要同时用两台写 `any+any`，测试里 `$MACHINE` 是被测的那台，`$PEERS` 是另一台。先提交：跑的是提交，交上去就可以接着改代码。命令马上返回一个编号（如 t12）：轮到了 gsdv 占机器、跑、还机器，结果作为 [测试结束] 来信。一条命令一个编号、一封信，里面的测试都跑完才来。要先测完先看，就每个测试交一条：同一份代码在等同一台机器的，轮到时 gsdv 一起跑，照样只部署一次，谁先完谁先来信。
+- **要什么样的机器写在测试里，不写机器名**：脚本开头 `# needs: x86,ui`，用的词是机器清单里各台的 `tags`（`make -s lease-list` 看）；哪台都行就不写。条件只写测试真的要的：多写一个，能用的机器就少几台。没有合适的词，告诉 M 缺什么，由主对话给机器加上。
+- 只有这件事只能在某一台上验（比如现场就在那台上），才写 `--machine lab1 --why "原因"`，那样别的机器空着也轮不到你。文档里写着某台机器的，先看它要的是什么条件，写成 needs。
 - **交上去就不用管了**：不要等、不要反复查，也不要用等待工具留在这一轮。有别的可做就做；没有就说一句「t12 在排队」结束本轮，结果来了 M 会叫醒你。
-- **自己上机器**（看日志、调部署、跑没提交的代码）：`"${GSDV_BIN:-gsdv}" verify --as kNN borrow lab1 --minutes 30 [--resources svc-a:shared] 做什么`。轮到了给你，没轮到就等 [测试机] 来信，时间从拿到时算。借着的时候，上面「跑测试」那条命令当场就跑，没提交的代码也行。用完马上还：`"${GSDV_BIN:-gsdv}" verify --as kNN return 编号`。不够可以延一次：`"${GSDV_BIN:-gsdv}" verify --as kNN extend 编号 --minutes N`。到点没东西在跑 gsdv 就收回。能写成测试交上去的不要借。
+- **自己上机器**（看日志、调部署、跑没提交的代码）：`"${GSDV_BIN:-gsdv}" verify --as kNN borrow any --minutes 30 [--needs x86] [--resources svc-a:shared] 做什么`（非那台不可才把 any 换成机器名）。轮到了给你，没轮到就等 [测试机] 来信，时间从拿到时算。借着的时候，上面「跑测试」那条命令当场就跑，没提交的代码也行。用完马上还：`"${GSDV_BIN:-gsdv}" verify --as kNN return 编号`。不够可以延一次：`"${GSDV_BIN:-gsdv}" verify --as kNN extend 编号 --minutes N`。到点没东西在跑 gsdv 就收回。能写成测试交上去的不要借。
 - 估计会没过、要在现场看的，跑的时候加 `--keep 15`：没过就把机器留给你 15 分钟，看完就还。
 - 不要的测试（在排的、在跑的都行）也用还机器那条命令撤掉。又改了代码、旧的那次没用了，先撤掉它。
 - 占哪些资源写在测试脚本开头（`# resources:`），写准：写多了别人等你，写少了两个测试互相踩。排队先来先跑；后来的只有和前面排着的都不冲突才先跑。
@@ -96,11 +98,11 @@ else say '"result": "fail", "reason": "任务不见了"'; fi
 
 `--as kNN result TEXT --case ID1 证明 --case ID2 证明 … [--change C]`：一条 result 交齐 step 的全部 case，每条 case 正好一组，少一条就被拒（ID 可以是快照里标题后 ` {#k3f9}` 的 case ID `k3f9`、`STEP/ID` 或完整标题），TEXT 写行为，和 step 没写、你做的时候发现的边界各怎么处理：
 
-- `--run 测试 [--machine 机器]`：脚本里的一个测试（`tasks/重启后还在`）、整个脚本（只写 tasks）或一条命令（`"make unit"`，退出码 0 算过）。你在这份代码上用 `gsdv verify run` 跑过的，用那次的结果；没跑过的 gsdv 排队，在「目标分支 + 你的分支」上跑，同一台机器的一起跑，只部署一次。`--machine` 也可以写几台（`lab1,lab2`），不带就在本机跑。
+- `--run 测试 [--machine 机器]`：脚本里的一个测试（`tasks/重启后还在`）、整个脚本（只写 tasks）或一条命令（`"make unit"`，退出码 0 算过）。你在这份代码上用 `gsdv verify run` 跑过的，用那次的结果；没跑过的 gsdv 排队，在「目标分支 + 你的分支」上跑，能在同一台上跑的一起跑，只部署一次。在测试机上跑的写 `--machine any`（两台 `any+any`；交测试时写的是机器名就照原样写），不带就在本机跑。
 - `--ui "说明" [--evidence 文件]…`：UI 用例按项目实际情况自己验证，方式不限，不要求能反复跑，gsdv 不跑；说明里写怎么验的、看到什么。不是 UI 的不能用它。
 - `--note "说明"`：只靠读代码就能确认的。机器上的行为不能用它，gsdv 会拒。
 
-例：`--as k13 result "重启后任务还在" --case k3f9 --run tasks/重启后还在 --machine lab1 --case 7d2c --ui "打开首屏，列表里有刚建的任务" --case 55b0 --note "日志里只写编号，不写内容"`
+例：`--as k13 result "重启后任务还在" --case k3f9 --run tasks/重启后还在 --machine any --case 7d2c --ui "打开首屏，列表里有刚建的任务" --case 55b0 --note "日志里只写编号，不写内容"`
 
 交上去的都由 M 读代码验收，测试是不是真的在测那条 case 也看。step 一条 case 都没写时，`result TEXT` 不带 `--case`。
 

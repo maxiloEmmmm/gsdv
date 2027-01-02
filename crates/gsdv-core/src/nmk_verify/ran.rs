@@ -120,16 +120,22 @@ async fn kept(workspace: &Path, tree: &str) -> Vec<Record> {
 }
 
 /// What the last run of `test` on `machine` came to, when it may be delivered; "lab1,lab2" is either
-/// of them. A test that also failed on this very code is left for gsdv to run.
+/// of them, "any" each. A test that also failed on this very code is left for gsdv to run.
 /// Example: passed twice -> the later one; failed, then passed -> None.
 fn last(records: &[Record], test: &str, machine: Option<&str>) -> Option<CaseResult> {
     let runs: Vec<CaseResult> = records
         .iter()
         .filter(|record| match (record.machine.as_deref(), machine) {
-            (Some(ran), Some(machines)) => crate::verify::places(machines).any(|one| one == ran),
+            (Some(ran), Some(machines)) => {
+                crate::verify::places(machines).any(|one| crate::nmk_ledger::is_at(one, ran))
+            }
             (ran, machine) => ran == machine,
         })
-        .filter_map(|record| run::case_result(&record.report, test, &record.out))
+        .filter_map(|record| {
+            let result = run::case_result(&record.report, test, &record.out)?;
+            let machine = record.machine.clone();
+            Some(CaseResult { machine, ..result })
+        })
         .collect();
     if runs.iter().any(|result| result.verdict == Verdict::Fail) {
         return None;

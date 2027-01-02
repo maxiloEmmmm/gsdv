@@ -25,6 +25,9 @@ pub struct Machine {
     /// A short, coarse note on what it is for; usually absent.
     #[serde(default)]
     pub usage: Option<String>,
+    /// What tests can ask for (`needs`), in the project's words, e.g. ["x86"].
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// Registered machines by name, e.g. {"lab1": Machine{…}}.
@@ -324,7 +327,7 @@ impl Leases {
         Ok((json!({"machine": machine, "lease": reply}), true))
     }
 
-    /// Every registered machine with address, usage (only when set) and its leases, free ones
+    /// Every registered machine with address, usage and tags (only when set) and its leases, free ones
     /// too; leases on a machine no longer registered are listed with `registered: false`.
     /// Example: -> {"machines": [{"machine": "lab1", "address": "…", "leases": []}]}.
     pub fn list(&self, machines: &Machines) -> Value {
@@ -344,6 +347,9 @@ impl Leases {
                     .filter(|usage| !usage.trim().is_empty())
                 {
                     row["usage"] = json!(usage);
+                }
+                if !machine.tags.is_empty() {
+                    row["tags"] = json!(machine.tags);
                 }
                 row["leases"] = shown(name);
                 row

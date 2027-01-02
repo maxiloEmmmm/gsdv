@@ -74,7 +74,7 @@ pub use cmd::{Look, Texts, What};
 pub use lease::{LeaseEvent, LeaseSlot};
 pub use machines::MachineEvent;
 pub use nodes::{NmkInput, RoleChoice, StopM, WorkspaceNodes};
-pub(crate) use queue::{GateAsk, GateSaid, queue_gate};
+pub(crate) use queue::{Done, GateAsk, GateSaid, queue_gate};
 pub use spec_agent::{TOKEN_ENV as SPEC_TOKEN_ENV, spec_token};
 pub use workspace_env::{EnvDone, EnvState};
 

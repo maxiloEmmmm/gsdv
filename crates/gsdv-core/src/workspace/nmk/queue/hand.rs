@@ -55,8 +55,30 @@ pub struct GateAsk {
 pub enum GateSaid {
     /// What its job is at.
     At(RunAt),
-    /// It is over: the directory of the logs, what came of it or why it never ran.
-    Done(PathBuf, Result<Report, String>),
+    /// It is over.
+    Done(Done),
+}
+
+/// What came of a job of a change's tests.
+pub struct Done {
+    /// Where it ran, e.g. Some("lab1"); None: it got no machine.
+    pub place: Option<String>,
+    /// The directory of the logs.
+    pub out: PathBuf,
+    /// What came of it or why it never ran.
+    pub report: Result<Report, String>,
+}
+
+impl Done {
+    /// Of `job`, which ended with `report`.
+    fn new(job: &Job, report: Result<Report, String>) -> Self {
+        let out = job.tests().map(|tests| tests.out.clone());
+        Self {
+            place: job.place().map(str::to_owned),
+            out: out.unwrap_or_default(),
+            report,
+        }
+    }
 }
 
 impl Hands {
@@ -304,8 +326,7 @@ impl WorkspaceRuntime {
         let answers = &mut self.nmk_queue(index).hand.answers;
         if let Some(at) = answers.iter().position(|(one, _)| same(one, &job)) {
             let (one, report) = answers.remove(at);
-            let out = one.tests().map(|tests| tests.out.clone());
-            let _ = tell.send(GateSaid::Done(out.unwrap_or_default(), report));
+            let _ = tell.send(GateSaid::Done(Done::new(&one, report)));
             return;
         }
         let older = |one: &&Job| {
@@ -313,6 +334,8 @@ impl WorkspaceRuntime {
             one.gate().is_some()
                 && one.change == job.change
                 && one.places == job.places
+                // (Those of one delivery that need other machines are jobs of their own.)
+                && one.needs == job.needs
                 && command(one) == command(&job)
                 && !same(one, &job)
         };
@@ -338,7 +361,6 @@ impl WorkspaceRuntime {
         report: Result<Report, String>,
     ) {
         let hand = &mut self.nmk_queue(index).hand;
-        let out = job.tests().map(|tests| tests.out.clone());
         let at = hand
             .waiters
             .iter()
@@ -346,9 +368,7 @@ impl WorkspaceRuntime {
         match at {
             Some(at) => {
                 let waiter = hand.waiters.remove(at);
-                let _ = waiter
-                    .tell
-                    .send(GateSaid::Done(out.unwrap_or_default(), report));
+                let _ = waiter.tell.send(GateSaid::Done(Done::new(job, report)));
             }
             None => {
                 hand.answers

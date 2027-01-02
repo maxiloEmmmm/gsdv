@@ -408,8 +408,12 @@ pub enum Command {
         tree: String,
         /// The tests.
         tests: Vec<String>,
-        /// Where they may run, e.g. ["lab1", "lab2"].
+        /// Where they may run, e.g. ["any"] or ["lab1", "lab2"].
         places: Vec<String>,
+        /// What the tests need the machine to be, e.g. ["x86"].
+        needs: Vec<String>,
+        /// `--why`: why only the machines named do; None: the machine is left open.
+        only: Option<String>,
         /// What they take of a machine.
         claims: crate::lease::Claims,
         /// `--keep`: minutes the K keeps the machine when one did not pass; 0: none.
@@ -419,8 +423,10 @@ pub enum Command {
     },
     /// K (`gsdv verify borrow`): a machine for itself.
     Borrow {
-        /// Where, e.g. ["lab1"].
+        /// Where, e.g. ["any"].
         places: Vec<String>,
+        /// `--needs`: what the machine has to be, e.g. ["x86"].
+        needs: Vec<String>,
         /// What it takes of it.
         claims: crate::lease::Claims,
         /// For how long.

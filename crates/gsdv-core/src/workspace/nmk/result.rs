@@ -19,7 +19,7 @@ use crate::nmk_verify::{
 };
 use crate::verify::leases::Leases;
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// What a result needs checked in the background, e.g. c12's step cases.
 #[derive(Debug, Clone)]
@@ -166,7 +166,7 @@ async fn read_claims(check: &CaseCheck) -> Result<Vec<(String, NmkCaseClaim)>, S
         };
         if crate::nmk_spec::is_joint_case(&case.title) {
             return Err(format!(
-                "case {id} 是联合验收，不能用 --note：要真的装到一起跑过，用 --run 测试 [--machine 机器]，UI 用例用 --ui"
+                "case {id} 是联合验收，不能用 --note：要真的装到一起跑过，用 --run 测试 [--machine any]，UI 用例用 --ui"
             ));
         }
         let text = format!("{}\n{}", case.title, case.body);
@@ -404,7 +404,7 @@ impl WorkspaceRuntime {
             .flat_map(|delivery| delivery.verified.cases.iter())
             .filter_map(|(case, proof)| match proof {
                 NmkCaseProof::On { machine, .. } => Some((case.clone(), machine.clone())),
-                NmkCaseProof::Run(ran) => Some((case.clone(), ran.machine.clone()?)),
+                NmkCaseProof::Run(ran) => Some((case.clone(), ran.at()?.to_owned())),
                 _ => None,
             })
             .collect();
@@ -556,20 +556,15 @@ impl WorkspaceRuntime {
         if !runs.is_empty() {
             // The run is in the ledger before it starts; the result is recorded once it passes.
             self.nmk_verify_queue(index, change_id, run);
-            let machines: BTreeSet<&str> = runs
-                .iter()
-                .filter_map(|case| case.machine.as_deref())
-                .collect();
+            let machines = runs.iter().any(|case| case.machine.is_some());
             let taken = if run_before {
                 "其余的用你在这份代码上跑过的结果。"
             } else {
                 ""
             };
-            let held = if machines.is_empty() {
-                String::new()
-            } else {
-                let names = machines.into_iter().collect::<Vec<_>>().join("、");
-                format!("{names} 由 gsdv 排队、占用、归还。")
+            let held = match machines {
+                true => "测试机由 gsdv 排队、占用、归还。",
+                false => "",
             };
             return Ok(Out {
                 text: format!(

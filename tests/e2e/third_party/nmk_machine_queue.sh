@@ -10,6 +10,10 @@
 #           delivery waits for them and takes them over.
 # order     a whole machine is not overtaken by small tests that come later; two machines are taken together or not
 #           at all; `queue --first`.
+# any       `--machine any`: each test gets a free machine that has what it needs, the one with the fewest tags first, two
+#           at once as well; a need no machine has, or a machine named without a reason, is refused at once; a new
+#           tag counts at once; a borrowed one; one that waits for two machines lets its free one be used once, then it is
+#           kept for it, also when gsdv is killed meanwhile.
 # together  tests of one commit handed in one by one: deployed once when their turn comes on the same machine, each
 #           mailed when it is over, nobody in between overtaken, free machines used side by side; gsdv and the process
 #           that runs them killed meanwhile.
@@ -33,6 +37,7 @@ require File.expand_path('tests/e2e/fixtures/nmk_queue_scene.rb')
 E2eCases.declare({
   'run' => 'handed in, run, mailed, not run again, taken over by the delivery',
   'order' => 'whole machine not starved, two machines all or nothing, --first',
+  'any' => 'any machine that has what the test needs; two that wait let their free one be used once',
   'together' => 'one deployment for tests of one commit, each told when it is over',
   'split' => 'return, stop and cancel of tests that run together',
   'borrow' => 'borrow, run there uncommitted, extend once, return, overdue, --keep',
@@ -117,6 +122,73 @@ if E2eCases.run?('order')
     s.clean
   end
   puts 'ok order: the whole machine is not starved, two machines together or not at all, each by its name, --first'
+end
+
+if E2eCases.run?('any')
+  QueueScene.run('qany', ks: 4) do |s|
+    plain = ->(k, *args) { s.run('m1', {argv: args, as: k, tool: 'verify', dir: s.tree(k)}) }
+    s.commit(s.tree('k1'), 'tests/e2e/screen.sh', QueueScene.script('screen', 'svc-a', 'ui'))
+    s.commit(s.tree('k1'), 'tests/e2e/gpu.sh', QueueScene.script('gpu', 'svc-a', 'x86, gpu'))
+    row = plain.('k1', 'run', 'small', '--machine', 'lab1,lab2')
+    s.check(row['status'] == 1 && row['err'].include?('写死了机器「lab1,lab2」') && row['err'].include?('--machine any') && row['err'].include?('--why'), 'a machine named without a reason', row)
+    row = plain.('k1', 'run', 'gpu', '--machine', 'any')
+    s.check(row['status'] == 1 && row['err'].include?('没有机器同时有「gpu、x86」') && row['err'].include?('lab2（x86）') && row['err'].include?('lab4（没有标）'), 'what is missing, and what there is', row)
+    row = plain.('k1', 'run', 'screen', '--machine', 'any+any')
+    s.check(row['status'] == 1 && row['err'].include?('只有 1 台'), 'two are not there', row)
+    s.wait_for('none is in the queue') { s.jobs.empty? }
+    # The plain machine first, the one with the rare tag last.
+    File.write(s.flag('wait'), '')
+    plain.('k2', 'run', 'whole', '--machine', 'any')
+    plain.('k3', 'run', 'whole', '--machine', 'any')
+    s.wait_for('two run') { s.held.size == 2 }
+    s.check(s.held.keys.sort == %w[lab2 lab4], 'the fewest tags first', s.held)
+    plain.('k1', 'run', 'screen', '--machine', 'any')
+    s.wait_for('lab1 is taken') { s.held.key?('lab1') }
+    row = plain.('k4', 'run', 'whole', '--machine', 'any+any')
+    id = row['out'][/^(t\d+) /, 1]
+    s.check(s.state(id) == 'waiting' && s.held.size == 3, 'two at once wait while one is free', [row, s.held])
+    # That one goes to a later job once.
+    s.commit(s.tree('k1'), 'src/x.txt', "x\n")
+    plain.('k1', 'run', 'whole', '--machine', 'any')
+    s.wait_for('lab3 is used meanwhile') { s.held.key?('lab3') }
+    s.wait_for('noted') { s.jobs[id]['let_by'] == ['lab3'] }
+    File.delete(s.flag('wait'))
+    s.done(*s.jobs.keys)
+    pair = s.uses('begin').find { |one| one[4] }
+    s.check(pair && pair[0] != pair[4] && pair[1].end_with?("/#{id}"), 'two machines for it', s.uses('begin'))
+    # A tag given now counts now; what a K has borrowed is `any` too.
+    s.tags('lab4' => %w[x86 gpu])
+    row = plain.('k1', 'run', 'gpu', '--machine', 'any')
+    s.done(row['out'][/^(t\d+) /, 1])
+    s.check(s.uses('end').last.values_at(0, 2) == %w[lab4 gpu], 'on the one that has it now', s.uses('end').last)
+    row = plain.('k2', 'borrow', 'any', '--needs', 'gpu', '--minutes', '5', '看日志')
+    lent = row['out'][/lab4 借给你了（(t\d+)）/, 1]
+    s.check(lent, 'borrowed by what it has', row)
+    s.work('k2')
+    row = plain.('k2', 'run', 'small', '--machine', 'any')
+    s.check(row['out'].include?('"result":"pass"') && s.uses('end').last[0] == 'lab4', 'runs there at once', row)
+    plain.('k2', 'return', lent)
+    s.wait_for('given back') { s.held.empty? }
+    # lab1 is taken by somebody else: who wants it together with lab2 lets lab2 go once, then no more.
+    s.lease('acquire', 'lab1', 'ws/else')
+    %w[k1 k2 k3 k4].each { |k| s.work(k) }
+    pair = s.tests('k4', 'whole', on: 'lab1+lab2')
+    first = s.tests('k1', 'whole', on: 'lab2')
+    s.done(first)
+    second = s.tests('k2', 'whole', on: 'lab2')
+    sleep 2
+    s.check(s.state(second) == 'waiting' && s.held.keys == ['lab1'], 'kept for it now', s.held)
+    s.kill
+    s.start
+    sleep 2
+    s.check(s.state(second) == 'waiting' && s.held.keys == ['lab1'], 'also after a restart', s.held)
+    s.lease('release', 'lab1', 'ws/else')
+    s.done(pair, second)
+    order = s.uses('begin').last(2).map { |one| one[1][/t\d+/] }
+    s.check(order == [pair, second], 'its turn came first', order)
+    s.clean
+  end
+  puts 'ok any: a free machine that has what is needed, plain ones first; refused at once with the reason; two that wait let one go once'
 end
 
 if E2eCases.run?('together')
@@ -389,7 +461,7 @@ if E2eCases.run?('chaos')
   QueueScene.run('qchaos', ks: 4) do |s|
     s.fault(odds: 0.2)
     File.write(s.flag('secs'), '1')
-    places = ['lab1', 'lab1,lab2', 'lab2+lab3', 'lab3,lab4', 'lab1,lab2,lab3,lab4', 'lab4']
+    places = ['any', 'any', 'any+any', 'lab1', 'lab1,lab2', 'lab2+lab3', 'lab3,lab4', 'lab1,lab2,lab3,lab4', 'lab4']
     handed = []
     rounds.times do |round|
       4.times do |at|

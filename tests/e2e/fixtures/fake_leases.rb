@@ -7,6 +7,7 @@
 #                      {"late": true}              an acquire takes and then fails
 #                      {"odds": 0.2}               each request fails that often, an acquire half of
 #                                                  these times after it took
+#   <dir>/tags.json    {"lab1": ["x86"]}           what `list` says the machines are
 # Example: MACHINE=lab1 HOLDER=ws/gsdv/t1 RESOURCES=svc-a:shared INFO='{}' ruby fake_leases.rb DIR acquire
 require 'json'
 require 'time'
@@ -52,8 +53,9 @@ module FakeLeases
       if fails
         said = 'the lease service does not answer'
       elsif what == 'list'
+        tags = JSON.parse(File.read(File.join(dir, 'tags.json'))) rescue {}
         rows = now.map do |name, holders|
-          {machine: name, address: name, leases: holders.map { |who, one| {info: one['info'].merge('holder' => who), claims: one['claims'], since: one['since']} }}
+          {machine: name, address: name, tags: tags[name].to_a, leases: holders.map { |who, one| {info: one['info'].merge('holder' => who), claims: one['claims'], since: one['since']} }}
         end
         puts JSON.generate(machines: rows)
         ok = true

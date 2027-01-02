@@ -125,6 +125,10 @@ pub struct CaseResult {
     /// Directory of the run's logs and report, for `gsdv verify show`.
     #[serde(default)]
     pub out: String,
+    /// The machine it ran on, e.g. Some("lab2") for a test handed in for "any"; None: this computer, or
+    /// it did not get that far.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 impl CaseResult {
@@ -147,6 +151,7 @@ impl CaseResult {
                 })
                 .collect(),
             out: out.to_string_lossy().into_owned(),
+            machine: None,
         }
     }
 
@@ -159,6 +164,7 @@ impl CaseResult {
             ms: 0,
             numbers: Vec::new(),
             out: out.to_string_lossy().into_owned(),
+            machine: None,
         }
     }
 
@@ -200,9 +206,16 @@ impl CaseResult {
 }
 
 impl Ran {
-    /// The test and where it runs, e.g. "tasks/重启后还在（lab1）"; on this computer only its name.
+    /// The machine it ran on, before that the one named. Example: "any", which got lab2 -> Some("lab2").
+    pub fn at(&self) -> Option<&str> {
+        let ran = self.result.as_ref();
+        let ran = ran.and_then(|ran| ran.machine.as_deref());
+        ran.or(self.machine.as_deref())
+    }
+
+    /// The test and where it ran or runs, e.g. "tasks/重启后还在（lab1）"; on this computer only its name.
     pub fn name(&self) -> String {
-        match &self.machine {
+        match self.at() {
             Some(machine) => format!("{}（{machine}）", self.test),
             None => self.test.clone(),
         }
@@ -443,7 +456,7 @@ pub fn resolve(
         .collect();
     if !missing.is_empty() {
         return Err(format!(
-            "缺 {} 的验证方式：一条 result 交齐全部 case，每条 case 用 --case ID 加 --run 测试 [--machine 机器]、--ui \"怎么看的，看到什么\"（只给 UI 用例）或 --note \"说明\" 之一交付。这个 step 的 case：{}。没过或没法验的不要交付：没做到就接着做，卡在别人那里用 `depend` 或 `ask`",
+            "缺 {} 的验证方式：一条 result 交齐全部 case，每条 case 用 --case ID 加 --run 测试 [--machine any]、--ui \"怎么看的，看到什么\"（只给 UI 用例）或 --note \"说明\" 之一交付。这个 step 的 case：{}。没过或没法验的不要交付：没做到就接着做，卡在别人那里用 `depend` 或 `ask`",
             missing.join("、"),
             listing()
         ));

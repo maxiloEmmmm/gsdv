@@ -9,7 +9,7 @@
 #      same delivery passing lands;
 #   3. `--ui TEXT --evidence FILE` runs nothing and goes to M review (the N gets nothing) with what the
 #      K says and the file as gsdv keeps it, M accepts and it lands;
-#   4. `--note` for the lab1 case is refused naming `--machine lab1`; a `--note` for a plain case
+#   4. `--note` for the lab1 case is refused naming lab1; a `--note` for a plain case
 #      goes to M, M returns it, the K reads why, the next round with `--run` lands;
 #   5. AGENTS.md `## gsdv` and the Makefile include of .gsdv/lease.mk that gsdv writes into the
 #      user's checkout (pitfall 38) stay out of the K's branch (even with `git add -A`) and of
@@ -129,7 +129,7 @@ begin
 
   # 4. --note: refused for the lab1 case; for a plain case M returns it, then --run lands.
   row = result.('k3', lab, '--case', 'c003', '--note', '本地看过')
-  check.(row['status'] != 0 && row['err'].include?('--machine lab1'), 'note for a machine case refused, naming --machine lab1', row)
+  check.(row['status'] != 0 && row['err'].include?('测试机 lab1') && row['err'].include?('--machine any'), 'note for a machine case refused, naming lab1', row)
   scene.commit(tree.(d), 'src/d.txt', "d\n")
   row = result.('k4', d, '--case', 'c004', '--note', '读代码确认')
   check.(row['status'].zero?, '--note delivery', row)

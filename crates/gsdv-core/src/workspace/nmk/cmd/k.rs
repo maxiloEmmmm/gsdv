@@ -95,13 +95,14 @@ pub(super) fn handle(
         Command::HandIn { .. } => queue::hand_in(rt, caller, &k, command, later),
         Command::Borrow {
             places,
+            needs,
             claims,
             minutes,
             why,
             change,
         } => {
             let change = k_change(rt, caller, &k, change.as_deref())?;
-            let borrow = queue::borrowed(&k, &change, places, claims, minutes, why);
+            let borrow = queue::borrowed(&k, &change, places, needs, claims, minutes, why);
             queue::wait(rt, caller, borrow, later)
         }
         Command::Extend { job, minutes } => queue::extend(rt, caller, &k, &job, minutes),

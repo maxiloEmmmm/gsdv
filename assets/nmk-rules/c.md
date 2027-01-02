@@ -72,10 +72,16 @@
 
 - **测试机租约**：`"${GSDV_BIN:-gsdv}" lease setup gsdv`（用 gsdv 的租约：写 `.gsdv/lease.mk` 并 include 进工作区 Makefile）或 `"${GSDV_BIN:-gsdv}" lease setup local`（只在本机测试）；或者和用户把工作区 Makefile 自己的四个 `lease-*` 目标（acquire、release、take、list）写好。
 - **测试怎么跑**：K 交的测试由 gsdv 自己跑，要定它怎么跑。没有自己的测试框架就用 gsdv 自带的，用例全是 UI 的也选它：`"${GSDV_BIN:-gsdv}" verify setup gsdv`（跑项目 `tests/e2e/` 里的脚本，或一条命令，什么都不用装）。有框架的，和用户在工作区 Makefile 里写好三个目标，一行一个 JSON 对象，别的行算日志：
-  - `make -s verify-list DIR=代码目录`：每个测试一行 `{"name": "重启后还在", "resources": {"svc-a": "exclusive"}, "minutes": 3}`；名字里不能有逗号，不写 resources 就是整台机器，不写 minutes 就是 30 分钟。
+  - `make -s verify-list DIR=代码目录`：每个测试一行 `{"name": "重启后还在", "resources": {"svc-a": "exclusive"}, "needs": ["x86"], "minutes": 3}`；名字里不能有逗号，不写 resources 就是整台机器，不写 minutes 就是 30 分钟；needs 是机器要满足的条件，不写就是哪台都行。
   - `make -s verify-run DIR=… TESTS=名字,名字 MACHINE=机器或空 PEERS=别的机器或空 HOLDER=持有人 OUT=目录`：部署一次，每个测试跑一次，一个没过别的照跑，一个测试完了马上打它的结果。机器 gsdv 已经占好，不再申请。要同时用几台的测试，`MACHINE` 是被测的那台，`PEERS` 是别的，用逗号隔开。打印步骤、数字、结果，格式同 `"${GSDV_BIN:-gsdv}" verify --help` 里脚本打的行；开始部署打 `{"stage": "deploy"}`，最后打 `{"end": true, "run": "r81"}`。跑完了就退出 0，有测试没过也一样；没跑完才非零。
   - `make -s verify-show RUN=r81 [TEST=…] [STEP=…]`：给 agent 看一次运行的细节，格式不限。
 
 测试机由 gsdv 排队：`queue` 看谁在跑、谁在等。用户说某件事急，`queue --first 编号` 提到最前；用户要用全部机器或要停下来，`queue --stop`（在跑的停掉、机器还掉，之后从头再跑），好了 `queue --go`。借给 K 的机器不受影响。
 
 用 gsdv 的租约时，测试机由你登记：和用户确认后把每台的名字和地址写进工作区的 `.gsdv/machines.json`，如 `{"lab1": {"address": "192.0.2.10"}}`；用户说了用途才加一个粗略的 `"usage"`。
+
+**等的是满足条件的机器，不是某一台**：每台机器有 `"tags"`（它是什么、能做什么，如 `["x86", "ui"]`，词由项目定），每个测试有 `needs`，gsdv 在 tags 含有全部 needs 的机器里挑空的，tags 少的先用。
+
+- tags 由你和用户定：用 gsdv 的租约时写在 `.gsdv/machines.json`，用工作区自己的由 `lease-list` 给每台打印 `"tags"`。测试要的条件才值得写，每台都有的不用写。K 说缺哪个词，核实了就加上。
+- 派活、写常设事实和需求文档时只写条件（「要 x86 的机器」「要能起 svc-a 的机器」），不写机器名，也不把某台划给谁。看到已有的写着机器名，改成条件。真的只能在某一台上的，写明原因。
+- 都在等同一台、别的却空着：看 `queue` 里写着「只能在这」的，能改成条件的就改。

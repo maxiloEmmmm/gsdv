@@ -22,6 +22,8 @@
 #            code on main is no question.
 # unknown    a machine that is not registered, then a test no script prints, then no script and no command:
 #            the case is not tested, the mail names those there are and nothing counts towards the three.
+# needs      `--machine any`: of three tests handed in together the two that need nothing special run on the machine
+#            with fewer tags, the one that needs `ui` on the one that has it, at the same time; the M reads where.
 # make       the workspace's own verify-* targets: a name they do not list is not tested, naming theirs, and what
 #            passed beside it is not run again; one pass and one fail; fixed, accepted, landed.
 # Example: sh tests/e2e/third_party/nmk_run_tests.sh [gsdv binary]
@@ -39,6 +41,7 @@ E2eCases.declare({
   'ran' => 'what the K ran on the delivered code is taken; the rest gsdv runs',
   'ui' => '--ui with evidence: nothing run, M reads, file kept',
   'unknown' => 'no such machine, test or command: not tested, the mail names those there are, not counted',
+  'needs' => '--machine any: each test on a machine that has what it needs, side by side',
   'make' => 'the workspace\'s verify-* targets: unknown name, one pass and one fail, landed'
 })
 
@@ -54,7 +57,7 @@ if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
       File.write(wait, '')
       reply = s.run('m1', {argv: ['result', 'done', '--case', 'c001', *s.on_lab1('tasks/重启后还在'), '--case', 'a002', *s.on_lab1('tasks/重名被拒绝'),
                                   '--case', 'a003', *s.on_lab1('page/首屏'), '--change', a], as: 'k1'})
-      s.check(reply['status'].zero? && reply['out'].include?('3 条测试') && reply['out'].include?('lab1 由 gsdv 排队、占用、归还'), 'the reply', reply)
+      s.check(reply['status'].zero? && reply['out'].include?('3 条测试') && reply['out'].include?('测试机由 gsdv 排队、占用、归还'), 'the reply', reply)
       s.said(a, '验证 gate running')
       s.said(a, 'lab1 · 1/3 · tasks/重启后还在：重启')
       s.check(s.lab1 == {'workspace/gsdv/t1' => {'svc-a' => 'exclusive', 'svc-b' => 'shared'}}, 'lab1 is held for what the scripts name', s.lab1)
@@ -248,6 +251,25 @@ if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
       puts 'ok unknown: no such machine, test or command: not tested, the mail names those there are, none counted'
     end
   end
+end
+
+if E2eCases.run?('needs')
+  RunScene.run('runneeds', steps: {'sa0001' => 'Alpha'}, cases: {'sa0001' => %w[a002 a003]}) do |s|
+    a = s.begin_change('sa0001', 'k1')
+    File.write(File.join(s.workspace, '.gsdv', 'machines.json'), {lab1: {address: 'lab1', tags: ['x86']}, lab2: {address: 'lab2', tags: %w[x86 ui]}}.to_json)
+    s.commit(s.tree(a), 'tests/e2e/page.sh', "# needs: ui\n#{PAGE}")
+    File.write(File.join(s.run_dir, 'wait'), '')
+    any = ->(test) { ['--run', test, '--machine', 'any'] }
+    s.deliver('k1', a, 'c001' => any.('tasks/重启后还在'), 'a002' => any.('tasks/重名被拒绝'), 'a003' => any.('page'))
+    page = s.wait_for('page ran beside') { Dir.glob(File.join(s.nmk_dir, 'evidence', a, 'r*', '*', 'page-runs')).first }
+    s.check(s.lines(File.dirname(page), 'deploys')[0].start_with?('lab2 ') && s.lab1.size == 1, 'the one that needs ui on lab2, the others on lab1', s.lab1)
+    File.delete(File.join(s.run_dir, 'wait'))
+    s.pending_round(a)
+    text = s.json('m1', ['inbox'])['mail'].find { |one| one['kind'] == 'review' }['text']
+    s.check(text.match?(/--run page（lab2）：通过/) && text.match?(/重启后还在（lab1）：通过/) && text.match?(/重名被拒绝（lab1）：通过/), 'm1 reads where', text)
+    s.land(a)
+  end
+  puts 'ok needs: each test on a machine that has what it needs, at the same time; the M reads where'
 end
 
 if E2eCases.run?('make')

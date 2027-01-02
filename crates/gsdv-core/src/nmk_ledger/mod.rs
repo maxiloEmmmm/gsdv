@@ -16,6 +16,7 @@ mod doc_seen;
 mod done;
 mod error;
 mod file;
+mod fit;
 mod joint;
 mod mail;
 mod name;
@@ -48,6 +49,7 @@ pub use doc_seen::{DocDiff, DocRead, DocSeen, DocsRead, at_or_below, doc_parent}
 pub use done::Finished;
 pub use error::LedgerError;
 pub use file::{DoneWritten, LedgerFile, LedgerWrite};
+pub use fit::{is_at, is_open, places_for};
 pub use joint::{JointMoved, JointWait, short_step};
 pub use mail::{MInbox, Mail, MailKind, Wake};
 pub use ns::{FIRST_NS, NewNs, Ns, main_agent_id};

@@ -5,7 +5,7 @@
 use super::{Caller, Handled, Later, Out, refuse};
 use crate::lease::Claims;
 use crate::nmk_cli::Command;
-use crate::nmk_ledger::{Borrow, Job, JobState, JobTests, Ledger, Told, Work, ids_of};
+use crate::nmk_ledger::{Borrow, Job, JobState, JobTests, Ledger, Told, Work, ids_of, is_at};
 use crate::workspace::nmk::WorkspaceRuntime;
 use serde_json::json;
 use std::path::PathBuf;
@@ -18,6 +18,9 @@ fn job(k: &str, change: &str, places: Vec<String>, claims: Claims, work: Work) -
         k: Some(k.to_owned()),
         at: 0,
         places,
+        needs: Vec::new(),
+        only: None,
+        let_by: Vec::new(),
         claims,
         work,
         state: JobState::Waiting,
@@ -34,6 +37,7 @@ pub(super) fn borrowed(
     k: &str,
     change: &str,
     places: Vec<String>,
+    needs: Vec<String>,
     claims: Claims,
     minutes: u64,
     why: String,
@@ -44,7 +48,9 @@ pub(super) fn borrowed(
         extended: false,
         told: Told::Nothing,
     };
-    job(k, change, places, claims, Work::Borrow(borrow))
+    let mut job = job(k, change, places, claims, Work::Borrow(borrow));
+    job.needs = needs;
+    job
 }
 
 /// Put `job` into the queue; its K is answered once that is on disk and the machines were looked at.
@@ -83,6 +89,8 @@ pub(super) fn hand_in(
         tree,
         tests,
         places,
+        needs,
+        only,
         claims,
         keep,
         change,
@@ -109,7 +117,9 @@ pub(super) fn hand_in(
         keep,
         gate: None,
     };
-    let job = job(k, &change, places, claims, Work::Tests(Box::new(tests)));
+    let mut job = job(k, &change, places, claims, Work::Tests(Box::new(tests)));
+    job.needs = needs;
+    job.only = only;
     wait(rt, caller, job, later)
 }
 
@@ -187,7 +197,7 @@ pub(super) fn extend(
     })
 }
 
-/// Whether K `k` has one of `places` borrowed now, for its `gsdv verify run --machine` there.
+/// Whether K `k` has one of `places` ("any" is each) borrowed now, for its `gsdv verify run --machine` there.
 /// Example: lab1 borrowed as t13 -> {"job": "t13", "place": "lab1", "holder": "ws/gsdv/t13"}.
 pub(super) fn has(rt: &WorkspaceRuntime, caller: &Caller, k: &str, places: &[String]) -> Handled {
     let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
@@ -199,7 +209,7 @@ pub(super) fn has(rt: &WorkspaceRuntime, caller: &Caller, k: &str, places: &[Str
         );
         let place = job
             .place()
-            .filter(|place| held && places.iter().any(|one| one == place))?;
+            .filter(|place| held && places.iter().any(|one| is_at(one, place)))?;
         (job.k.is_some() && mine.contains(job.change.as_str())).then(|| {
             json!({"job": job.id, "place": place,
                 "holder": rt.nmk_queue_holder(caller.index, &job.id)})
@@ -246,7 +256,9 @@ fn row(rt: &WorkspaceRuntime, index: usize, job: &Job, open: &[&Job]) -> String 
         // Everything was returned; it still has to end.
         None => (job.id.clone(), job.purpose()),
     };
-    format!("{ids} {purpose} · {at}（{minutes} 分钟）")
+    let only = job.only.as_ref();
+    let only = only.map_or(String::new(), |why| format!(" · 只能在这：{why}"));
+    format!("{ids} {purpose} · {at}（{minutes} 分钟）{only}")
 }
 
 /// `queue`: what has a machine, then what waits, in the order of the queue.

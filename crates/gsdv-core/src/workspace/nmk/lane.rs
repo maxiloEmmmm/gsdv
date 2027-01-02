@@ -1066,7 +1066,7 @@ impl WorkspaceRuntime {
         };
         let m = change.m.clone();
         let text = format!(
-            "{why}\n要不要再跑测试由你定：不用就 `gsdv nmk continue {change_id}`，直接合入；要就 `gsdv nmk continue {change_id} --run 测试 [--machine 机器]`，可以几个，别的变更的测试也行，过了自动合入，没过退回给 K。"
+            "{why}\n要不要再跑测试由你定：不用就 `gsdv nmk continue {change_id}`，直接合入；要就 `gsdv nmk continue {change_id} --run 测试 [--machine any]`，可以几个，别的变更的测试也行，过了自动合入，没过退回给 K。"
         );
         let now = crate::file_sink::now_ms();
         let _ = ledger.append_mail(&m, None, MailKind::LandHeld, &text, now);

@@ -102,20 +102,14 @@ pub fn refusal(
     machines: &BTreeSet<String>,
     before: Option<&str>,
 ) -> Option<String> {
-    let (machine, why) = match before {
-        Some(machine) => (
-            machine,
-            format!("case {case} 在这个变更里已经在 {machine} 上验过"),
-        ),
+    let why = match before {
+        Some(machine) => format!("case {case} 在这个变更里已经在 {machine} 上验过"),
         None => {
             let machine = named(text, machines)?;
-            (
-                machine,
-                format!("case {case} 写的是测试机 {machine} 上的行为"),
-            )
+            format!("case {case} 写的是测试机 {machine} 上的行为")
         }
     };
     Some(format!(
-        "{why}，不能用 --note：写成能反复跑的测试，用 `--case {case} --run 测试 --machine {machine}` 交付；是 UI 用例就用 `--case {case} --ui \"怎么看的，看到什么\"`"
+        "{why}，不能用 --note：写成能反复跑的测试，用 `--case {case} --run 测试 --machine any` 交付；是 UI 用例就用 `--case {case} --ui \"怎么看的，看到什么\"`"
     ))
 }

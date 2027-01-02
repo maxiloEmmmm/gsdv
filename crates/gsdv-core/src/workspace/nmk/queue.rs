@@ -20,13 +20,13 @@ mod watch;
 use super::*;
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_ledger::{
-    Borrow, Job, JobState, Ledger, MailKind, Placed, Stop, Told, Work, ids_of, tests_of,
+    Borrow, Job, JobState, Ledger, MailKind, Placed, Stop, Told, Work, ids_of, is_open, tests_of,
 };
 use crate::nmk_machines::{Machines, Wait};
 use crate::nmk_verify::{CaseResult, Keep};
 use crate::verify::scene::{Ended, Part, RunnerJob, Scene};
 use crate::verify::{Report, TestReport, Verdict};
-pub(crate) use hand::{GateAsk, GateSaid};
+pub(crate) use hand::{Done, GateAsk, GateSaid};
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -145,8 +145,12 @@ fn told(
         out.display()
     ));
     if results.iter().all(|(_, result)| result.delivers()) {
+        let machine = match job.places.iter().find(|place| is_open(place)) {
+            Some(open) => open,
+            None => place,
+        };
         text.push_str(&format!(
-            "\n交付的就是这份代码时直接用这次的结果：result 里写 `--run 测试 --machine {place}`，gsdv 不再跑。"
+            "\n交付的就是这份代码时直接用这次的结果：result 里写 `--run 测试 --machine {machine}`，gsdv 不再跑。"
         ));
     }
     text
@@ -539,7 +543,11 @@ impl WorkspaceRuntime {
     /// back.
     fn nmk_queue_given(&mut self, index: usize, given: Placed) {
         let Placed {
-            id, place, riders, ..
+            id,
+            place,
+            riders,
+            past,
+            ..
         } = given;
         let id = id.as_str();
         let now = crate::file_sink::now_ms();
@@ -560,6 +568,7 @@ impl WorkspaceRuntime {
             Work::Tests(_) => None,
         };
         job.run += 1;
+        job.let_by.clear();
         job.state = JobState::Held {
             place: place.clone(),
             since: now,
@@ -583,6 +592,15 @@ impl WorkspaceRuntime {
             }
         }
         self.nmk_queue_logs(index, id);
+        // Who let it go first does so once for each machine.
+        for (waits, machine) in past {
+            if let Ok(ledger) = self.nmk_queue_edit(index)
+                && let Some(one) = ledger.job_mut(&waits)
+                && one.state == JobState::Waiting
+            {
+                one.let_by.push(machine);
+            }
+        }
         for rider in riders {
             let waits = |one: &&Job| one.state == JobState::Waiting && one.goes_with(&job);
             let ledger = self.nmk_ledger(index).ok();
@@ -592,6 +610,7 @@ impl WorkspaceRuntime {
             };
             rider.state = job.state.clone();
             rider.rides = Some(id.to_owned());
+            rider.let_by.clear();
             self.nmk_queue_note(
                 index,
                 &rider,
@@ -922,9 +941,9 @@ impl WorkspaceRuntime {
             JobState::Waiting => {
                 let stopped = self.nmk_ledger(index).is_ok_and(|one| one.queue_stopped);
                 let why = match why {
-                    _ if stopped => format!("{}（队列停着）", job.machines().join("、")),
+                    _ if stopped => format!("{}（队列停着）", job.wanted()),
                     Some(why) => why,
-                    None => job.machines().join("、"),
+                    None => job.wanted(),
                 };
                 (format!("等 {why}"), true)
             }
@@ -981,7 +1000,10 @@ impl WorkspaceRuntime {
             let why = self.nmk_queue_at(index, job).0;
             match rows.last_mut() {
                 Some((jobs, known))
-                    if *known == why && jobs[0].places == job.places && jobs[0].goes_with(job) =>
+                    if *known == why
+                        && jobs[0].places == job.places
+                        && jobs[0].needs == job.needs
+                        && jobs[0].goes_with(job) =>
                 {
                     jobs.push(job);
                 }
