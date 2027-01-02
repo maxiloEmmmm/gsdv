@@ -1,10 +1,10 @@
 //! The process that runs the tests of one job on the machine gsdv took for it: `gsdv verify runner
 //! DIR FD`, started by gsdv only. It tests the commit in a checkout of its own, keeps the results for
-//! the deliveries of that code, and puts down what came of it ([`super::scene`]). It neither takes nor
+//! the deliveries of that code, or builds what they need ([`super::build`]), and puts down what came of it ([`super::scene`]). It neither takes nor
 //! gives back a machine, and goes on when gsdv ends.
 use super::parts::Parts;
 use super::scene::{Ended, RunnerJob, Scene};
-use super::{Ask, By, Heard, Progress, Report, Verdict, line, saved};
+use super::{Ask, By, Heard, Progress, Report, Verdict, build, line, saved};
 use crate::nmk_runs::Checkout;
 use crate::nmk_verify::ran;
 use std::fs::File;
@@ -14,7 +14,7 @@ use std::time::Duration;
 
 /// How often it looks whether gsdv wants it to end, and the least time between two words on what it is
 /// at.
-const EVERY: Duration = Duration::from_millis(500);
+pub(super) const EVERY: Duration = Duration::from_millis(500);
 
 /// Start the process of a run (inside the tokio runtime) with the locked `lock`, which it keeps until it ends; its words go to
 /// `log`. Example: t12 -> `gsdv verify runner …/queue/t12 9`, in a session of its own.
@@ -100,12 +100,17 @@ pub(super) fn main(dir: &str, fd: &str) -> i32 {
 /// Check the commit out, run the tests, keep their results. What keeps them from running is told of
 /// each of them. Example: deploy failed -> every test Broken.
 async fn run(scene: &Scene, job: &RunnerJob) -> Ended {
-    scene.say(&format!("{} · 准备代码", job.machine));
+    let builds = !job.build_for.is_empty();
+    scene.say(&match builds {
+        true => "取代码".to_owned(),
+        false => format!("{} · 准备代码", job.machine),
+    });
     let broken = |why: &str| {
         let report = line::Collector::default().finish(&job.tests, (Verdict::Broken, why), 0);
         Ended {
             stopped: false,
             report,
+            unbuilt: builds.then(|| why.to_owned()),
         }
     };
     let Some(base) = crate::nmk_worktree::workspace_dir(&job.workspace) else {
@@ -120,14 +125,28 @@ async fn run(scene: &Scene, job: &RunnerJob) -> Ended {
         workspace: job.workspace.clone(),
         dir: checkout.tree.clone(),
         tests: job.tests.clone(),
-        machine: Some(job.machine.clone()),
+        machine: (!builds).then(|| job.machine.clone()),
         holder: job.holder.clone(),
         out: job.out.clone(),
+        prepared: job.prepared.clone(),
         marker: checkout.marker.clone(),
     };
+    if builds {
+        let (stopped, unbuilt) = build::run(scene, &ask, &job.build_for).await;
+        checkout.remove().await;
+        return Ended {
+            stopped,
+            report: Report::default(),
+            unbuilt,
+        };
+    }
     let (stopped, report) = tests(scene, job, &ask).await;
     let ended = match report {
-        Ok(report) => Ended { stopped, report },
+        Ok(report) => Ended {
+            stopped,
+            report,
+            unbuilt: None,
+        },
         Err(why) => Ended {
             stopped,
             ..broken(&why)

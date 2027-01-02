@@ -50,24 +50,53 @@ class QueueScene < NmkScene
     SH
   end
 
+  # The workspace's own targets. `verify-prepare` builds what the tests `a`, `b` and `c` need: a file for each that holds
+  # the commit. It waits while `<run_dir>/wait.build` is there and fails while `<run_dir>/fail.build` is there. A run
+  # that does not find what it needs builds it itself, which `uses('self')` tells.
+  OWN = <<~'MAKE'
+    LOG := $(CURDIR)/..
+    HEAD = $$(git -C "$(DIR)" rev-parse HEAD)
+    EACH = for t in $$(echo "$(TESTS)" | tr , ' '); do
+    verify-list:
+    	@for t in a b c; do echo "{\"name\": \"$$t\", \"resources\": {\"svc-a\": \"exclusive\"}, \"needs\": [\"x86\"]}"; done
+    verify-prepare:
+    	@echo "build $(TESTS) $(MACHINES)" >> "$(LOG)/uses.log"
+    	@echo '{"stage": "compile"}'
+    	@while [ -f "$(LOG)/wait.build" ]; do sleep 0.1; done
+    	@if [ -f "$(LOG)/fail.build" ]; then echo 'error: no such symbol'; exit 2; fi
+    	@$(EACH) echo "$(HEAD)" > "$(PREPARED)/$$t"; done
+    verify-run:
+    	@$(EACH) \
+    	  if [ "$$(cat "$(PREPARED)/$$t")" != "$(HEAD)" ]; then echo "self $$t" >> "$(LOG)/uses.log"; fi; \
+    	  echo "begin $(MACHINE) $(HOLDER) $$t" >> "$(LOG)/uses.log"; \
+    	  while [ -f "$(LOG)/wait" ]; do sleep 0.1; done; \
+    	  echo "{\"test\": \"$$t\", \"result\": \"pass\"}"; done
+    	@echo '{"end": true, "run": "r1"}'
+    verify-show:
+    	@echo "$(RUN)"
+  MAKE
+
   attr_reader :leases, :changes
 
-  # `ks` K's, each with a change of its own: changes['k1'] is its ID once `begin_all` ran.
-  def initialize(name, ks:)
+  # `ks` K's, each with a change of its own: changes['k1'] is its ID once `begin_all` ran. They are shared out
+  # among `ms` in turn. `own`: the workspace runs its tests itself (OWN).
+  def initialize(name, ks:, ms: %w[m1], own: false)
     @ks = (1..ks).map { |at| "k#{at}" }
+    @of = @ks.each_with_index.to_h { |k, at| [k, ms[at % ms.size]] }
     steps = (1..ks).to_h { |at| [format('sa%04d', at), "Alpha#{at}"] }
     files = TESTS.to_h { |test, takes| ["tests/e2e/#{test}.sh", self.class.script(test, takes)] }
     files['tests/e2e/deploy.sh'] = DEPLOY
-    super(name, ms: %w[m1], steps: steps, files: files, env: {'GSDV_NMK_MACHINE_RETRY_SECS' => '1'})
+    super(name, ms: ms, steps: steps, files: files, env: {'GSDV_NMK_MACHINE_RETRY_SECS' => '1'})
     @leases = File.join(@run_dir, 'leases')
     FileUtils.mkdir_p(@leases)
     File.write(File.join(@leases, 'state.json'), LABS.to_h { |lab| [lab, {}] }.to_json)
     tags(TAGS)
     service = File.expand_path('tests/e2e/fixtures/fake_leases.rb')
     targets = %w[list acquire release take].map { |one| "lease-#{one}:\n\t@#{RbConfig.ruby} #{service} #{@leases} #{one}\n" }
-    File.write(File.join(@workspace, 'Makefile'), targets.join)
+    File.write(File.join(@workspace, 'Makefile'), targets.join + (own ? OWN : ''))
+    verify = own ? '反复验证：工作区 Makefile（自带）' : LeaseGate::VERIFY_LINE
     File.write(File.join(@workspace, '.git', 'info', 'exclude'), "/AGENTS.md\n/Makefile\n")
-    File.write(File.join(@workspace, 'AGENTS.md'), "# Rules\n\n## gsdv\n\n测试机租约：工作区 Makefile（自带）\n#{LeaseGate::VERIFY_LINE}\n")
+    File.write(File.join(@workspace, 'AGENTS.md'), "# Rules\n\n## gsdv\n\n测试机租约：工作区 Makefile（自带）\n#{verify}\n")
     @changes = {}
   end
 
@@ -80,8 +109,8 @@ class QueueScene < NmkScene
   # Start a change for every K, with a commit in its worktree.
   def begin_all
     @ks.each_with_index do |k, at|
-      change = json('m1', ['start', node(format('sa%04d', at + 1))])['change']
-      json('m1', ['declare', k, change])
+      change = json(@of[k], ['start', node(format('sa%04d', at + 1))])['change']
+      json(@of[k], ['declare', k, change])
       @changes[k] = change
       work(k)
     end
@@ -103,7 +132,7 @@ class QueueScene < NmkScene
   def verify(k, *args)
     at = args.index('--machine') if args[0] == 'run'
     args += ['--why', '只装在这里'] if at && !args[at + 1].include?('any')
-    run('m1', {argv: args, as: k, tool: 'verify', dir: tree(k)})
+    run(@of.fetch(k), {argv: args, as: k, tool: 'verify', dir: tree(k)})
   end
 
   # Hand in tests and return the job's ID. Example: tests('k1', 'small', on: 'lab1,lab2') -> "t1".
@@ -186,16 +215,17 @@ class QueueScene < NmkScene
   def clean
     wait_for('the machines are free') { held.empty? }
     wait_for('no job is left') { jobs.empty? && Dir.glob(File.join(@nmk_dir, 'queue', '*')).empty? }
+    wait_for('nothing that was built is left') { Dir.glob(File.join(@nmk_dir, 'builds', '*')).empty? }
     wait_for('no checkout is left') { Dir.glob(File.join(@nmk_dir, 'runs', '*', 'r*')).empty? }
     check(!File.exist?(flag('clashes')), 'nobody met another on a machine', (File.read(flag('clashes')) rescue nil))
   end
 
-  # Run the block with the started scene, its M open and a change for each K; always clean up.
-  def self.run(name, ks:)
-    scene = new(name, ks: ks)
+  # Run the block with the started scene, its M's open and a change for each K; always clean up.
+  def self.run(name, ks:, ms: %w[m1], own: false)
+    scene = new(name, ks: ks, ms: ms, own: own)
     scene.start
     scene.open('c-main')
-    scene.open('m1')
+    ms.each { |m| scene.open(m) }
     scene.begin_all
     yield scene
   rescue StandardError

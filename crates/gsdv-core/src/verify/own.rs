@@ -12,6 +12,8 @@ const LIST_LIMIT: Duration = Duration::from_secs(300);
 const MINUTES: u64 = 30;
 /// Minutes a run has besides its tests', e.g. to deploy.
 const SPARE_MINUTES: u64 = 30;
+/// Longest `verify-prepare` may take.
+const PREPARE_LIMIT: Duration = Duration::from_secs(3600);
 /// A test of a run that ended well without a word about it.
 const SILENT: &str = "没有给出结果";
 
@@ -74,6 +76,44 @@ pub(super) async fn list(ask: &Ask) -> Result<Vec<Listed>, String> {
     }
 }
 
+/// The folder with what was built before, as the targets get it; "" without one.
+fn prepared(ask: &Ask) -> String {
+    let folder = ask.prepared.as_deref().unwrap_or(std::path::Path::new(""));
+    folder.to_string_lossy().into_owned()
+}
+
+/// `make -s verify-prepare …` in the workspace; its output goes to `<out>/prepare.log`.
+/// Example: it exits 2 -> Err("exit status: 2：\n<its last lines>").
+pub(super) async fn prepare(
+    ask: &Ask,
+    machines: &[String],
+    heard: &mut (dyn FnMut(&Line) + Send),
+    kept: &mut Kept,
+) -> Result<(), String> {
+    let job = make(
+        ask,
+        "verify-prepare",
+        vec![
+            ("DIR", ask.dir.to_string_lossy().into_owned()),
+            ("TESTS", ask.tests.join(",")),
+            ("MACHINES", machines.join(",")),
+            ("PREPARED", prepared(ask)),
+            ("OUT", ask.out.to_string_lossy().into_owned()),
+        ],
+        Some(ask.out.join("prepare.log")),
+        PREPARE_LIMIT,
+    );
+    let mut room = Room::open(ask);
+    let mut hear = |text: &str| {
+        if let Some(line) = line::parse(text) {
+            heard(&line);
+        }
+    };
+    let ended = room.run(job, &mut hear, kept).await;
+    room.close().await;
+    ended?.why().map_or(Ok(()), Err)
+}
+
 /// `make -s verify-run …` in the workspace, read line by line; its output goes to
 /// `<out>/verify.log`. Example: it exits 2 after 重启后还在 passed -> that Pass, the others Broken.
 pub(super) async fn run(
@@ -101,6 +141,7 @@ pub(super) async fn run(
             ("PEERS", peers),
             ("HOLDER", ask.holder.clone()),
             ("OUT", ask.out.to_string_lossy().into_owned()),
+            ("PREPARED", prepared(ask)),
         ],
         Some(ask.out.join("verify.log")),
         Duration::from_secs((minutes + SPARE_MINUTES) * 60),

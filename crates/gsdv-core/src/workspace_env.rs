@@ -55,6 +55,12 @@ const VERIFY: Choice = Choice {
     targets: &["verify-list", "verify-run", "verify-show"],
 };
 
+/// What builds what the tests need before they get a machine; a workspace may have it.
+const PREPARE: Choice = Choice {
+    prefix: "",
+    targets: &["verify-prepare"],
+};
+
 /// Where a workspace's gate is (runtime only; the runtime's workspace_env glue writes it).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Gate {
@@ -214,6 +220,13 @@ pub fn verify_by(workspace: &Path) -> std::io::Result<Option<By>> {
     }
     let makefile = read_or_empty(&workspace.join("Makefile"))?;
     Ok(has_all(&makefile, &VERIFY).then_some(By::Own))
+}
+
+/// Whether the workspace builds what its tests need before they get a machine: its own Makefile runs
+/// them and has `verify-prepare` too. Example: the three other targets only -> false.
+pub fn prepares(workspace: &Path) -> std::io::Result<bool> {
+    let makefile = read_or_empty(&workspace.join("Makefile"))?;
+    Ok(has_all(&makefile, &PREPARE) && verify_by(workspace)? == Some(By::Own))
 }
 
 /// Record the user's choice (`gsdv lease setup`): gsdv's set writes lease.mk and the include,

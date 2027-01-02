@@ -21,6 +21,8 @@ fn job(k: &str, change: &str, places: Vec<String>, claims: Claims, work: Work) -
         needs: Vec::new(),
         only: None,
         let_by: Vec::new(),
+        first: false,
+        prepared: None,
         claims,
         work,
         state: JobState::Waiting,
@@ -261,18 +263,24 @@ fn row(rt: &WorkspaceRuntime, index: usize, job: &Job, open: &[&Job]) -> String 
     format!("{ids} {purpose} · {at}（{minutes} 分钟）{only}")
 }
 
-/// `queue`: what has a machine, then what waits, in the order of the queue.
+/// `queue`: what has a machine, what is built first, then what waits, in the order it gets one.
 pub(super) fn list(rt: &WorkspaceRuntime, index: usize) -> Handled {
     let ledger = rt.nmk_ledger(index).map_err(refuse)?;
-    let (waiting, going): (Vec<&Job>, Vec<&Job>) = ledger
-        .queue
-        .iter()
-        .partition(|job| job.state == JobState::Waiting);
+    let going = ledger.queue.iter();
+    let going: Vec<&Job> = going.filter(|job| job.state != JobState::Waiting).collect();
+    let (builds, waiting): (Vec<&Job>, Vec<&Job>) = ledger
+        .waiting()
+        .into_iter()
+        .partition(|job| rt.nmk_queue_building(index, &job.id).is_some());
     let mut text = Vec::new();
     if ledger.queue_stopped {
         text.push("队列停着（主对话 `queue --go` 继续）".to_owned());
     }
-    for (title, jobs) in [("在用机器", &going), ("排队", &waiting)] {
+    for (title, jobs) in [
+        ("在用机器", &going),
+        ("先编译，不占机器", &builds),
+        ("排队", &waiting),
+    ] {
         let rows = rows(rt, index, ledger, jobs.iter().copied());
         if !rows.is_empty() {
             text.push(format!("{title} {}：", rows.len()));

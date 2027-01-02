@@ -249,6 +249,9 @@ impl WorkspaceRuntime {
             ),
             (Work::Tests(tests), state) => {
                 let now = match state {
+                    JobState::Waiting if let Some(at) = self.nmk_queue_building(index, id) => {
+                        format!("收下了：{at}，编好就去排机器")
+                    }
                     JobState::Waiting => format!("排上了：{at}"),
                     _ => format!("已经有机器了：{at}"),
                 };

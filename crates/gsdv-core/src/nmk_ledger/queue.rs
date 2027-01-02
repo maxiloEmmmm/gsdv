@@ -1,7 +1,9 @@
 //! The queue for the test machines: what waits for one, what has one, and what still has to be given
 //! back. A K hands in tests (or asks for a machine to look at something), gsdv hands in the tests of
 //! a delivery; `workspace/nmk/queue.rs` is the only one that takes machines for them and gives them back.
-//! The order of [`Ledger::queue`] is the order of the queue. [`next`] says who gets a machine now.
+//! The order of [`Ledger::queue`] is the one they were handed in; [`super::Shares`] makes the order they get a
+//! machine in, [`next`] says who gets one now. Tests whose product can be built before wait for that first
+//! ([`Job::prepared`]), without a machine.
 //!
 //! Tests of the same commit that were handed in as several jobs run together when their turn comes on
 //! the same machine: the first of them holds it and the others ride with it ([`Job::rides`]), so that
@@ -43,6 +45,13 @@ pub struct Job {
     /// The machines a later job had while this one waited for another to go with them; once each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub let_by: Vec<String>,
+    /// The main dialogue put it before all others (`queue --first`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first: bool,
+    /// What its tests need is built: its folder below `builds/` ([`crate::verify::scene::build_dir`]), e.g.
+    /// Some("4be1…"). None: nothing to build before, or not done yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared: Option<String>,
     /// What it takes of each machine, e.g. {"svc-a": Shared}.
     pub claims: Claims,
     /// What it does there.
@@ -461,13 +470,13 @@ impl<'a> Round<'a> {
     }
 }
 
-/// First come, first served: a job gets the first of its places where nothing it needs is held, and
+/// Who comes first in `waiting` is served first: a job gets the first of its places where nothing it needs is held, and
 /// nothing an earlier waiting job needs there either. So a later job goes first only when it keeps
 /// no earlier one waiting. One that finds no other place rides with a job that got one now, when the two
 /// [`Job::goes_with`] each other, it is content with that place and nobody else waits for it there
 /// before: they are deployed once and run one after the other. One that needs several machines and
 /// waits lets a later job have those that are free, each once ([`Job::let_by`]). `waiting` are the waiting jobs in
-/// the order of the queue; holders that start with `own` are jobs of this queue and go by their ID.
+/// the order they get a machine ([`super::Shares::order`]); holders that start with `own` are jobs of this queue and go by their ID.
 /// Example: t9 wants all of lab1, where k4 has svc-a; t12 wants svc-b of lab1 -> nobody, t12:
 /// "lab1：排在 t9 后面"; were t12 content with lab2 too, free -> t12 on lab2. Any two of three machines
 /// will do, t7 has two and t8 the third -> "lab1、lab2：t7 占着；lab3：t8 占着". Only lab1 is free, t12
@@ -624,13 +633,14 @@ impl Ledger {
         }
     }
 
-    /// Move a waiting job to the front; false: it waits no more. Example: [t9, t12], "t12" -> [t12, t9].
+    /// Move a waiting job to the front, before those of every M; false: it waits no more. Example: [t9, t12], "t12" -> [t12, t9].
     pub fn job_first(&mut self, id: &str) -> bool {
         let waits = |job: &Job| job.id == id && job.state == JobState::Waiting;
         let Some(at) = self.queue.iter().position(waits) else {
             return false;
         };
-        let job = self.queue.remove(at);
+        let mut job = self.queue.remove(at);
+        job.first = true;
         self.queue.insert(0, job);
         true
     }

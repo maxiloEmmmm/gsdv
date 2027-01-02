@@ -1,15 +1,20 @@
 //! One look at the test machines, in the background: who holds what, give back what is owed, take what
 //! the next jobs in the queue need. Only one goes on per workspace, and nothing else takes or gives back
 //! a machine for the queue. It changes no state of gsdv: what it did comes back as [`Found`].
+use super::build::{self, Unbuilt};
 use crate::lease::Claims;
 use crate::nmk_ledger::{
-    Job, JobState, Occupied, Placed, claims_of, machines_of, next, places_for,
+    Job, JobState, Occupied, Placed, Shares, claims_of, machines_of, next, places_for,
 };
 use crate::verify::leases::Leases;
-use crate::verify::scene::Scene;
+use crate::verify::scene::{self, Scene};
 use crate::workspace::nmk::EventSink;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::time::Duration;
+
+/// How long a build nobody wants may take to end: what it runs has 30 s to clean up.
+const TO_END: Duration = Duration::from_secs(90);
 
 /// What a look is given.
 pub(super) struct Ask {
@@ -19,6 +24,8 @@ pub(super) struct Ask {
     pub(super) nmk: PathBuf,
     /// The queue as it is now, on disk too.
     pub(super) jobs: Vec<Job>,
+    /// What the M's have of the machines, which makes the order of the waiting jobs.
+    pub(super) shares: Shares,
     /// Jobs that get no machine now, e.g. all while the queue is stopped.
     pub(super) not_now: BTreeSet<String>,
     /// Borrowed machines whose time is over, e.g. ["t13"].
@@ -36,11 +43,13 @@ pub(super) struct Found {
     pub(super) returned: Vec<String>,
     /// Why each other one goes on waiting, or its machine is not back yet.
     pub(super) why: BTreeMap<String, String>,
+    /// The waiting jobs whose tests need something built before they get a machine.
+    pub(super) unbuilt: BTreeMap<String, Unbuilt>,
     /// Jobs that can never have a machine, with the reason.
     pub(super) refused: Vec<(String, String)>,
     /// The borrowed machines asked about: whether something runs there.
     pub(super) over: Vec<(String, bool)>,
-    /// No folder and no lease is left of a job that is gone.
+    /// No folder, no build and no lease is left of a job that is gone.
     pub(super) clean: bool,
 }
 
@@ -121,11 +130,12 @@ impl Machines {
 /// [(t12, lab1)]; the lease service does not answer -> problem, nothing touched.
 pub(super) async fn look(ask: Ask, sink: &EventSink) -> Found {
     let mut found = Found::default();
+    let built = clear_builds(&ask).await;
     let nmk = ask.nmk.clone();
     let left = crate::task::spawn_blocking(move || Scene::all(&nmk)).await;
     if ask.jobs.is_empty() && matches!(left, Ok(Ok(left)) if left.is_empty()) {
         // No job and nothing left of one: the lease service need not be asked.
-        found.clean = true;
+        found.clean = built;
         return found;
     }
     let leases = match Leases::of(sink, &ask.workspace).await {
@@ -149,7 +159,7 @@ pub(super) async fn look(ask: Ask, sink: &EventSink) -> Found {
             return found;
         }
     };
-    found.clean = clear_left(&ask, &mut machines).await;
+    found.clean = clear_left(&ask, &mut machines).await && built;
     for job in &ask.jobs {
         match &job.state {
             // A gsdv that ended between taking it and writing that down left it.
@@ -193,19 +203,42 @@ pub(super) async fn look(ask: Ask, sink: &EventSink) -> Found {
 
 /// Take machines for the jobs whose turn it is.
 async fn give(ask: &Ask, machines: &mut Machines, found: &mut Found) {
+    let workspace = ask.workspace.clone();
+    let prepares = crate::task::spawn_blocking(move || crate::workspace_env::prepares(&workspace));
+    let prepares = matches!(prepares.await, Ok(Ok(true)));
     // Which machines do is asked anew each time: one may have come, gone or got another tag.
     let mut open: Vec<Job> = Vec::new();
     for job in ask.jobs.iter().filter(|job| job.state == JobState::Waiting) {
         match places_for(&job.places, &job.needs, &machines.now) {
             Err(why) => found.refused.push((job.id.clone(), why)),
-            Ok(_) if ask.not_now.contains(&job.id) => {}
-            Ok(places) => open.push(Job {
-                places,
-                ..job.clone()
-            }),
+            Ok(places) => {
+                let not_now = ask.not_now.contains(&job.id);
+                let job = Job {
+                    places,
+                    ..job.clone()
+                };
+                let tests = job.tests().filter(|tests| prepares && !tests.command);
+                match tests.filter(|_| job.prepared.is_none()) {
+                    Some(tests) => {
+                        let machines = job.machines().into_iter().map(str::to_owned);
+                        let mut machines: Vec<String> = machines.collect();
+                        machines.sort();
+                        let unbuilt = Unbuilt {
+                            key: tests.tree.clone(),
+                            machines,
+                            not_now,
+                        };
+                        found.why.insert(job.id.clone(), "还没编译".to_owned());
+                        found.unbuilt.insert(job.id.clone(), unbuilt);
+                    }
+                    None if not_now => {}
+                    None => open.push(job),
+                }
+            }
         }
     }
     let waiting: Vec<&Job> = open.iter().collect();
+    let waiting = ask.shares.clone().order(&waiting);
     let turn = next(&waiting, &machines.now, &machines.own);
     found.why.extend(turn.why);
     for given in turn.given {
@@ -262,6 +295,42 @@ async fn clear_left(ask: &Ask, machines: &mut Machines) -> bool {
         let scene = Scene::of(&ask.nmk, &id);
         let gone = crate::task::spawn_blocking(move || scene.remove()).await;
         clean &= matches!(gone, Ok(Ok(())));
+    }
+    clean
+}
+
+/// End the builds no job in the queue needs any more, and delete what was built for those that are gone; whether
+/// none is left. Example: t12 was the last of its commit and is over -> builds/4be1… gone.
+async fn clear_builds(ask: &Ask) -> bool {
+    let tests = ask.jobs.iter().filter_map(Job::tests);
+    let needed: BTreeSet<String> = tests.map(|tests| tests.tree.clone()).collect();
+    let (nmk, workspace) = (ask.nmk.clone(), ask.workspace.clone());
+    // What does not end in time by itself.
+    let cleared = crate::task::spawn_blocking(move || -> std::io::Result<(bool, Vec<String>)> {
+        let mut late = Vec::new();
+        let mut clean = true;
+        for key in scene::builds(&nmk)? {
+            if needed.contains(&key) {
+                continue;
+            }
+            let scene = Scene::of_build(&nmk, &key);
+            if !scene.goes_on() {
+                std::fs::remove_dir_all(scene::build_dir(&nmk, &key))?;
+                continue;
+            }
+            clean = false;
+            scene.ask_stop()?;
+            if scene.stop_asked().is_some_and(|asked| asked > TO_END) {
+                late.push(build::marker(&workspace, &key));
+            }
+        }
+        Ok((clean, late))
+    });
+    let Ok(Ok((clean, late))) = cleared.await else {
+        return false;
+    };
+    if !late.is_empty() {
+        crate::nmk_procs::stop_marked(late, Vec::new()).await;
     }
     clean
 }

@@ -13,6 +13,9 @@
 //! - `runner.log`: what the run says itself;
 //! - `busy`: locked while the K uses a machine it borrowed with `gsdv verify run`.
 //!
+//! A build before the machine is taken ([`super::build`]) has one of its own, `<nmk dir>/builds/<key>/build/`, next to
+//! `files/`, where it puts what it built. It goes as soon as it is over, `files/` when no job needs it any more.
+//!
 //! The folder is made before the machine is taken and goes after the machine is back and the ledger no
 //! longer has the job. So a lease in the name of a job that has a folder here, but is not in the
 //! ledger, is one gsdv left behind. Everything here is blocking.
@@ -51,6 +54,12 @@ pub struct RunnerJob {
     /// The jobs it is for when they are several, each over when its own tests are; else empty.
     #[serde(default)]
     pub parts: Vec<Part>,
+    /// Where what the tests need was built before, or is to be; None: they build it themselves.
+    #[serde(default)]
+    pub prepared: Option<PathBuf>,
+    /// Not empty: nothing is tested, what the tests need on any of these machines is built into `prepared`.
+    #[serde(default)]
+    pub build_for: Vec<String>,
 }
 
 /// One of several jobs that share a run, e.g. t14: [tasks/重启后还在].
@@ -69,6 +78,9 @@ pub struct Ended {
     pub stopped: bool,
     /// What came of each test.
     pub report: Report,
+    /// Of a build: why it is not built.
+    #[serde(default)]
+    pub unbuilt: Option<String>,
 }
 
 /// How a run stands.
@@ -106,7 +118,40 @@ fn root(nmk: &Path) -> PathBuf {
     nmk.join("queue")
 }
 
+/// The folder of what is built before tests run. Example: (<nmk dir>, "4be1…") -> <nmk dir>/builds/4be1….
+pub fn build_dir(nmk: &Path, key: &str) -> PathBuf {
+    nmk.join("builds").join(key)
+}
+
+/// Where a build puts what it built, in its folder.
+pub fn built_files(nmk: &Path, key: &str) -> PathBuf {
+    build_dir(nmk, key).join("files")
+}
+
+/// The names of what is in `dir`; a folder that is not there has nothing.
+fn names(dir: &Path) -> io::Result<Vec<String>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let names = entries.map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()));
+    names.collect()
+}
+
+/// Every build that has a folder, by its key. Example: nothing was ever built -> [].
+pub fn builds(nmk: &Path) -> io::Result<Vec<String>> {
+    names(&nmk.join("builds"))
+}
+
 impl Scene {
+    /// The folder of the build `key`, which need not exist.
+    pub fn of_build(nmk: &Path, key: &str) -> Self {
+        Self {
+            dir: build_dir(nmk, key).join("build"),
+        }
+    }
+
     /// The folder of job `id`, which need not exist. Example: (<nmk dir>, "t12") -> …/queue/t12.
     pub fn of(nmk: &Path, id: &str) -> Self {
         Self {
@@ -121,13 +166,7 @@ impl Scene {
 
     /// Every job that has a folder. Example: -> ["t12", "t13"]; nothing ran yet -> [].
     pub fn all(nmk: &Path) -> io::Result<Vec<String>> {
-        let entries = match std::fs::read_dir(root(nmk)) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error),
-        };
-        let names = entries.map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()));
-        names.collect()
+        names(&root(nmk))
     }
 
     /// Its path, e.g. for the run's command line.
@@ -177,10 +216,15 @@ impl Scene {
         runner::spawn(self, lock, log, marker)
     }
 
+    /// Whether its process lives.
+    pub fn goes_on(&self) -> bool {
+        let lock = File::open(self.dir.join("lock"));
+        lock.is_ok_and(|lock| lock.try_lock_shared().is_err())
+    }
+
     /// How run number `run` of the job stands. Example: run 1 died, asked for run 2 -> Fresh.
     pub fn look(&self, run: u32) -> Look {
-        let lock = File::open(self.dir.join("lock"));
-        let goes_on = lock.is_ok_and(|lock| lock.try_lock_shared().is_err());
+        let goes_on = self.goes_on();
         if self.job().is_ok_and(|job| job.run != run) || !self.dir.join("job.json").exists() {
             return Look::Fresh;
         }
@@ -215,7 +259,7 @@ impl Scene {
     }
 
     /// What `start` was given last.
-    pub(super) fn job(&self) -> Result<RunnerJob, String> {
+    pub fn job(&self) -> Result<RunnerJob, String> {
         let path = self.dir.join("job.json");
         let text = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         serde_json::from_slice(&text).map_err(|error| format!("{}: {error}", path.display()))

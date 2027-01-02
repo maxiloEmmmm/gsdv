@@ -7,6 +7,7 @@
 //! not the framework, nor how the product gets onto a machine. Who holds the machine meanwhile is
 //! settled before, by the workspace's leases ([`leases`]): tests on a machine wait in the queue of the
 //! ledger and run in a process of their own ([`scene`], [`runner`]).
+mod build;
 mod child;
 pub mod cli;
 mod client;
@@ -70,6 +71,9 @@ pub struct Ask {
     pub machine: Option<String>,
     /// Who holds it, e.g. "ws/gsdv/c34".
     pub holder: String,
+    /// Where what the tests need was built before ([`prepare`]), e.g. Some(<nmk dir>/builds/4be1…/files);
+    /// None: they build it themselves.
+    pub prepared: Option<PathBuf>,
     /// An existing directory for logs and whatever the tests leave, kept by the caller.
     pub out: PathBuf,
     /// `GSDV_NMK_PROC` of everything started ([`crate::nmk_procs::MARKER_ENV`]).
@@ -183,6 +187,18 @@ pub fn find(by: By, listed: &[Listed], test: &str) -> Option<Listed> {
         By::Own => listed.iter().find(|entry| entry.name == test).cloned(),
         By::Gsdv => Some(scripts::find(listed, test)),
     }
+}
+
+/// Build what `ask.tests` need on any of `machines` into `ask.prepared`, without touching a machine. `heard`
+/// gets every line that is one of the interface. Err: why it is not built.
+/// Example: [lab1, lab2] -> the folder holds what a run on either puts there.
+pub(crate) async fn prepare(
+    ask: &Ask,
+    machines: &[String],
+    heard: &mut (dyn FnMut(&Line) + Send),
+    kept: &mut Kept,
+) -> Result<(), String> {
+    own::prepare(ask, machines, heard, kept).await
 }
 
 /// Run `ask.tests` once and report each of them, one that printed no result as [`Verdict::Broken`]

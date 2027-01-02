@@ -3,6 +3,7 @@
 //! to be given back is in the ledger ([`crate::nmk_ledger::Job`]); this module brings the world in line
 //! with it after every event ([`WorkspaceRuntime::nmk_queue_follow`]):
 //!
+//! - what its tests need is built first, without a machine, where the workspace can do that ([`build`]);
 //! - a look at the machines ([`look`]) gives back and takes, one at a time, when something changed and
 //!   every few seconds while a job waits;
 //! - a job that has its machine is written down first, then its tests start in a process of their own
@@ -13,6 +14,7 @@
 //!
 //! So a gsdv that ends at any moment finds at its next start, in the ledger, in the jobs' folders and in
 //! the leases, what is left to do. [`hand`] is how jobs come in and what is answered.
+mod build;
 mod hand;
 mod look;
 mod watch;
@@ -24,7 +26,7 @@ use crate::nmk_ledger::{
 };
 use crate::nmk_machines::{Machines, Wait};
 use crate::nmk_verify::{CaseResult, Keep};
-use crate::verify::scene::{Ended, Part, RunnerJob, Scene};
+use crate::verify::scene::{Ended, Part, RunnerJob, Scene, built_files};
 use crate::verify::{Report, TestReport, Verdict};
 pub(crate) use hand::{Done, GateAsk, GateSaid};
 use serde_json::json;
@@ -53,6 +55,10 @@ pub struct QueueState {
     rev: u64,
     /// The runs followed here, by job.
     runs: BTreeMap<String, Running>,
+    /// The waiting jobs whose tests need something built first, by job. Written only by `build.rs`.
+    unbuilt: BTreeMap<String, build::Unbuilt>,
+    /// The builds followed here, by key. Written only by `build.rs`.
+    builds: BTreeMap<String, build::Building>,
     /// Why a job waits or its machine is not back yet, by job, e.g. {"t13": "lab1：ws/m1/k4 占着"}.
     why: BTreeMap<String, String>,
     /// Why the machines could not be looked at, e.g. "make lease-list: no answer in 60 s".
@@ -85,6 +91,10 @@ pub enum QueueEvent {
     Ended(String, u32, Box<Ended>),
     /// (job, run, the last it said): it is gone without a result.
     Died(String, u32, String),
+    /// (build, what it is at).
+    BuildAt(String, String),
+    /// (build, what it came to): it is over.
+    Built(String, Box<build::Built>),
     /// A run of a change's tests needs a machine.
     Gate(Box<GateAsk>),
 }
@@ -256,6 +266,8 @@ impl WorkspaceRuntime {
         if let Ok(ledger) = self.nmk_queue_edit(index) {
             ledger.withdraw_job(id);
         }
+        // Something may have been built for it.
+        self.nmk_queue(index).clean = false;
         self.nmk_queue_note(index, &job, "withdrawn", json!({}));
     }
 
@@ -330,6 +342,8 @@ impl WorkspaceRuntime {
             holder: self.nmk_queue_holder(index, &job.id),
             out: tests.out.clone(),
             parts: if parts.len() > 1 { parts } else { Vec::new() },
+            prepared: job.prepared.as_ref().map(|key| built_files(&nmk, key)),
+            build_for: Vec::new(),
             workspace: path,
         };
         let (keep, kept) = tokio::sync::watch::channel(());
@@ -446,6 +460,7 @@ impl WorkspaceRuntime {
             JobState::Held { .. } => false,
         });
         let jobs = ledger.queue.clone();
+        let shares = ledger.shares();
         let rev = self.nmk_queue(index).rev;
         if !self.slots[index].data.nmk_ledger.has_saved(rev) {
             return;
@@ -463,6 +478,7 @@ impl WorkspaceRuntime {
             workspace: path,
             nmk,
             jobs,
+            shares,
             not_now,
             over,
         };
@@ -491,6 +507,8 @@ impl WorkspaceRuntime {
             }
             QueueEvent::Ended(id, run, ended) => self.nmk_queue_ended(index, &id, run, *ended),
             QueueEvent::Died(id, run, why) => self.nmk_queue_died(index, &id, run, &why),
+            QueueEvent::BuildAt(key, at) => self.nmk_queue_build_at(index, &key, at),
+            QueueEvent::Built(key, built) => self.nmk_queue_built(index, &key, *built),
             QueueEvent::Gate(ask) => self.nmk_queue_gate(index, *ask),
         }
         self.mark_render_dirty();
@@ -512,8 +530,10 @@ impl WorkspaceRuntime {
         let failed = found.problem.is_some();
         queue.problem = found.problem;
         if !failed {
-            queue.clean = found.clean;
+            // (A job that went since it began may have left something it did not see to.)
+            queue.clean = found.clean && !queue.changed;
             queue.why = found.why;
+            self.nmk_queue_builds(index, found.unbuilt);
         }
         for given in found.given {
             self.nmk_queue_given(index, given);
@@ -590,6 +610,7 @@ impl WorkspaceRuntime {
             if let Some(slot) = ledger.job_mut(id) {
                 *slot = job.clone();
             }
+            ledger.machine_given(&job.change, now);
         }
         self.nmk_queue_logs(index, id);
         // Who let it go first does so once for each machine.
@@ -628,27 +649,37 @@ impl WorkspaceRuntime {
             .ok()
             .and_then(|one| one.job(id))
             .cloned();
-        let Some(job) = job.filter(|job| job.state == JobState::Waiting) else {
-            return;
-        };
+        if let Some(job) = job.filter(|job| job.state == JobState::Waiting) {
+            let text = format!("{id}（{}）没有机器可用：{why}", job.purpose());
+            self.nmk_queue_drop(index, &job, "refused", why, MailKind::Machine, &text);
+        }
+    }
+
+    /// Waiting `job` leaves the queue without having run, because of `why`, which the journal has as `state`:
+    /// who handed it in hears that, by the reply that is still open, the run of its change's tests, or `text` as mail.
+    fn nmk_queue_drop(
+        &mut self,
+        index: usize,
+        job: &Job,
+        state: &str,
+        why: &str,
+        kind: MailKind,
+        text: &str,
+    ) {
         if let Ok(ledger) = self.nmk_queue_edit(index) {
-            ledger.withdraw_job(id);
+            ledger.withdraw_job(&job.id);
         }
-        self.nmk_queue_note(index, &job, "refused", json!({"why": why}));
-        if self.nmk_queue_refuse_reply(index, id, why) {
+        self.nmk_queue(index).clean = false;
+        self.nmk_queue_note(index, job, state, json!({"why": why}));
+        if self.nmk_queue_refuse_reply(index, &job.id, why) {
             return;
         }
-        match job.tests() {
-            Some(_) if job.gate().is_some() => {
-                self.nmk_queue_answer_gate(index, &job, Err(why.to_owned()));
-            }
-            _ => {
-                let text = format!("{}（{}）没有机器可用：{why}", job.id, job.purpose());
-                if let Ok(ledger) = self.nmk_ledger_mut(index) {
-                    let now = crate::file_sink::now_ms();
-                    ledger.mail_job(&job.change, MailKind::Machine, &text, now);
-                }
-            }
+        if job.gate().is_some() {
+            return self.nmk_queue_answer_gate(index, job, Err(why.to_owned()));
+        }
+        if let Ok(ledger) = self.nmk_ledger_mut(index) {
+            let now = crate::file_sink::now_ms();
+            ledger.mail_job(&job.change, kind, text, now);
         }
     }
 
@@ -924,7 +955,12 @@ impl WorkspaceRuntime {
         };
         let stopped = job.stop.is_some();
         self.nmk_queue(index).runs.insert(id.to_owned(), running);
-        self.nmk_queue_ended(index, id, run, Ended { stopped, report });
+        let ended = Ended {
+            stopped,
+            report,
+            unbuilt: None,
+        };
+        self.nmk_queue_ended(index, id, run, ended);
     }
 
     /// How a job stands, in the words shown, and whether it waits for somebody else.
@@ -938,6 +974,9 @@ impl WorkspaceRuntime {
             (None, why) => why.cloned(),
         };
         match &job.state {
+            JobState::Waiting if let Some(at) = self.nmk_queue_building(index, &job.id) => {
+                (format!("{at}，没占机器"), true)
+            }
             JobState::Waiting => {
                 let stopped = self.nmk_ledger(index).is_ok_and(|one| one.queue_stopped);
                 let why = match why {
@@ -995,8 +1034,7 @@ impl WorkspaceRuntime {
         *stopped = ledger.queue_stopped;
         // Neighbours that will run together are one row.
         let mut rows: Vec<(Vec<&Job>, String)> = Vec::new();
-        let waiting = ledger.queue.iter();
-        for job in waiting.filter(|job| job.state == JobState::Waiting) {
+        for job in ledger.waiting() {
             let why = self.nmk_queue_at(index, job).0;
             match rows.last_mut() {
                 Some((jobs, known))

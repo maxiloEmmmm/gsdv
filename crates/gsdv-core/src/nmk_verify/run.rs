@@ -338,6 +338,7 @@ impl Group<'_> {
             machine: self.machine.map(str::to_owned),
             holder: format!("{workspace}/gsdv/{}", self.job.change),
             out: self.out.clone(),
+            prepared: None,
             marker: self.code.checkout.marker.clone(),
         }
     }
@@ -419,6 +420,8 @@ impl Group<'_> {
             needs: verify::needs(entries),
             only: None,
             let_by: Vec::new(),
+            first: false,
+            prepared: None,
             claims,
             work: Work::Tests(Box::new(JobTests {
                 repo: self.job.repo_in.clone(),

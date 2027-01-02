@@ -136,6 +136,8 @@ with one case each, M / K flows), `nmk_v2_nav.rb` (NS tabs, tabs, `>_`, the righ
 - `E2E_ONLY=faults sh tests/e2e/third_party/nmk_machine_queue.sh` — a failing release holds no result up and is tried until it works; the lease service down; the process that runs the tests killed once and twice
 - `E2E_ONLY=restart sh tests/e2e/third_party/nmk_machine_queue.sh` — gsdv killed (SIGKILL) during a test, while a test ends and while a machine is being taken: each job runs once, one mail each
 - `E2E_ONLY=stop sh tests/e2e/third_party/nmk_machine_queue.sh` — `return` of a waiting and a running job, `cancel`, `queue --stop` / `--go`, an outsider's lease
+- `E2E_ONLY=build sh tests/e2e/third_party/nmk_machine_queue.sh` — with the workspace's `verify-prepare` the tests are built before they get a machine: together, what does not build is mailed, gsdv and the build killed, returned, for a delivery
+- `E2E_ONLY=turns sh tests/e2e/third_party/nmk_machine_queue.sh` — two M's take turns at one machine; `queue --first` goes before
 - `E2E_ONLY=chaos sh tests/e2e/third_party/nmk_machine_queue.sh` — jobs of four K's, gsdv killed at random moments, every fifth lease request fails (`CHAOS_SEED`, `CHAOS_ROUNDS`): one result and one mail for each job, no two on a machine that may not share, nothing left held
 
 ### nmk_verify.sh — verification and landing line (§8 「保留」, §10.3, pitfalls 14, 26-29)

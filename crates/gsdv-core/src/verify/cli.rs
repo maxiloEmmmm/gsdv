@@ -198,6 +198,7 @@ fn given(k: Option<&str>, words: &[&str], allowed: &[&str]) -> Result<Given, Wro
             .collect::<Vec<_>>()
             .join("/"),
         out,
+        prepared: None,
         marker: marker(&workspace),
         workspace,
     };

@@ -25,6 +25,10 @@
 # restart   gsdv killed while it takes a machine, during a test, and while a test ends: one result, one mail.
 # stop      a waiting and a running job returned, the change cancelled, `queue --stop` and `--go`; an outsider has the
 #           machine.
+# build     what the tests need is built before they get a machine, which stands free meanwhile: once for the tests of
+#           one commit that wait, then for those handed in meanwhile; what does not build is mailed and takes no
+#           machine; gsdv, then the process that builds killed; a job returned meanwhile; deliveries.
+# turns     two M's take turns at one machine, whoever handed in more; `queue --first` goes before.
 # chaos     jobs of four K's with gsdv killed at random and a lease service that fails one time in five.
 #           CHAOS_SEED and CHAOS_ROUNDS (6) say how.
 # Example: E2E_ONLY=restart sh tests/e2e/third_party/nmk_machine_queue.sh [gsdv binary]
@@ -44,6 +48,8 @@ E2eCases.declare({
   'faults' => 'release fails, lease service down, runner killed',
   'restart' => 'gsdv killed while taking a machine, during a test, while it ends',
   'stop' => 'return, cancel, queue --stop and --go, an outsider',
+  'build' => 'built before a machine is taken: together, failing, killed, returned, delivered',
+  'turns' => 'two M take turns at a machine, --first goes before',
   'chaos' => 'random kills and a lease service that fails one time in five'
 })
 
@@ -451,6 +457,101 @@ if E2eCases.run?('stop')
     s.clean
   end
   puts 'ok stop: returned, cancelled, stopped and gone on; an outsider is waited for'
+end
+
+if E2eCases.run?('build')
+  QueueScene.run('qbuild', ks: 3, own: true) do |s|
+    hold = -> { File.write(s.flag('wait.build'), '') }
+    go = -> { File.delete(s.flag('wait.build')) }
+    hold.()
+    row = s.verify('k1', 'run', 'a', '--machine', 'any')
+    s.check(row['out'].match?(/^t1 收下了：编译中.*编好就去排机器/), 'the reply says it is built first', row)
+    s.wait_for('it is built') { s.uses('build').size == 1 }
+    s.tests('k1', 'b', on: 'any')
+    s.tests('k1', 'c', on: 'lab1')
+    queue = -> { s.run('m1', ['queue'])['out'] }
+    s.wait_for('what it is at is shown') { queue.().match?(/先编译，不占机器 3：\n  t1 .*编译中：compile，没占机器/) }
+    s.tests('k2', 'a', on: 'any')
+    s.wait_for('another change is built at the same time') { s.uses('build').size == 2 }
+    sleep 2
+    s.check(s.held.empty?, 'no machine is taken meanwhile', s.held)
+    s.keys('F7')
+    s.tab('main', 'Machines')
+    s.find_text('编译中：compile，没占机器')
+    go.()
+    s.done('t1', 't2', 't3', 't4')
+    all = 'lab1,lab2,lab3'
+    s.check(s.uses('build') == [['a', all], ['a', all], ['b,c', all]], 'for each machine they may get; what came meanwhile together, for other machines too', s.uses('build'))
+    s.check(s.uses('self').empty? && s.uses('begin').size == 4, 'the runs took what was built', s.uses('self'))
+    s.clean
+    # It does not compile; the same code is built again when it is handed in again.
+    File.write(s.flag('fail.build'), '')
+    hold.()
+    s.work('k1')
+    s.tests('k1', 'a', on: 'any')
+    go.()
+    s.done('t5')
+    text = s.mail('t5')[0]['text']
+    s.check(text.include?('没有编译过，没有占机器') && text.include?('no such symbol'), 'why', text)
+    s.check(File.read(text[/日志：(\S+)/, 1]).include?('no such symbol'), 'its log', text)
+    s.check(s.uses('begin').size == 4, 'no machine was taken for it')
+    File.delete(s.flag('fail.build'))
+    s.tests('k1', 'a', on: 'any')
+    s.done('t6')
+    # gsdv is killed meanwhile: the same build goes on.
+    hold.()
+    s.work('k1')
+    s.tests('k1', 'a', 'b', on: 'any')
+    s.wait_for('t7 is built') { s.uses('build').size == 6 }
+    s.kill
+    s.start
+    s.back
+    sleep 2
+    go.()
+    s.done('t7')
+    s.check(s.uses('build').size == 6 && s.uses('self').empty?, 'built once', s.uses('build'))
+    # The process that builds is killed: once more. Then nobody wants it: it ends.
+    hold.()
+    s.work('k1')
+    s.tests('k1', 'c', on: 'any')
+    s.wait_for('t8 is built') { s.uses('build').size == 7 }
+    pids = IO.popen(['pgrep', '-f', "verify runner #{s.nmk_dir}/builds/"], &:read).split.map(&:to_i)
+    s.check(pids.size == 1, 'the process that builds', pids)
+    Process.kill('KILL', pids[0])
+    s.wait_for('once more') { s.uses('build').size == 8 }
+    s.check(s.verify('k1', 'return', 't8')['status'].zero?, 'returned')
+    s.clean
+    go.()
+    s.check(s.mail('t8').empty?, 'no mail for it', s.mail('t8'))
+    # Deliveries nobody ran before.
+    s.json('m1', ['result', 'done', '--case', 'c002', '--run', 'b', '--machine', 'any'], as: 'k2')
+    s.land(s.changes['k2'])
+    s.check(s.uses('build').size == 9 && s.uses('self').empty?, 'built before for a delivery too', s.uses('build'))
+    File.write(s.flag('fail.build'), '')
+    s.json('m1', ['result', 'done', '--case', 'c003', '--run', 'b', '--machine', 'any'], as: 'k3')
+    s.wait_for('the K hears why') { s.ledger['mail'].to_a.any? { |one| one['change'] == s.changes['k3'] && one['text'].include?('no such symbol') } }
+    s.clean
+  end
+  puts 'ok build: built without a machine, together, on through kills, ended when returned; what does not build takes none'
+end
+
+if E2eCases.run?('turns')
+  QueueScene.run('qturns', ks: 4, ms: %w[m1 m2]) do |s|
+    File.write(s.flag('wait'), '')
+    # k1 and k3 are of m1, k2 and k4 of m2.
+    s.tests('k1', 'whole')
+    s.wait_for('t1 runs') { s.uses('begin').size == 1 }
+    [%w[k1 small], %w[k3 whole], %w[k3 small], %w[k2 whole], %w[k4 whole]].each { |k, test| s.tests(k, test) }
+    out = s.run('m1', ['queue'])['out']
+    s.check(out[/排队 .*/m].scan(/^  (t\d+) /).flatten == %w[t5 t2 t6 t3 t4], 'the M without a machine first, then in turns', out)
+    s.check(s.run('c-main', ['queue', '--first', 't4'])['out'].match?(/排队 5：\n  t4 /), 'moved to the front')
+    File.delete(s.flag('wait'))
+    s.done(*(1..6).map { |at| "t#{at}" })
+    order = s.uses('begin').map { |row| row[1][/t\d+/] }
+    s.check(order == %w[t1 t4 t5 t2 t6 t3], 'in turns', order)
+    s.clean
+  end
+  puts 'ok turns: two M take turns at a machine, --first goes before'
 end
 
 if E2eCases.run?('chaos')

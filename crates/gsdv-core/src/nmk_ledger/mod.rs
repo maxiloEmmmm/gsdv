@@ -26,6 +26,7 @@ mod queue;
 mod removed_ns;
 mod round;
 mod routing;
+mod share;
 pub mod store;
 mod unlisted;
 mod wait;
@@ -60,6 +61,7 @@ pub use queue::{
 };
 pub use removed_ns::RemovedNs;
 pub use routing::{DocRoute, GIT_EDITOR};
+pub use share::Shares;
 pub use which_m::{Given, Pick, RouteChange, WhichM};
 pub use worktree::Worktree;
 
@@ -136,6 +138,9 @@ pub struct Ledger {
     /// The main dialogue stopped the queue: nobody gets a machine until it goes on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub queue_stopped: bool,
+    /// When each M got a test machine last, Unix ms, e.g. {"m1": 1798732800000}. Written by `share.rs`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub served: BTreeMap<String, u64>,
     /// Target branches gsdv owns per repository and step.
     #[serde(skip_serializing_if = "crate::nmk_target::TargetBranches::is_empty")]
     pub branches: crate::nmk_target::TargetBranches,
@@ -198,6 +203,7 @@ impl Default for Ledger {
             land_queue: VecDeque::new(),
             queue: Vec::new(),
             queue_stopped: false,
+            served: BTreeMap::new(),
             branches: Default::default(),
             doc_changes: VecDeque::new(),
             doc_seen: BTreeMap::new(),
