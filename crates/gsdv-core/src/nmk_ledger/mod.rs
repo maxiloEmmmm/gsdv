@@ -53,7 +53,8 @@ pub use mail::{MInbox, Mail, MailKind, Wake};
 pub use ns::{FIRST_NS, NewNs, Ns, main_agent_id};
 pub use question::{Answerer, Asker, QKind, QState, Question, QuestionDraft};
 pub use queue::{
-    Borrow, Gate, Job, JobState, JobTests, Occupied, Stop, Told, Turn, Work, machines_of, next,
+    Borrow, Gate, Job, JobState, JobTests, Occupied, Placed, Stop, Told, Turn, Work, claims_of,
+    ids_of, machines_of, next, tests_of,
 };
 pub use removed_ns::RemovedNs;
 pub use routing::{DocRoute, GIT_EDITOR};

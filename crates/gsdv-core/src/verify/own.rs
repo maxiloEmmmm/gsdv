@@ -1,6 +1,6 @@
 //! The workspace's own `verify-*` make targets.
 use super::child::{Job, Room};
-use super::{Ask, Line, Listed, Report, Verdict, line, saved};
+use super::{Ask, Heard, Line, Listed, Report, Verdict, line, saved};
 use crate::nmk_verify::Kept;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -79,7 +79,7 @@ pub(super) async fn list(ask: &Ask) -> Result<Vec<Listed>, String> {
 pub(super) async fn run(
     ask: &Ask,
     listed: &[Listed],
-    heard: &mut (dyn FnMut(&Line) + Send),
+    heard: &mut (dyn FnMut(Heard<'_>) + Send),
     kept: &mut Kept,
 ) -> Result<Report, String> {
     let minutes: u64 = ask
@@ -115,7 +115,13 @@ pub(super) async fn run(
             &mut |text| {
                 if let Some(line) = line::parse(text) {
                     collector.add(&line, now());
-                    heard(&line);
+                    heard(Heard::Line(&line));
+                    // (Its result is the last it prints of a test.)
+                    if let Line::Result { test, .. } = &line
+                        && ask.tests.contains(test)
+                    {
+                        heard(Heard::Over(test));
+                    }
                 }
             },
             kept,

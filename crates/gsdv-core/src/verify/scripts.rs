@@ -6,7 +6,7 @@
 //! as the report says.
 use super::child::{Ended, Job, Room};
 use super::found::{self, Found, Script};
-use super::{Ask, Line, Listed, Report, Verdict, line, saved};
+use super::{Ask, Heard, Line, Listed, Report, Verdict, line, saved};
 use crate::nmk_verify::Kept;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -18,8 +18,8 @@ const MINUTES: u64 = 30;
 /// Why a test that was asked for fails though its script ran.
 const SILENT: &str = "没有给出结果";
 
-/// Takes every line of a run that counts.
-type Tell<'a> = dyn FnMut(&Line) + Send + 'a;
+/// Takes every line of a run that counts, and which test is over.
+type Tell<'a> = dyn FnMut(Heard<'_>) + Send + 'a;
 
 /// The scripts of `<dir>/tests/e2e`. Example: deploy.sh and tasks.sh -> [tasks]; no such
 /// directory -> [].
@@ -73,16 +73,18 @@ pub(super) fn log_name(name: &str, is_script: bool) -> String {
 pub(super) async fn run(
     ask: &Ask,
     listed: &[Listed],
-    heard: &mut (dyn FnMut(&Line) + Send),
+    heard: &mut (dyn FnMut(Heard<'_>) + Send),
     kept: &mut Kept,
 ) -> Result<Report, String> {
     let found = scan(&ask.dir).await?;
     let started = Instant::now();
     let now = || started.elapsed().as_millis() as u64;
     let mut collector = line::Collector::default();
-    let mut tell = |line: &Line| {
-        collector.add(line, now());
-        heard(line);
+    let mut tell = |one: Heard<'_>| {
+        if let Heard::Line(line) = &one {
+            collector.add(line, now());
+        }
+        heard(one);
     };
     let mut room = Room::open(ask);
     let ran = run_all(&mut room, ask, listed, &found, &mut tell, kept).await;
@@ -122,13 +124,15 @@ async fn run_all(
     {
         undeployed = deploy(room, ask, script, tell, kept).await?;
         let stage = "test".to_owned();
-        tell(&Line::Stage { stage });
+        tell(Heard::Line(&Line::Stage { stage }));
     }
     for (script, name, asked) in groups {
         match (script, &undeployed) {
             (Some(_), Some(why)) => {
                 for test in asked {
-                    tell(&result(test, Verdict::Broken, Some(why.clone())));
+                    let broken = result(test, Verdict::Broken, Some(why.clone()));
+                    tell(Heard::Line(&broken));
+                    tell(Heard::Over(test));
                 }
             }
             (Some(script), None) => run_script(room, ask, script, &asked, tell, kept).await?,
@@ -153,7 +157,8 @@ async fn run_all(
                 } else {
                     (bad(&ended).unwrap_or(Verdict::Pass), ended.why())
                 };
-                tell(&result(&name, verdict, why));
+                tell(Heard::Line(&result(&name, verdict, why)));
+                tell(Heard::Over(&name));
             }
         }
     }
@@ -170,10 +175,10 @@ async fn deploy(
     kept: &mut Kept,
 ) -> Result<Option<String>, String> {
     let stage = script.name.clone();
-    tell(&Line::Stage { stage });
+    tell(Heard::Line(&Line::Stage { stage }));
     let mut stages = |text: &str| {
         if let Some(line @ Line::Stage { .. }) = line::parse(text) {
-            tell(&line);
+            tell(Heard::Line(&line));
         }
     };
     let ended = room.run(job(ask, script), &mut stages, kept).await?;
@@ -267,7 +272,7 @@ async fn run_script(
                 }
             }
         }
-        tell(&line);
+        tell(Heard::Line(&line));
     };
     let ended = room.run(job(ask, script), &mut hear, kept).await?;
     for test in asked {
@@ -276,8 +281,9 @@ async fn run_script(
             false => judge(&script.name, test, &printed, &ended),
         };
         if let Some((verdict, reason)) = said {
-            tell(&result(test, verdict, reason));
+            tell(Heard::Line(&result(test, verdict, reason)));
         }
+        tell(Heard::Over(test));
     }
     Ok(())
 }

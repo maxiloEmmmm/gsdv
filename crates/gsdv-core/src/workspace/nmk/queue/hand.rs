@@ -96,7 +96,7 @@ impl WorkspaceRuntime {
         };
         let known = |one: &&Job| {
             let over = matches!(one.state, JobState::Returning { again: false, .. });
-            one.stop != Some(Stop::Withdrawn) && !over && same(one, &job)
+            one.stop != Some(Stop::Withdrawn) && !over && !one.over && same(one, &job)
         };
         let id = match ledger.queue.iter().find(known) {
             Some(known) => known.id.clone(),
@@ -135,18 +135,24 @@ impl WorkspaceRuntime {
     }
 
     /// Say where the logs of a K's job go, which its ID is part of.
-    /// Example: t12 of tree 4be1… -> <nmk dir>/evidence/ran/4be1…/t12.
-    fn nmk_queue_logs(&mut self, index: usize, id: &str) {
+    /// Each later run has its own place: what came of a job that shared an earlier one stays there.
+    /// Example: t12 of tree 4be1… -> <nmk dir>/evidence/ran/4be1…/t12, its run 2 -> …/t12-2.
+    pub(super) fn nmk_queue_logs(&mut self, index: usize, id: &str) {
         let path = self.slots[index].data.path.clone();
         let Ok(ledger) = self.nmk_queue_edit(index) else {
             return;
         };
         if let Some(Job {
             work: Work::Tests(tests),
+            run,
             ..
         }) = ledger.job_mut(id)
             && tests.gate.is_none()
-            && let Some(out) = crate::nmk_verify::ran::place_of(&path, &tests.tree, id)
+            && let name = match run {
+                0 | 1 => id.to_owned(),
+                _ => format!("{id}-{run}"),
+            }
+            && let Some(out) = crate::nmk_verify::ran::place_of(&path, &tests.tree, &name)
         {
             tests.out = out;
         }

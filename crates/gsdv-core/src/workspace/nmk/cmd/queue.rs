@@ -5,7 +5,7 @@
 use super::{Caller, Handled, Later, Out, refuse};
 use crate::lease::Claims;
 use crate::nmk_cli::Command;
-use crate::nmk_ledger::{Borrow, Job, JobState, JobTests, Told, Work};
+use crate::nmk_ledger::{Borrow, Job, JobState, JobTests, Ledger, Told, Work, ids_of};
 use crate::workspace::nmk::WorkspaceRuntime;
 use serde_json::json;
 use std::path::PathBuf;
@@ -22,6 +22,8 @@ fn job(k: &str, change: &str, places: Vec<String>, claims: Claims, work: Work) -
         work,
         state: JobState::Waiting,
         stop: None,
+        rides: None,
+        over: false,
         run: 0,
         died: 0,
     }
@@ -115,7 +117,7 @@ pub(super) fn hand_in(
 fn own(rt: &WorkspaceRuntime, caller: &Caller, k: &str, id: &str) -> Result<Job, Out> {
     let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
     let mine = ledger.k_changes(&caller.agent, k);
-    let job = ledger.job(id).filter(|job| job.k.is_some());
+    let job = ledger.job(id).filter(|job| job.k.is_some() && !job.over);
     let job = job.filter(|job| mine.contains(job.change.as_str()));
     job.cloned().ok_or_else(|| {
         let jobs = mine.iter().flat_map(|change| ledger.jobs_of(change));
@@ -131,9 +133,15 @@ fn own(rt: &WorkspaceRuntime, caller: &Caller, k: &str, id: &str) -> Result<Job,
 /// Example: k13 `return t13` -> "t13：lab1 在还了".
 pub(super) fn give_back(rt: &mut WorkspaceRuntime, caller: &Caller, k: &str, id: &str) -> Handled {
     let job = own(rt, caller, k, id)?;
+    let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
+    let shared = ledger.open_parts(job.rides.as_deref().unwrap_or(id));
+    let others = ids_of(shared.filter(|one| one.id != id));
     rt.nmk_queue_withdraw(caller.index, id);
     let text = match (&job.state, &job.work) {
         (JobState::Waiting, _) => format!("{id} 不排了"),
+        (JobState::Held { .. }, Work::Tests(_)) if !others.is_empty() => {
+            format!("{id} 不要了，不再来信；同一次运行里的 {others} 接着跑")
+        }
         (_, Work::Tests(_)) => format!("{id} 停掉，测试清理完 gsdv 就还机器"),
         _ => format!("{id}：gsdv 在还 {}", job.place().unwrap_or_default()),
     };
@@ -203,8 +211,29 @@ pub(super) fn has(rt: &WorkspaceRuntime, caller: &Caller, k: &str, places: &[Str
     })
 }
 
-/// One job on one line. Example: "t12 c34 k13：tasks/重启后还在 · 等 lab1：排在 t9 后面（12 分钟）".
-fn row(rt: &WorkspaceRuntime, index: usize, job: &Job) -> String {
+/// Jobs on one line each; those that run together are one line, without what is over.
+/// Example: -> ["t9、t11 c34 k13：tasks、notes · lab1 · 1/2 · 重启（3 分钟）", "t12 c35 k14：sync · 等 lab1：t9
+/// 占着（12 分钟）"].
+fn rows<'a>(
+    rt: &WorkspaceRuntime,
+    index: usize,
+    ledger: &'a Ledger,
+    jobs: impl Iterator<Item = &'a Job>,
+) -> Vec<String> {
+    let jobs = jobs.filter(|job| job.rides.is_none());
+    jobs.map(|job| {
+        row(
+            rt,
+            index,
+            job,
+            &ledger.open_parts(&job.id).collect::<Vec<_>>(),
+        )
+    })
+    .collect()
+}
+
+/// The line of `job` and those of its run that are not over.
+fn row(rt: &WorkspaceRuntime, index: usize, job: &Job, open: &[&Job]) -> String {
     let now = crate::file_sink::now_ms();
     let since = match job.state {
         JobState::Held { since, .. } => since,
@@ -212,7 +241,12 @@ fn row(rt: &WorkspaceRuntime, index: usize, job: &Job) -> String {
     };
     let minutes = now.saturating_sub(since) / 60_000;
     let (at, _) = rt.nmk_queue_at(index, job);
-    format!("{} {} · {at}（{minutes} 分钟）", job.id, job.purpose())
+    let (ids, purpose) = match open.split_first() {
+        Some((first, others)) => (ids_of(open.iter().copied()), first.purpose_with(others)),
+        // Everything was returned; it still has to end.
+        None => (job.id.clone(), job.purpose()),
+    };
+    format!("{ids} {purpose} · {at}（{minutes} 分钟）")
 }
 
 /// `queue`: what has a machine, then what waits, in the order of the queue.
@@ -227,9 +261,10 @@ pub(super) fn list(rt: &WorkspaceRuntime, index: usize) -> Handled {
         text.push("队列停着（主对话 `queue --go` 继续）".to_owned());
     }
     for (title, jobs) in [("在用机器", &going), ("排队", &waiting)] {
-        if !jobs.is_empty() {
-            text.push(format!("{title} {}：", jobs.len()));
-            text.extend(jobs.iter().map(|job| format!("  {}", row(rt, index, job))));
+        let rows = rows(rt, index, ledger, jobs.iter().copied());
+        if !rows.is_empty() {
+            text.push(format!("{title} {}：", rows.len()));
+            text.extend(rows.iter().map(|row| format!("  {row}")));
         }
     }
     if ledger.queue.is_empty() {
@@ -254,7 +289,10 @@ pub(super) fn to_inbox(rt: &WorkspaceRuntime, caller: &Caller, k: &str, out: &mu
     if jobs.is_empty() {
         return;
     }
-    let rows: Vec<String> = jobs.iter().map(|job| row(rt, caller.index, job)).collect();
+    let all = ledger.queue.iter();
+    let all = all.filter(|job| job.k.is_some() && mine.contains(job.change.as_str()));
+    let all = all.filter(|job| ledger.open_parts(&job.id).next().is_some());
+    let rows = rows(rt, caller.index, ledger, all);
     out.text
         .push_str(&format!("\n测试机上的：\n{}", rows.join("\n")));
     out.json["jobs"] = json!(jobs);

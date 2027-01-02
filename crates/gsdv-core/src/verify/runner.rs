@@ -2,8 +2,9 @@
 //! DIR FD`, started by gsdv only. It tests the commit in a checkout of its own, keeps the results for
 //! the deliveries of that code, and puts down what came of it ([`super::scene`]). It neither takes nor
 //! gives back a machine, and goes on when gsdv ends.
+use super::parts::Parts;
 use super::scene::{Ended, RunnerJob, Scene};
-use super::{Ask, By, Line, Progress, Report, Verdict, line};
+use super::{Ask, By, Heard, Progress, Report, Verdict, line, saved};
 use crate::nmk_runs::Checkout;
 use crate::nmk_verify::ran;
 use std::fs::File;
@@ -124,7 +125,7 @@ async fn run(scene: &Scene, job: &RunnerJob) -> Ended {
         out: job.out.clone(),
         marker: checkout.marker.clone(),
     };
-    let (stopped, report) = tests(scene, job.command, &ask).await;
+    let (stopped, report) = tests(scene, job, &ask).await;
     let ended = match report {
         Ok(report) => Ended { stopped, report },
         Err(why) => Ended {
@@ -134,19 +135,24 @@ async fn run(scene: &Scene, job: &RunnerJob) -> Ended {
     };
     checkout.remove().await;
     if !stopped {
-        let machine = Some(job.machine.as_str());
-        let kept = ran::keep(&job.workspace, &job.tree, machine, &job.out, &ended.report).await;
-        if let Err(error) = kept {
-            eprintln!("{error}");
-        }
+        keep_results(job, &ended.report).await;
     }
     ended
 }
 
+/// Keep what came of the tests for the deliveries of that code.
+async fn keep_results(job: &RunnerJob, report: &Report) {
+    let machine = Some(job.machine.as_str());
+    let kept = ran::keep(&job.workspace, &job.tree, machine, &job.out, report).await;
+    if let Err(error) = kept {
+        eprintln!("{error}");
+    }
+}
+
 /// Run what is asked for until it is over or gsdv wants it to end: (that was so, what came of it).
-async fn tests(scene: &Scene, command: bool, ask: &Ask) -> (bool, Result<Report, String>) {
+async fn tests(scene: &Scene, job: &RunnerJob, ask: &Ask) -> (bool, Result<Report, String>) {
     let by = match crate::workspace_env::verify_by(&ask.workspace) {
-        Ok(chosen) if !command => chosen.unwrap_or(By::Gsdv),
+        Ok(chosen) if !job.command => chosen.unwrap_or(By::Gsdv),
         Ok(_) => By::Gsdv,
         Err(error) => return (false, Err(error.to_string())),
     };
@@ -160,8 +166,12 @@ async fn tests(scene: &Scene, command: bool, ask: &Ask) -> (bool, Result<Report,
     let (keep, mut kept) = tokio::sync::watch::channel(());
     let at = std::sync::Mutex::new(ask.machine.clone().unwrap_or_default());
     let mut progress = Progress::new(ask);
-    let mut heard = |line: &Line| {
-        if let (Some(text), Ok(mut at)) = (progress.heard(line), at.lock()) {
+    let parts = std::sync::Mutex::new(Parts::new(&job.parts));
+    let mut heard = |one: Heard<'_>| {
+        if let Ok(mut parts) = parts.lock() {
+            parts.heard(&one);
+        }
+        if let (Some(text), Ok(mut at)) = (progress.heard(&one), at.lock()) {
             *at = text;
         }
     };
@@ -174,6 +184,17 @@ async fn tests(scene: &Scene, command: bool, ask: &Ask) -> (bool, Result<Report,
         if now != told {
             scene.say(&now);
             told = now;
+        }
+        // (What a test says while it is being stopped is no result.)
+        let done = parts.lock().ok().filter(|_| keep.is_some());
+        let done = done.and_then(|mut parts| parts.done());
+        if let Some((done, report)) = done {
+            // The results are kept and shown before the K hears of them.
+            saved::save(&ask.out, &report).await;
+            keep_results(job, &report).await;
+            if let Err(error) = scene.end_parts(&done, &report) {
+                eprintln!("{error}");
+            }
         }
         if keep.is_some() && scene.stop_asked().is_some() {
             // The tests are ended and get time to clean up; the run returns after that.

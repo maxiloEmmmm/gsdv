@@ -7,6 +7,7 @@
 //!   every few seconds while a job waits;
 //! - a job that has its machine is written down first, then its tests start in a process of their own
 //!   ([`crate::verify::scene`]), which goes on when gsdv ends; [`watch`] follows it;
+//! - tests of several jobs that run together share that run; each of them is over when its own tests are;
 //! - its end is one step in the ledger: the result goes out and the machine is owed back. It stays owed
 //!   until it is back.
 //!
@@ -18,10 +19,12 @@ mod watch;
 
 use super::*;
 use crate::nmk_journal::{self, NmkEvent};
-use crate::nmk_ledger::{Borrow, Job, JobState, Ledger, MailKind, Stop, Told, Work};
+use crate::nmk_ledger::{
+    Borrow, Job, JobState, Ledger, MailKind, Placed, Stop, Told, Work, ids_of, tests_of,
+};
 use crate::nmk_machines::{Machines, Wait};
 use crate::nmk_verify::{CaseResult, Keep};
-use crate::verify::scene::{Ended, RunnerJob, Scene};
+use crate::verify::scene::{Ended, Part, RunnerJob, Scene};
 use crate::verify::{Report, TestReport, Verdict};
 pub(crate) use hand::{GateAsk, GateSaid};
 use serde_json::json;
@@ -76,6 +79,8 @@ pub enum QueueEvent {
     Found(u64, Box<FoundBox>),
     /// (job, run, what it is at).
     At(String, u32, String),
+    /// (job, run, one of the jobs that share the run, what came of it): that one is over, the run goes on.
+    Part(String, u32, String, Box<Report>),
     /// (job, run, what came of it).
     Ended(String, u32, Box<Ended>),
     /// (job, run, the last it said): it is gone without a result.
@@ -121,11 +126,12 @@ fn clock(at: u64) -> String {
         .unwrap_or_default()
 }
 
-/// What came of a job's tests, for the mail on its change. Example: "t12 在 lab1 上跑完了（3f2a9c1）：\n
-/// 通过 …\n细节 `gsdv verify show …`".
+/// What came of a job's tests, for the mail on its change; the logs are in `out`.
+/// Example: "t12 在 lab1 上跑完了（3f2a9c1）：\n 通过 …\n细节 `gsdv verify show …`".
 fn told(
     job: &Job,
     tests: &crate::nmk_ledger::JobTests,
+    out: &Path,
     place: &str,
     results: &[(String, CaseResult)],
 ) -> String {
@@ -136,7 +142,7 @@ fn told(
     }
     text.push_str(&format!(
         "\n步骤、日志：`gsdv verify show {} '测试'`",
-        tests.out.display()
+        out.display()
     ));
     if results.iter().all(|(_, result)| result.delivers()) {
         text.push_str(&format!(
@@ -259,6 +265,7 @@ impl WorkspaceRuntime {
             .queue
             .iter()
             .filter(|job| matches!(job.state, JobState::Held { .. }) && job.tests().is_some())
+            .filter(|job| job.rides.is_none())
             .cloned()
             .collect();
         let rev = self.nmk_queue(index).rev;
@@ -290,7 +297,7 @@ impl WorkspaceRuntime {
         });
     }
 
-    /// Start or find again the run of `job` and follow it.
+    /// Start or find again the run of `job`, with the tests of those that ride with it, and follow it.
     fn nmk_queue_run(&mut self, index: usize, job: &Job) {
         let path = self.slots[index].data.path.clone();
         let (Some(tests), Some(place)) = (job.tests(), job.place()) else {
@@ -299,17 +306,26 @@ impl WorkspaceRuntime {
         let Some(nmk) = crate::nmk_worktree::workspace_dir(&path) else {
             return;
         };
+        let Ok(ledger) = self.nmk_ledger(index) else {
+            return;
+        };
+        let parts = ledger.open_parts(&job.id).map(|job| Part {
+            job: job.id.clone(),
+            tests: job.tests().map_or(Vec::new(), |tests| tests.tests.clone()),
+        });
+        let parts: Vec<Part> = parts.collect();
         let runner = RunnerJob {
             run: job.run,
             repo: self.nmk_repo_path(index, &tests.repo),
             repo_key: self.nmk_repo_key(index, &tests.repo),
             commit: tests.commit.clone(),
             tree: tests.tree.clone(),
-            tests: tests.tests.clone(),
+            tests: tests_of(ledger.open_parts(&job.id)),
             command: tests.command,
             machine: place.to_owned(),
             holder: self.nmk_queue_holder(index, &job.id),
             out: tests.out.clone(),
+            parts: if parts.len() > 1 { parts } else { Vec::new() },
             workspace: path,
         };
         let (keep, kept) = tokio::sync::watch::channel(());
@@ -466,6 +482,9 @@ impl WorkspaceRuntime {
                     running.at = at;
                 }
             }
+            QueueEvent::Part(id, run, part, report) => {
+                self.nmk_queue_part(index, &id, run, &part, &report);
+            }
             QueueEvent::Ended(id, run, ended) => self.nmk_queue_ended(index, &id, run, *ended),
             QueueEvent::Died(id, run, why) => self.nmk_queue_died(index, &id, run, &why),
             QueueEvent::Gate(ask) => self.nmk_queue_gate(index, *ask),
@@ -492,8 +511,8 @@ impl WorkspaceRuntime {
             queue.clean = found.clean;
             queue.why = found.why;
         }
-        for (id, place) in found.given {
-            self.nmk_queue_given(index, &id, place);
+        for given in found.given {
+            self.nmk_queue_given(index, given);
         }
         for id in found.returned {
             let job = self
@@ -515,9 +534,14 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Job `id` has its machine now. Example: t12 -> Held on lab1, its first run to start; withdrawn
-    /// meanwhile -> the next look gives the machine back.
-    fn nmk_queue_given(&mut self, index: usize, id: &str, place: String) {
+    /// A job has its machine now, and those that ride with it have it too. Example: t12 -> Held on lab1,
+    /// its first run to start, t14 rides; t12 withdrawn meanwhile -> the next look gives the machine
+    /// back.
+    fn nmk_queue_given(&mut self, index: usize, given: Placed) {
+        let Placed {
+            id, place, riders, ..
+        } = given;
+        let id = id.as_str();
         let now = crate::file_sink::now_ms();
         let waits = |job: &&Job| job.state == JobState::Waiting;
         let job = self
@@ -555,8 +579,26 @@ impl WorkspaceRuntime {
                 ledger.mail_job(&job.change, MailKind::Machine, &text, now);
             }
             if let Some(slot) = ledger.job_mut(id) {
-                *slot = job;
+                *slot = job.clone();
             }
+        }
+        self.nmk_queue_logs(index, id);
+        for rider in riders {
+            let waits = |one: &&Job| one.state == JobState::Waiting && one.goes_with(&job);
+            let ledger = self.nmk_ledger(index).ok();
+            let rider = ledger.and_then(|one| one.job(&rider)).filter(waits);
+            let Some(mut rider) = rider.cloned() else {
+                continue;
+            };
+            rider.state = job.state.clone();
+            rider.rides = Some(id.to_owned());
+            self.nmk_queue_note(
+                index,
+                &rider,
+                "held",
+                json!({"place": place, "with": id, "waited_ms": now.saturating_sub(rider.at)}),
+            );
+            self.nmk_queue_put(index, rider);
         }
     }
 
@@ -663,6 +705,74 @@ impl WorkspaceRuntime {
         }
     }
 
+    /// One of the jobs that share run `run` of job `id` is over while the run goes on: its K hears of it.
+    /// What is told again, e.g. to a gsdv that was restarted, counts once.
+    /// Example: t14, which rides with t12, passed -> [测试结束] on c34, t14 is gone, t12 goes on.
+    fn nmk_queue_part(&mut self, index: usize, id: &str, run: u32, part: &str, report: &Report) {
+        let runs = &self.nmk_queue(index).runs;
+        if runs.get(id).is_none_or(|running| running.run != run) {
+            return;
+        }
+        let Ok(ledger) = self.nmk_ledger(index) else {
+            return;
+        };
+        let first = ledger.job(id).filter(|job| job.run == run).cloned();
+        let job = ledger.open_parts(id).find(|job| job.id == part).cloned();
+        if let (Some(first), Some(job)) = (first, job) {
+            self.nmk_queue_part_over(index, &first, &job, report);
+        }
+    }
+
+    /// `job`, whose tests ran with `first`, is over: in one step of the ledger its result goes out and
+    /// it is gone, or only holds the machine for the others.
+    fn nmk_queue_part_over(&mut self, index: usize, first: &Job, job: &Job, report: &Report) {
+        let (Some(tests), Some(ran), Some(place)) = (job.tests(), first.tests(), first.place())
+        else {
+            return;
+        };
+        let results = self.nmk_queue_results(index, job, &tests.tests, &ran.out, place, report);
+        let mut text = told(job, tests, &ran.out, place, &results);
+        let Ok(ledger) = self.nmk_queue_edit(index) else {
+            return;
+        };
+        ledger.job_over(&job.id);
+        let others = ids_of(ledger.open_parts(&first.id));
+        if !others.is_empty() {
+            text.push_str(&format!("\n{others} 还在 {place} 上接着跑。"));
+        }
+        let now = crate::file_sink::now_ms();
+        ledger.mail_job(&job.change, MailKind::TestsDone, &text, now);
+    }
+
+    /// What came of `asked`, the tests of `job`, in `report`, whose logs are in `out`; noted in the
+    /// journal. One without a result was not tested.
+    fn nmk_queue_results(
+        &self,
+        index: usize,
+        job: &Job,
+        asked: &[String],
+        out: &Path,
+        place: &str,
+        report: &Report,
+    ) -> Vec<(String, CaseResult)> {
+        let result = |test: &String| {
+            let result = crate::nmk_verify::case_result(report, test, out);
+            let none = || CaseResult::broken("没有给出结果", out);
+            (test.clone(), result.unwrap_or_else(none))
+        };
+        let results: Vec<(String, CaseResult)> = asked.iter().map(result).collect();
+        let verdicts = results.iter();
+        let verdicts = verdicts.map(|(test, result)| (test.as_str(), result.verdict));
+        let verdicts: BTreeMap<&str, Verdict> = verdicts.collect();
+        self.nmk_queue_note(
+            index,
+            job,
+            "ended",
+            json!({"place": place, "results": verdicts}),
+        );
+        results
+    }
+
     /// The run of a job is over: in one step of the ledger its result goes out and its machine is owed
     /// back, or stays with the K that asked for that. Example: t12 passed on lab1 -> [测试结束] on c34,
     /// lab1 goes back.
@@ -670,7 +780,9 @@ impl WorkspaceRuntime {
         let Some((mut job, place)) = self.nmk_queue_running(index, id, run) else {
             return;
         };
-        let now = crate::file_sink::now_ms();
+        let riders = self.nmk_ledger(index).ok();
+        let riders = riders.map(|ledger| ledger.riders(id).cloned().collect());
+        let riders: Vec<Job> = riders.unwrap_or_default();
         // What was over before it could be stopped counts.
         let again = job.stop == Some(Stop::Again) && ended.stopped;
         let back = |again| JobState::Returning {
@@ -678,42 +790,42 @@ impl WorkspaceRuntime {
             again,
         };
         if again || job.stop == Some(Stop::Withdrawn) {
-            job.state = back(again);
+            // Each waits again at its own position; what is over does not.
+            for mut rider in riders {
+                rider.state = JobState::Waiting;
+                rider.rides = None;
+                self.nmk_queue_put(index, rider);
+            }
+            job.state = back(again && !job.over);
             job.stop = None;
             self.nmk_queue_put(index, job);
             return;
         }
         job.stop = None;
+        if !riders.is_empty() || job.over {
+            let open = (!job.over).then(|| job.clone());
+            for one in open.iter().chain(&riders) {
+                self.nmk_queue_part_over(index, &job, one, &ended.report);
+            }
+            job.over = true;
+            job.state = back(false);
+            self.nmk_queue_put(index, job);
+            return;
+        }
         let Work::Tests(tests) = &job.work else {
             return;
         };
         let tests = tests.clone();
-        let results: Vec<(String, CaseResult)> = tests
-            .tests
-            .iter()
-            .map(|test| {
-                let result = crate::nmk_verify::case_result(&ended.report, test, &tests.out);
-                let none = || CaseResult::broken("没有给出结果", &tests.out);
-                (test.clone(), result.unwrap_or_else(none))
-            })
-            .collect();
-        let verdicts: BTreeMap<&str, Verdict> = results
-            .iter()
-            .map(|(test, result)| (test.as_str(), result.verdict))
-            .collect();
-        self.nmk_queue_note(
-            index,
-            &job,
-            "ended",
-            json!({"place": place, "results": verdicts}),
-        );
+        let results =
+            self.nmk_queue_results(index, &job, &tests.tests, &tests.out, &place, &ended.report);
         if job.gate().is_some() {
             job.state = back(false);
             self.nmk_queue_put(index, job.clone());
             self.nmk_queue_answer_gate(index, &job, Ok(ended.report));
             return;
         }
-        let mut text = told(&job, &tests, &place, &results);
+        let now = crate::file_sink::now_ms();
+        let mut text = told(&job, &tests, &tests.out, &place, &results);
         let passed = results.iter().all(|(_, result)| result.delivers());
         if tests.keep > 0 && !passed {
             let until = now + tests.keep * 60_000;
@@ -764,9 +876,11 @@ impl WorkspaceRuntime {
         if job.stop.is_none() && job.died < DEATHS {
             job.run += 1;
             self.nmk_queue_put(index, job);
+            self.nmk_queue_logs(index, id);
             return;
         }
-        let tests = job.tests().map(|tests| tests.tests.clone());
+        let tests = self.nmk_ledger(index).ok();
+        let tests = tests.map(|ledger| tests_of(ledger.open_parts(id)));
         let reason = format!("跑测试的进程没了 {} 次（{why}）", job.died);
         let broken = |test: String| {
             let report = TestReport {
@@ -814,6 +928,15 @@ impl WorkspaceRuntime {
                 };
                 (format!("等 {why}"), true)
             }
+            JobState::Held { .. } if job.rides.is_some() => {
+                let first = job.rides.as_deref().unwrap_or_default();
+                let job = self.nmk_ledger(index).ok().and_then(|one| one.job(first));
+                let at = job.map(|job| self.nmk_queue_at(index, job).0);
+                (
+                    format!("和 {first} 一起：{}", at.unwrap_or_default()),
+                    false,
+                )
+            }
             JobState::Held { place, until, .. } => {
                 let run = queue.and_then(|queue| queue.runs.get(&job.id));
                 let at = match (run, until) {
@@ -851,14 +974,27 @@ impl WorkspaceRuntime {
             return;
         };
         *stopped = ledger.queue_stopped;
-        let waiting = |job: &&Job| job.state == JobState::Waiting;
-        let wait = |job: &Job| Wait {
-            id: job.id.clone(),
-            what: job.purpose(),
-            why: self.nmk_queue_at(index, job).0,
-            since: Some(job.at),
-        };
-        *queue = ledger.queue.iter().filter(waiting).map(wait).collect();
+        // Neighbours that will run together are one row.
+        let mut rows: Vec<(Vec<&Job>, String)> = Vec::new();
+        let waiting = ledger.queue.iter();
+        for job in waiting.filter(|job| job.state == JobState::Waiting) {
+            let why = self.nmk_queue_at(index, job).0;
+            match rows.last_mut() {
+                Some((jobs, known))
+                    if *known == why && jobs[0].places == job.places && jobs[0].goes_with(job) =>
+                {
+                    jobs.push(job);
+                }
+                _ => rows.push((vec![job], why)),
+            }
+        }
+        let rows = rows.into_iter().map(|(jobs, why)| Wait {
+            id: ids_of(jobs.iter().copied()),
+            what: jobs[0].purpose_with(&jobs[1..]),
+            why,
+            since: Some(jobs[0].at),
+        });
+        *queue = rows.collect();
         let now = crate::file_sink::now_ms();
         for holder in machines.iter_mut().flat_map(|machine| &mut machine.holders) {
             let id = holder.who.strip_prefix("gsdv / ").map(str::to_owned);
@@ -871,7 +1007,14 @@ impl WorkspaceRuntime {
                 holder.late = *until < now;
             }
             if let Some(id) = id {
-                holder.who = id;
+                let open: Vec<&Job> = ledger.open_parts(&id).collect();
+                holder.who = match open.split_first() {
+                    Some((first, others)) if !others.is_empty() || first.id != id => {
+                        holder.what = first.purpose_with(others);
+                        ids_of(open.iter().copied())
+                    }
+                    _ => id,
+                };
             }
         }
     }
@@ -884,10 +1027,16 @@ impl WorkspaceRuntime {
             return by;
         };
         for job in ledger.queue.iter().filter(|job| job.k.is_some()) {
-            if matches!(job.state, JobState::Returning { again: false, .. }) {
+            let over = matches!(job.state, JobState::Returning { again: false, .. });
+            if over || job.rides.is_some() {
                 continue;
             }
-            let at = format!("{} {}", job.id, self.nmk_queue_at(index, job).0);
+            let open: Vec<&Job> = ledger.open_parts(&job.id).collect();
+            if open.is_empty() {
+                continue;
+            }
+            let ids = ids_of(open.into_iter());
+            let at = format!("{ids} {}", self.nmk_queue_at(index, job).0);
             by.entry(job.change.clone())
                 .and_modify(|text| text.push_str(&format!("；{at}")))
                 .or_insert(at);

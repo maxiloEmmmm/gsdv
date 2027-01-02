@@ -10,8 +10,11 @@ class QueueScene < NmkScene
   # Each test: what it takes of a machine; "" is the whole one.
   TESTS = {'small' => 'svc-a:shared', 'alone' => 'svc-a', 'other' => 'svc-b', 'whole' => ''}.freeze
 
-  # The script of a test. It waits `<run_dir>/secs` seconds (0.2), and while `<run_dir>/wait` is there; it
-  # fails while `<run_dir>/fail` is there; `uses/<machine>/<pid>` is there while it runs.
+  # The code is put on the machines once per run; `uses('deploy')` tells how often.
+  DEPLOY = %(# resources: code:shared\necho "deploy $MACHINE $HOLDER" >> "$WORKSPACE/../uses.log"\n)
+
+  # The script of a test. It waits `<run_dir>/secs` seconds (0.2), and while `<run_dir>/wait` or
+  # `<run_dir>/wait.<name>` is there; it fails while `<run_dir>/fail` is there; `uses/<machine>/<pid>` is there while it runs.
   def self.script(name, takes)
     mode = takes.empty? ? 'x' : takes
     <<~SH
@@ -36,7 +39,7 @@ class QueueScene < NmkScene
       trap 'exit 1' TERM
       echo "begin $MACHINE $HOLDER #{name} $$ $PEERS" >> "$base/uses.log"
       sleep "$(cat "$base/secs" 2>/dev/null || echo 0.2)"
-      while [ -f "$base/wait" ]; do sleep 0.1; done
+      while [ -f "$base/wait" ] || [ -f "$base/wait.#{name}" ]; do sleep 0.1; done
       echo "end $MACHINE $HOLDER #{name} $$" >> "$base/uses.log"
       if [ -f "$base/fail" ]; then echo '{"test": "走一遍", "result": "fail", "reason": "任务少了 3 个"}'
       else echo '{"test": "走一遍", "result": "pass"}'; fi
@@ -50,6 +53,7 @@ class QueueScene < NmkScene
     @ks = (1..ks).map { |at| "k#{at}" }
     steps = (1..ks).to_h { |at| [format('sa%04d', at), "Alpha#{at}"] }
     files = TESTS.to_h { |test, takes| ["tests/e2e/#{test}.sh", self.class.script(test, takes)] }
+    files['tests/e2e/deploy.sh'] = DEPLOY
     super(name, ms: %w[m1], steps: steps, files: files, env: {'GSDV_NMK_MACHINE_RETRY_SECS' => '1'})
     @leases = File.join(@run_dir, 'leases')
     FileUtils.mkdir_p(@leases)
@@ -135,9 +139,9 @@ class QueueScene < NmkScene
     File.file?(flag('uses.log')) ? File.readlines(flag('uses.log')).map(&:split).select { |row| row[0] == what }.map { |row| row.drop(1) } : []
   end
 
-  # The mail about a job, read or not. Example: mail('t1') -> [{"kind" => "tests_done", …}].
+  # The mail about a job, read or not; it may name others further down. Example: mail('t1') -> [{"kind" => "tests_done", …}].
   def mail(id)
-    ledger['mail'].to_a.select { |one| %w[tests_done machine].include?(one['kind']) && one['text'].match?(/\b#{id}\b/) }
+    ledger['mail'].to_a.select { |one| %w[tests_done machine].include?(one['kind']) && one['text'][/\bt\d+\b/] == id }
   end
 
   # Wait for the one result of each job. Example: done('t1', 't2').
@@ -184,7 +188,7 @@ class QueueScene < NmkScene
     puts(scene.screen) rescue nil
     raise
   ensure
-    FileUtils.rm_f(scene.flag('wait')) if scene
+    FileUtils.rm_f(Dir.glob(scene.flag('wait*'))) if scene
     scene&.cleanup
   end
 end

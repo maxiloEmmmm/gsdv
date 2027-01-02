@@ -134,7 +134,7 @@ pub fn parse(text: &str) -> Option<Line> {
 }
 
 /// A test under way.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct Open {
     /// Steps that ended.
     steps: Vec<Step>,
@@ -148,7 +148,7 @@ struct Open {
 
 /// Adds lines up to a [`Report`]; times are milliseconds on any steady clock.
 /// Example: step 重启 at 0, step 检查 at 300, result pass at 900 -> Pass, [重启 300, 检查 600].
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Collector {
     /// What `verify-show` takes.
     run: Option<String>,

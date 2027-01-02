@@ -7,6 +7,8 @@
 //!   kernel lets go of it with the process, `kill -9` and a power cut included: a free lock says for
 //!   certain that nothing runs;
 //! - `at`: what it is at; `stop`: gsdv wants it to end;
+//! - `part-<tN>.json`: of a run for several jobs, what came of one of them, put there in one step while
+//!   the run goes on with the others;
 //! - `report.json`: what came of it, put there in one step: it is there in full or not at all;
 //! - `runner.log`: what the run says itself;
 //! - `busy`: locked while the K uses a machine it borrowed with `gsdv verify run`.
@@ -46,6 +48,18 @@ pub struct RunnerJob {
     pub holder: String,
     /// Directory for the logs.
     pub out: PathBuf,
+    /// The jobs it is for when they are several, each over when its own tests are; else empty.
+    #[serde(default)]
+    pub parts: Vec<Part>,
+}
+
+/// One of several jobs that share a run, e.g. t14: [tasks/重启后还在].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Part {
+    /// The job, e.g. "t14".
+    pub job: String,
+    /// Its tests.
+    pub tests: Vec<String>,
 }
 
 /// What `report.json` holds.
@@ -75,6 +89,16 @@ pub enum Look {
 pub struct Scene {
     /// E.g. <nmk dir>/queue/t12.
     dir: PathBuf,
+}
+
+/// The file of a part. Example: "t14" -> "part-t14.json".
+fn part_file(job: &str) -> String {
+    format!("part-{job}.json")
+}
+
+/// The job a file in the folder is the part of. Example: "part-t14.json" -> Some("t14"); "at" -> None.
+fn part_job(file: &str) -> Option<&str> {
+    file.strip_prefix("part-")?.strip_suffix(".json")
 }
 
 /// The folder of all of them under a workspace's NMK folder.
@@ -136,7 +160,12 @@ impl Scene {
             Err(TryLockError::WouldBlock) => return Ok(()),
             Err(TryLockError::Error(error)) => return Err(error),
         }
-        for old in ["report.json", "stop", "at"] {
+        let parts = self.part_jobs()?.into_iter().map(|job| part_file(&job));
+        for old in ["report.json", "stop", "at"]
+            .map(str::to_owned)
+            .into_iter()
+            .chain(parts)
+        {
             match std::fs::remove_file(self.dir.join(old)) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                 _ => {}
@@ -202,6 +231,37 @@ impl Scene {
     pub(super) fn end(&self, ended: &Ended) -> io::Result<()> {
         let text = serde_json::to_vec_pretty(ended).map_err(io::Error::other)?;
         crate::data::write_file_atomic(&self.dir.join("report.json"), text)
+    }
+
+    /// Put down what came of the jobs in `parts`, which are over while the run goes on.
+    pub(super) fn end_parts(&self, parts: &[Part], report: &Report) -> io::Result<()> {
+        let text = serde_json::to_vec_pretty(report).map_err(io::Error::other)?;
+        for part in parts {
+            crate::data::write_file_atomic(&self.dir.join(part_file(&part.job)), &text)?;
+        }
+        Ok(())
+    }
+
+    /// The jobs that were over before the run was, e.g. ["t12"].
+    fn part_jobs(&self) -> io::Result<Vec<String>> {
+        let mut jobs = Vec::new();
+        for entry in std::fs::read_dir(&self.dir)? {
+            let name = entry?.file_name();
+            jobs.extend(part_job(&name.to_string_lossy()).map(str::to_owned));
+        }
+        Ok(jobs)
+    }
+
+    /// The same with what came of them, without those in `known`. Example: t12 over, t14 goes on ->
+    /// [(t12, report)].
+    pub fn parts(&self, known: &[String]) -> Vec<(String, Report)> {
+        let jobs = self.part_jobs().unwrap_or_default().into_iter();
+        let jobs = jobs.filter(|job| !known.contains(job));
+        jobs.filter_map(|job| {
+            let text = std::fs::read(self.dir.join(part_file(&job))).ok()?;
+            Some((job, serde_json::from_slice(&text).ok()?))
+        })
+        .collect()
     }
 
     /// The K uses the machine it borrowed while the file returned is open; several runs may at once.

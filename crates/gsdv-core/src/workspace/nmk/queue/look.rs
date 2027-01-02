@@ -1,7 +1,8 @@
 //! One look at the test machines, in the background: who holds what, give back what is owed, take what
 //! the next jobs in the queue need. Only one goes on per workspace, and nothing else takes or gives back
 //! a machine for the queue. It changes no state of gsdv: what it did comes back as [`Found`].
-use crate::nmk_ledger::{Job, JobState, Occupied, machines_of, next};
+use crate::lease::Claims;
+use crate::nmk_ledger::{Job, JobState, Occupied, Placed, claims_of, machines_of, next};
 use crate::verify::leases::Leases;
 use crate::verify::scene::Scene;
 use crate::workspace::nmk::EventSink;
@@ -27,8 +28,8 @@ pub(super) struct Ask {
 pub(super) struct Found {
     /// Why it could do nothing at all, e.g. "make lease-list: no answer in 60 s".
     pub(super) problem: Option<String>,
-    /// Jobs that have a machine now: (job, place).
-    pub(super) given: Vec<(String, String)>,
+    /// Jobs that have a machine now, with those that ride with them.
+    pub(super) given: Vec<Placed>,
     /// Jobs whose machine is back.
     pub(super) returned: Vec<String>,
     /// Why each other one goes on waiting, or its machine is not back yet.
@@ -82,23 +83,26 @@ impl Machines {
         failed
     }
 
-    /// Take every machine of `place` for `job`, or none. Example: lab2 of "lab1+lab2" was taken
-    /// meanwhile -> lab1 is given back, Err.
-    async fn take(&mut self, job: &Job, place: &str) -> Result<(), String> {
+    /// Take `claims` of every machine of `place` for `job` and the jobs that ride with it, or none.
+    /// Example: lab2 of "lab1+lab2" was taken meanwhile -> lab1 is given back, Err.
+    async fn take(
+        &mut self,
+        job: &Job,
+        riders: &[&Job],
+        claims: &Claims,
+        place: &str,
+    ) -> Result<(), String> {
         let holder = format!("{}{}", self.own, job.id);
-        let purpose = job.purpose();
+        let purpose = job.purpose_with(riders);
         for name in machines_of(place) {
             if self.has(&job.id, name) {
                 continue;
             }
-            let taken = self
-                .leases
-                .acquire(name, &job.claims, &holder, &purpose)
-                .await;
+            let taken = self.leases.acquire(name, claims, &holder, &purpose).await;
             if let Some(machine) = self.now.get_mut(name)
                 && taken.is_ok()
             {
-                machine.held.push((holder.clone(), job.claims.clone()));
+                machine.held.push((holder.clone(), claims.clone()));
             }
             if let Err(error) = taken {
                 return Err(format!(
@@ -158,9 +162,15 @@ pub(super) async fn look(ask: Ask, sink: &EventSink) -> Found {
                     found.why.insert(job.id.clone(), why);
                 }
             },
+            // The one it rides with has it.
+            JobState::Held { .. } if job.rides.is_some() => {}
             // The lease service lost it, or somebody took it: whatever runs there goes on.
             JobState::Held { place, .. } => {
-                if let Err(why) = machines.take(job, place).await {
+                let riders = ask.jobs.iter();
+                let riders = riders.filter(|one| one.rides.as_ref() == Some(&job.id));
+                let riders: Vec<&Job> = riders.collect();
+                let claims = claims_of([job].into_iter().chain(riders.iter().copied()));
+                if let Err(why) = machines.take(job, &riders, &claims, place).await {
                     found.why.insert(job.id.clone(), why);
                 }
             }
@@ -198,27 +208,34 @@ async fn give(ask: &Ask, machines: &mut Machines, found: &mut Found) {
     }
     let turn = next(&waiting, &machines.now, &machines.own);
     found.why.extend(turn.why);
-    for (id, place) in turn.given {
-        let Some(job) = waiting.iter().find(|job| job.id == id) else {
+    for given in turn.given {
+        let (id, place) = (&given.id, &given.place);
+        let Some(job) = waiting.iter().find(|job| job.id == *id) else {
             continue;
         };
+        let riders = waiting.iter().copied();
+        let riders: Vec<&Job> = riders
+            .filter(|job| given.riders.contains(&job.id))
+            .collect();
         // Its folder is there before its lease: so a lease nobody knows of can be told to be ours.
-        let scene = Scene::of(&ask.nmk, &id);
+        let scene = Scene::of(&ask.nmk, id);
         let made = crate::task::spawn_blocking(move || scene.make()).await;
         let made = made.map_err(|error| error.to_string());
         let taken = match made.and_then(|made| made.map_err(|error| error.to_string())) {
-            Ok(()) => machines.take(job, &place).await,
+            Ok(()) => machines.take(job, &riders, &given.claims, place).await,
             Err(error) => Err(error),
         };
         match taken {
-            Ok(()) => found.given.push((id, place)),
+            Ok(()) => found.given.push(given),
             Err(why) => {
                 // Also what a target that failed late took after all.
                 let holder = format!("{}{id}", machines.own);
-                for name in machines_of(&place) {
+                for name in machines_of(place) {
                     let _ = machines.leases.release(name, &holder).await;
                 }
-                found.why.insert(id, why);
+                for id in [id].into_iter().chain(&given.riders) {
+                    found.why.insert(id.clone(), why.clone());
+                }
             }
         }
     }

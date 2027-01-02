@@ -15,6 +15,7 @@ pub mod leases;
 pub mod line;
 mod own;
 mod parent;
+mod parts;
 mod runner;
 mod saved;
 pub mod scene;
@@ -91,6 +92,14 @@ pub fn places(machine: &str) -> impl Iterator<Item = &str> {
     places.filter(|place| !place.is_empty())
 }
 
+/// What is heard of a run while it goes on.
+pub enum Heard<'a> {
+    /// A line it printed, or one that says the same in gsdv's own words.
+    Line(&'a Line),
+    /// Nothing more comes of this test, which was asked for; the run may go on with others.
+    Over(&'a str),
+}
+
 /// What a run is at, in the words shown. Example: after the first of three ended, a step of the second
 /// -> "lab1 · 1/3 · 重启后还在：重启".
 pub struct Progress {
@@ -112,16 +121,16 @@ impl Progress {
         }
     }
 
-    /// Take in a line: what it is at now; None: nothing to tell.
-    pub fn heard(&mut self, line: &Line) -> Option<String> {
-        let what = match line {
-            Line::Stage { stage } => stage.clone(),
-            Line::Step { test, step } => format!("{test}：{step}"),
-            Line::Result { .. } => {
+    /// Take in what was heard: what it is at now; None: nothing to tell.
+    pub fn heard(&mut self, one: &Heard<'_>) -> Option<String> {
+        let what = match one {
+            Heard::Line(Line::Stage { stage }) => stage.clone(),
+            Heard::Line(Line::Step { test, step }) => format!("{test}：{step}"),
+            Heard::Over(_) => {
                 self.ended += 1;
                 return None;
             }
-            _ => return None,
+            Heard::Line(_) => return None,
         };
         let (place, total) = (&self.place, self.total);
         let ended = self.ended.min(total);
@@ -167,14 +176,15 @@ pub fn find(by: By, listed: &[Listed], test: &str) -> Option<Listed> {
 }
 
 /// Run `ask.tests` once and report each of them, one that printed no result as [`Verdict::Broken`]
-/// or Fail (it ran and said nothing). `heard` gets every line as it comes. Err: nothing could be
-/// run at all, or `kept` ended (the run is stopped, the tests had time to clean up).
+/// or Fail (it ran and said nothing). `heard` gets every line as it comes, and which test is over.
+/// Err: nothing could be run at all, or `kept` ended (the run is stopped, the tests had time to
+/// clean up).
 /// Example: [tasks/重启后还在] -> Report {tests: {"tasks/重启后还在": Pass, 3 steps}}.
 pub async fn run(
     by: By,
     ask: &Ask,
     listed: &[Listed],
-    heard: &mut (dyn FnMut(&Line) + Send),
+    heard: &mut (dyn FnMut(Heard<'_>) + Send),
     kept: &mut Kept,
 ) -> Result<Report, String> {
     match by {

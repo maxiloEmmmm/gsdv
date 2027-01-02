@@ -23,7 +23,7 @@ fn the_queue_for_the_machines_shows() {
     };
     let tests = |names: &[&str]| json!({"tests": {"repo": "", "commit": "3f2a9c1", "tree": "4be1", "tests": names, "out": ""}});
     let ledger = json!({
-        "serials": {"m": 1, "change": 2, "job": 3},
+        "serials": {"m": 1, "change": 2, "job": 4},
         "agents": {"m1": {"ns": "main", "role": "m", "label": "alpha", "stopped_by_main": true}},
         "changes": {"c1": change("sa0001", "Alpha"), "c2": change("sb0002", "Beta")},
         "queue": [
@@ -33,7 +33,9 @@ fn the_queue_for_the_machines_shows() {
             {"id": "t2", "change": "c2", "k": "k2", "at": 1_577_836_800_000_u64, "places": ["lab1"], "claims": whole,
              "work": tests(&["upload", "restart"])},
             {"id": "t3", "change": "c1", "k": "k1", "at": 1_577_836_800_000_u64, "places": ["lab1"], "claims": whole,
-             "work": tests(&["login"])}
+             "work": tests(&["login"])},
+            {"id": "t4", "change": "c1", "k": "k1", "at": 1_577_836_800_000_u64, "places": ["lab1"], "claims": whole,
+             "work": tests(&["logout"])}
         ]
     });
     let workspace = nmk_workspace(&sandbox, "labws", steps, &ledger);
@@ -62,7 +64,8 @@ fn the_queue_for_the_machines_shows() {
         find(h, "Queue (2)")?;
         row_with(h, "t2", "c2 k2：upload、restart")?;
         find(h, "等 lab1：t1 占着")?;
-        row_with(h, "t3", "c1 k1：login")
+        // Those that will run together are one row.
+        row_with(h, "t3、t4", "c1 k1：login、logout")
     });
     shot(&mut gui, "nmk_machine_queue");
     println!("PASS machine queue: a borrowed machine, and who waits for it and why");

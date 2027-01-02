@@ -70,7 +70,7 @@ else say '"result": "fail", "reason": "任务不见了"'; fi
 
 机器由 gsdv 统一排队、占用、归还，你不用自己申请租约，也不用看哪台空着。先看工作区 AGENTS.md `## gsdv` 里「测试机租约：」那一行：只在本机测试的没有测试机，不带 `--machine`。命令都在变更的 worktree 里跑：
 
-- **跑测试**：`"${GSDV_BIN:-gsdv}" verify --as kNN run 测试… --machine lab1`。先提交：跑的是提交，交上去就可以接着改代码。几台都行写 `--machine lab1,lab2`（谁先空用谁），要同时用两台写 `--machine lab1+lab2`：被测的写前面，测试里 `$MACHINE` 是 lab1，`$PEERS` 是 lab2。命令马上返回一个编号（如 t12）：轮到了 gsdv 占机器、跑、还机器，结果作为 [测试结束] 来信。同一批测试写在一条命令里，只部署一次。
+- **跑测试**：`"${GSDV_BIN:-gsdv}" verify --as kNN run 测试… --machine lab1`。先提交：跑的是提交，交上去就可以接着改代码。几台都行写 `--machine lab1,lab2`（谁先空用谁），要同时用两台写 `--machine lab1+lab2`：被测的写前面，测试里 `$MACHINE` 是 lab1，`$PEERS` 是 lab2。命令马上返回一个编号（如 t12）：轮到了 gsdv 占机器、跑、还机器，结果作为 [测试结束] 来信。一条命令一个编号、一封信，里面的测试都跑完才来。要先测完先看，就每个测试交一条：同一份代码在等同一台机器的，轮到时 gsdv 一起跑，照样只部署一次，谁先完谁先来信。
 - **交上去就不用管了**：不要等、不要反复查，也不要用等待工具留在这一轮。有别的可做就做；没有就说一句「t12 在排队」结束本轮，结果来了 M 会叫醒你。
 - **自己上机器**（看日志、调部署、跑没提交的代码）：`"${GSDV_BIN:-gsdv}" verify --as kNN borrow lab1 --minutes 30 [--resources svc-a:shared] 做什么`。轮到了给你，没轮到就等 [测试机] 来信，时间从拿到时算。借着的时候，上面「跑测试」那条命令当场就跑，没提交的代码也行。用完马上还：`"${GSDV_BIN:-gsdv}" verify --as kNN return 编号`。不够可以延一次：`"${GSDV_BIN:-gsdv}" verify --as kNN extend 编号 --minutes N`。到点没东西在跑 gsdv 就收回。能写成测试交上去的不要借。
 - 估计会没过、要在现场看的，跑的时候加 `--keep 15`：没过就把机器留给你 15 分钟，看完就还。

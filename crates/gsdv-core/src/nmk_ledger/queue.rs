@@ -2,8 +2,12 @@
 //! back. A K hands in tests (or asks for a machine to look at something), gsdv hands in the tests of
 //! a delivery; `workspace/nmk/queue.rs` is the only one that takes machines for them and gives them back.
 //! The order of [`Ledger::queue`] is the order of the queue. [`next`] says who gets a machine now.
+//!
+//! Tests of the same commit that were handed in as several jobs run together when their turn comes on
+//! the same machine: the first of them holds it and the others ride with it ([`Job::rides`]), so that
+//! the code is deployed once. Each job is over, and its K hears of it, when its own tests are.
 use super::{Ledger, MailKind};
-use crate::lease::{Claims, clash};
+use crate::lease::{Claims, WHOLE, clash};
 use crate::nmk_verify::Purpose;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -36,6 +40,13 @@ pub struct Job {
     /// Why it has to end early; its machine goes back once it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop: Option<Stop>,
+    /// The job whose machine and run it shares, e.g. Some("t12"); None: it has its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rides: Option<String>,
+    /// Nobody waits for its own tests any more (they are over and told, or withdrawn); it still has its
+    /// machine for the jobs that ride with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub over: bool,
     /// Which run of its tests is the current one, counted up for each that is to start, e.g. 2.
     #[serde(default)]
     pub run: u32,
@@ -178,6 +189,19 @@ impl Job {
         self.tests()?.gate.as_ref()
     }
 
+    /// Whether the two may run together, deployed once: tests of K's of the same code of a change. Not
+    /// those that keep the machine when they do not pass, which is theirs alone then.
+    /// Example: t12 and t14, both of 3f2a9c1 of c34 -> true; t14 of a later commit -> false.
+    pub fn goes_with(&self, other: &Self) -> bool {
+        let (Some(a), Some(b)) = (self.tests(), other.tests()) else {
+            return false;
+        };
+        let alone = |tests: &JobTests| tests.gate.is_some() || tests.keep > 0 || tests.command;
+        (&self.change, &self.k, &a.repo, &a.tree) == (&other.change, &other.k, &b.repo, &b.tree)
+            && !alone(a)
+            && !alone(b)
+    }
+
     /// Every machine of its places, each once. Example: ["lab1+lab2", "lab1+lab3"] -> [lab1, lab2, lab3].
     pub fn machines(&self) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
@@ -192,17 +216,58 @@ impl Job {
     /// For whom and what, as the holder of the machine tells it to others.
     /// Example: -> "c34 k13：tasks/重启后还在"; of a delivery -> "c34 交付：…".
     pub fn purpose(&self) -> String {
+        self.purpose_with(&[])
+    }
+
+    /// The same with the tests of `others` that [`Job::goes_with`] it.
+    /// Example: t12 with t14 -> "c34 k13：tasks/重启后还在、notes".
+    pub fn purpose_with(&self, others: &[&Job]) -> String {
         let who = match (&self.k, self.gate().map(|gate| gate.purpose)) {
             (Some(k), _) => k.as_str(),
             (None, Some(Purpose::Land)) => "合入前",
             (None, _) => "交付",
         };
         let what = match &self.work {
-            Work::Tests(tests) => tests.tests.join("、"),
+            Work::Tests(_) => tests_of([self].into_iter().chain(others.iter().copied())).join("、"),
             Work::Borrow(borrow) => format!("借用，{}", borrow.why),
         };
         format!("{} {who}：{what}", self.change)
     }
+}
+
+/// The tests of several jobs, each once, e.g. t12 [a, b] and t14 [b, c] -> [a, b, c].
+pub fn tests_of<'a>(jobs: impl Iterator<Item = &'a Job>) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for test in jobs.filter_map(Job::tests).flat_map(|tests| &tests.tests) {
+        if !all.contains(test) {
+            all.push(test.clone());
+        }
+    }
+    all
+}
+
+/// What several jobs take of a machine together. Example: {svc-a: Shared} and {svc-b: Shared} -> both.
+pub fn claims_of<'a>(jobs: impl Iterator<Item = &'a Job>) -> Claims {
+    let claims = jobs.map(|job| job.claims.clone());
+    claims.reduce(|a, b| both(&a, &b)).unwrap_or_default()
+}
+
+/// The IDs of several jobs in short. Example: [t26, t27, t28, t31] -> "t26-t28、t31"; [t26, t27] ->
+/// "t26、t27".
+pub fn ids_of<'a>(jobs: impl Iterator<Item = &'a Job>) -> String {
+    let mut spans: Vec<(u64, u64)> = Vec::new();
+    for serial in jobs.map(Job::serial) {
+        match spans.last_mut() {
+            Some((_, last)) if *last + 1 == serial => *last = serial,
+            _ => spans.push((serial, serial)),
+        }
+    }
+    let spans = spans.into_iter().map(|(first, last)| match last - first {
+        0 => format!("t{first}"),
+        1 => format!("t{first}、t{last}"),
+        _ => format!("t{first}-t{last}"),
+    });
+    spans.collect::<Vec<_>>().join("、")
 }
 
 /// The machines of a place. Example: "lab1+lab2" -> lab1, lab2; "lab1" -> lab1.
@@ -222,10 +287,23 @@ pub struct Occupied {
 /// Who gets a machine now and why the others do not.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Turn {
-    /// (job, place), e.g. [("t12", "lab1")].
-    pub given: Vec<(String, String)>,
+    /// Who gets one, in the order of the queue.
+    pub given: Vec<Placed>,
     /// The reason of each job that goes on waiting, e.g. {"t13": "lab1：排在 t9 后面"}.
     pub why: BTreeMap<String, String>,
+}
+
+/// A job whose turn it is, with those that run together with it, e.g. t12 on lab1 with t14 and t15.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    /// The job, which holds the machine for all of them.
+    pub id: String,
+    /// Where, e.g. "lab1".
+    pub place: String,
+    /// What all of them together take of each machine.
+    pub claims: Claims,
+    /// The jobs that ride with it, e.g. ["t14", "t15"].
+    pub riders: Vec<String>,
 }
 
 /// Whether two sets of claims cannot be held side by side. Example: {svc-a: Shared} twice -> false;
@@ -237,69 +315,145 @@ fn meet(a: &Claims, b: &Claims) -> bool {
     })
 }
 
-/// First come, first served: a job gets the first of its places where nothing it needs is held, and
-/// nothing an earlier waiting job needs there either. So a later job goes first only when it keeps
-/// no earlier one waiting. `waiting` are the waiting jobs in the order of the queue; holders that start
-/// with `own` are jobs of this queue and go by their ID.
-/// Example: t9 wants all of lab1, where k4 has svc-a; t12 wants svc-b of lab1 -> nobody, t12:
-/// "lab1：排在 t9 后面"; were t12 content with lab2 too, free -> t12 on lab2. Any two of three machines
-/// will do, t7 has two and t8 the third -> "lab1、lab2：t7 占着；lab3：t8 占着".
-pub fn next(waiting: &[&Job], machines: &BTreeMap<String, Occupied>, own: &str) -> Turn {
-    let mut turn = Turn::default();
-    // What is spoken for on each machine by the jobs looked at so far.
-    let mut spoken: BTreeMap<&str, Vec<(&str, &Claims)>> = BTreeMap::new();
-    for job in waiting {
-        // Each reason once, with every machine it is about.
-        let mut whys: Vec<(String, Vec<&str>)> = Vec::new();
-        let given = job.places.iter().find(|place| {
-            let blocked = machines_of(place).find_map(|name| {
-                let why = match machines.get(name) {
-                    None => Some("没有这台".to_owned()),
-                    Some(machine) if machine.off => Some("停用了".to_owned()),
-                    Some(machine) => {
-                        let holds = machine.held.iter();
-                        let mut holds = holds.filter(|(_, held)| meet(held, &job.claims));
-                        holds.next().map(|(who, _)| {
-                            let who = who.strip_prefix(own).unwrap_or(who);
-                            format!("{who} 占着")
-                        })
-                    }
-                };
-                let why = why.or_else(|| {
-                    let mut ahead = spoken.get(name).into_iter().flatten();
-                    ahead
-                        .find(|(_, claims)| meet(claims, &job.claims))
-                        .map(|(id, _)| format!("排在 {id} 后面"))
-                });
-                why.map(|why| (name, why))
-            });
-            match blocked {
-                Some((name, why)) => {
-                    match whys.iter_mut().find(|(known, _)| *known == why) {
-                        Some((_, names)) if names.contains(&name) => {}
-                        Some((_, names)) => names.push(name),
-                        None => whys.push((why, vec![name])),
-                    }
-                    false
+/// What both sets take. Example: {svc-a: Shared} and {svc-a: Exclusive, svc-b: Shared} ->
+/// {svc-a: Exclusive, svc-b: Shared}; the whole machine and anything -> the whole machine.
+fn both(a: &Claims, b: &Claims) -> Claims {
+    if [a, b].iter().any(|one| one.contains_key(WHOLE)) {
+        return crate::lease::whole_machine();
+    }
+    let mut all = a.clone();
+    for (name, mode) in b {
+        let known = all.entry(name.clone()).or_insert(*mode);
+        *known = (*mode).max(*known);
+    }
+    all
+}
+
+/// A queue while [`next`] goes through it.
+struct Round<'a> {
+    /// What is held on each machine.
+    machines: &'a BTreeMap<String, Occupied>,
+    /// Start of the holders that are jobs of this queue, e.g. "ws/gsdv/".
+    own: &'a str,
+    /// What is spoken for on each machine by the jobs looked at so far.
+    spoken: BTreeMap<&'a str, Vec<(&'a Job, &'a Claims)>>,
+}
+
+impl<'a> Round<'a> {
+    /// Why `job` cannot have `place` now and which machine that is about; None: it can. What the jobs in
+    /// `with` have spoken for is no reason. Example: k4 has lab1 -> ("lab1", "ws/m1/k4 占着").
+    fn blocked<'p>(
+        &self,
+        job: &Job,
+        place: &'p str,
+        with: &[&'a Job],
+    ) -> Option<(&'p str, String)> {
+        machines_of(place).find_map(|name| {
+            let why = match self.machines.get(name) {
+                None => Some("没有这台".to_owned()),
+                Some(machine) if machine.off => Some("停用了".to_owned()),
+                Some(machine) => {
+                    let holds = machine.held.iter();
+                    let mut holds = holds.filter(|(_, held)| meet(held, &job.claims));
+                    holds.next().map(|(who, _)| {
+                        let who = who.strip_prefix(self.own).unwrap_or(who);
+                        format!("{who} 占着")
+                    })
                 }
-                None => true,
-            }
-        });
-        // One that got its place no longer needs the others.
-        let places = given.map_or(job.places.as_slice(), std::slice::from_ref);
+            };
+            let why = why.or_else(|| {
+                let mut ahead = self.spoken.get(name).into_iter().flatten();
+                ahead
+                    .find(|(one, claims)| {
+                        meet(claims, &job.claims) && !with.iter().any(|known| known.id == one.id)
+                    })
+                    .map(|(one, _)| format!("排在 {} 后面", one.id))
+            });
+            why.map(|why| (name, why))
+        })
+    }
+
+    /// `job` gets one of `places`, or waits for them.
+    fn speak(&mut self, job: &'a Job, places: &'a [String]) {
         for name in places.iter().flat_map(|place| machines_of(place)) {
-            spoken.entry(name).or_default().push((&job.id, &job.claims));
-        }
-        match given {
-            Some(place) => turn.given.push((job.id.clone(), place.clone())),
-            None => {
-                let whys = whys.iter();
-                let whys = whys.map(|(why, names)| format!("{}：{why}", names.join("、")));
-                let whys: Vec<String> = whys.collect();
-                turn.why.insert(job.id.clone(), whys.join("；"));
-            }
+            self.spoken
+                .entry(name)
+                .or_default()
+                .push((job, &job.claims));
         }
     }
+}
+
+/// First come, first served: a job gets the first of its places where nothing it needs is held, and
+/// nothing an earlier waiting job needs there either. So a later job goes first only when it keeps
+/// no earlier one waiting. One that finds no other place rides with a job that got one now, when the two
+/// [`Job::goes_with`] each other, it is content with that place and nobody else waits for it there
+/// before: they are deployed once and run one after the other. `waiting` are the waiting jobs in
+/// the order of the queue; holders that start with `own` are jobs of this queue and go by their ID.
+/// Example: t9 wants all of lab1, where k4 has svc-a; t12 wants svc-b of lab1 -> nobody, t12:
+/// "lab1：排在 t9 后面"; were t12 content with lab2 too, free -> t12 on lab2. Any two of three machines
+/// will do, t7 has two and t8 the third -> "lab1、lab2：t7 占着；lab3：t8 占着". Only lab1 is free, t12
+/// and t14 are tests of the same commit -> t12 on lab1, t14 rides.
+pub fn next<'a>(
+    waiting: &[&'a Job],
+    machines: &'a BTreeMap<String, Occupied>,
+    own: &'a str,
+) -> Turn {
+    let mut round = Round {
+        machines,
+        own,
+        spoken: BTreeMap::new(),
+    };
+    // Who got a machine, with those that ride.
+    let mut given: Vec<(Placed, Vec<&'a Job>)> = Vec::new();
+    let mut turn = Turn::default();
+    for &job in waiting {
+        // Each reason once, with every machine it is about.
+        let mut whys: Vec<(String, Vec<&str>)> = Vec::new();
+        let free = job.places.iter().find(|place| {
+            let Some((name, why)) = round.blocked(job, place, &[]) else {
+                // Where the same code is deployed just now it rides, whatever else is free there.
+                let mut mates = given.iter().filter(|(_, jobs)| job.goes_with(jobs[0]));
+                return !mates.any(|(one, _)| one.place == **place);
+            };
+            match whys.iter_mut().find(|(known, _)| *known == why) {
+                Some((_, names)) if names.contains(&name) => {}
+                Some((_, names)) => names.push(name),
+                None => whys.push((why, vec![name])),
+            }
+            false
+        });
+        if let Some(place) = free {
+            // It no longer needs the others.
+            round.speak(job, std::slice::from_ref(place));
+            let one = Placed {
+                id: job.id.clone(),
+                place: place.clone(),
+                claims: job.claims.clone(),
+                riders: Vec::new(),
+            };
+            given.push((one, vec![job]));
+            continue;
+        }
+        let ride = given.iter_mut().find_map(|(one, jobs)| {
+            let place = job.places.iter().find(|place| **place == one.place)?;
+            (job.goes_with(jobs[0]) && round.blocked(job, place, jobs).is_none())
+                .then_some((place, one, jobs))
+        });
+        if let Some((place, one, jobs)) = ride {
+            round.speak(job, std::slice::from_ref(place));
+            one.claims = both(&one.claims, &job.claims);
+            one.riders.push(job.id.clone());
+            jobs.push(job);
+            continue;
+        }
+        round.speak(job, &job.places);
+        let whys = whys.iter();
+        let whys = whys.map(|(why, names)| format!("{}：{why}", names.join("、")));
+        let whys: Vec<String> = whys.collect();
+        turn.why.insert(job.id.clone(), whys.join("；"));
+    }
+    turn.given = given.into_iter().map(|(one, _)| one).collect();
     turn
 }
 
@@ -323,18 +477,52 @@ impl Ledger {
         self.queue.iter_mut().find(|job| job.id == id)
     }
 
-    /// The jobs K's handed in for a change, e.g. "c34" -> [t12]; none of gsdv's own.
+    /// The jobs K's handed in for a change and still wait for, e.g. "c34" -> [t12]; none of gsdv's own.
     pub fn jobs_of<'a>(&'a self, change: &'a str) -> impl Iterator<Item = &'a Job> {
         self.queue
             .iter()
-            .filter(move |job| job.k.is_some() && job.change == change)
+            .filter(move |job| job.k.is_some() && !job.over && job.change == change)
+    }
+
+    /// The jobs that ride with job `id`, e.g. "t12" -> [t14, t15].
+    pub fn riders<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Job> {
+        let mut jobs = self.queue.iter();
+        std::iter::from_fn(move || jobs.find(|job| job.rides.as_deref() == Some(id)))
+    }
+
+    /// The jobs whose tests the run of job `id` is for and that are not over, in the order of the queue.
+    /// Example: t12 is over, t14 and t15 ride with it -> [t14, t15]; t12 alone -> [t12].
+    pub fn open_parts<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Job> {
+        let jobs = self.queue.iter();
+        jobs.filter(move |job| job.id == id && !job.over || job.rides.as_deref() == Some(id))
+    }
+
+    /// The tests of a job that runs are over and told, or nobody wants them any more: one that rides
+    /// leaves the queue, the one they ride with keeps the machine for them. With the last one the run ends.
+    /// Example: t14, which rides with t12 -> gone; t12 -> over, t15 goes on; t15 -> the run is stopped.
+    pub fn job_over(&mut self, id: &str) {
+        let Some(job) = self.job_mut(id) else {
+            return;
+        };
+        let first = job.rides.clone().unwrap_or_else(|| id.to_owned());
+        job.over = true;
+        self.queue.retain(|job| job.id != id || job.rides.is_none());
+        if self.open_parts(&first).next().is_none()
+            && let Some(first) = self.job_mut(&first)
+        {
+            first.stop = Some(Stop::Withdrawn);
+        }
     }
 
     /// Nobody wants a job any more: one that waits leaves the queue, one that has its machine ends and
-    /// gives it back. Example: t12 running -> it stops, nobody is told; t13 waiting -> gone.
+    /// gives it back; of several that run together only the last one wanted ends the run.
+    /// Example: t12 running -> it stops, nobody is told; t13 waiting -> gone.
     pub fn withdraw_job(&mut self, id: &str) {
         self.queue
             .retain(|job| job.id != id || job.state != JobState::Waiting);
+        if self.job(id).is_some_and(|job| job.rides.is_some()) || self.riders(id).next().is_some() {
+            return self.job_over(id);
+        }
         let Some(job) = self.job_mut(id) else {
             return;
         };
@@ -368,7 +556,9 @@ impl Ledger {
     pub fn stop_queue(&mut self, stop: bool) {
         self.queue_stopped = stop;
         for job in self.queue.iter_mut().filter(|_| stop) {
-            let runs = matches!(job.state, JobState::Held { .. }) && job.tests().is_some();
+            let runs = matches!(job.state, JobState::Held { .. })
+                && job.tests().is_some()
+                && job.rides.is_none();
             if runs && job.stop.is_none() {
                 job.stop = Some(Stop::Again);
             }

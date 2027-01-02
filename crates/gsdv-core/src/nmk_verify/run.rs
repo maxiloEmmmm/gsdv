@@ -5,7 +5,7 @@
 use super::{CaseResult, Kept, Purpose, ran};
 use crate::nmk_ledger::{Gate, Job, JobState, JobTests, Work};
 use crate::nmk_runs::Checkout;
-use crate::verify::{self, Ask, By, Line, Listed, Progress};
+use crate::verify::{self, Ask, By, Listed, Progress};
 use crate::workspace::nmk::{EventSink, GateAsk, GateSaid, queue_gate};
 use crate::{nmk_git, nmk_trunk};
 use anyhow::{Context, Result};
@@ -364,6 +364,8 @@ impl Group<'_> {
             })),
             state: JobState::Waiting,
             stop: None,
+            rides: None,
+            over: false,
             run: 0,
             died: 0,
         };
@@ -396,8 +398,8 @@ async fn here(
         waiting: false,
     };
     say(now("本机".into()));
-    let mut heard = |line: &Line| {
-        if let Some(text) = progress.heard(line) {
+    let mut heard = |one: verify::Heard<'_>| {
+        if let Some(text) = progress.heard(&one) {
             say(now(text));
         }
     };

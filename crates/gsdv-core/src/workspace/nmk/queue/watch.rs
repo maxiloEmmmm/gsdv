@@ -13,17 +13,32 @@ const EVERY: Duration = Duration::from_millis(500);
 const TO_END: Duration = Duration::from_secs(90);
 
 /// Follow `job`, which belongs to job `id` of the queue, until it is over or `kept` ends.
+/// Of a run for several jobs each that is over before the run is told as it comes (Part).
 /// Example: t12 not started -> started, At…, Ended; its process was killed -> Died.
 pub(super) async fn follow(id: String, scene: Scene, job: RunnerJob, tell: QueueTell, kept: Kept) {
     let run = job.run;
     let marker = nmk_procs::marker(&job.workspace, &format!("queue-{id}"), run.into());
     let mut told = None;
+    // The jobs of a shared run that were told as over.
+    let mut over: Vec<String> = Vec::new();
     while kept.has_changed().is_ok() {
-        let at = scene.clone();
-        let look = crate::task::spawn_blocking(move || (at.look(run), at.stop_asked())).await;
-        let Ok((look, stop)) = look else {
+        let (at, known) = (scene.clone(), over.clone());
+        let look = crate::task::spawn_blocking(move || {
+            let look = at.look(run);
+            // (Read after it: what an ended run put down is all there then.)
+            let parts = match &look {
+                Look::Fresh => Vec::new(),
+                _ => at.parts(&known),
+            };
+            (look, parts, at.stop_asked())
+        });
+        let Ok((look, parts, stop)) = look.await else {
             return;
         };
+        for (job, report) in parts {
+            over.push(job.clone());
+            tell.send(QueueEvent::Part(id.clone(), run, job, Box::new(report)));
+        }
         match look {
             Look::Fresh => {
                 let (scene, job, marker) = (scene.clone(), job.clone(), marker.clone());

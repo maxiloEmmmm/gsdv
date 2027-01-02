@@ -399,7 +399,10 @@ fn run_tests(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
         // What came so far, for a run that is stopped.
         let begun = std::time::Instant::now();
         let so_far = std::sync::Mutex::new(line::Collector::default());
-        let mut heard = |line: &super::Line| {
+        let mut heard = |one: super::Heard<'_>| {
+            let super::Heard::Line(line) = one else {
+                return;
+            };
             println!("{}", serde_json::to_string(line).unwrap_or_default());
             // What a test says while it is being stopped is no result.
             if STOP.load(Ordering::Acquire) == 0
