@@ -248,6 +248,14 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     });
     println!("PASS back to an NS: its agent; a second click: its main dialogue");
 
+    // Opened after n2, the main dialogue is what tab N comes back to.
+    for (tab, agent) in [("M", "(m1)"), ("N", "(c-main)")] {
+        let tab = find_exact(&gui, tab, 0.0..1560.0).expect("the tab");
+        click(&mut gui, tab.center());
+        wait_for(&mut gui, agent, 60, |h| find(h, agent));
+    }
+    println!("PASS back to tab N: the main dialogue when it was opened last");
+
     // Another name for billing and for m1: the dialog starts with the old one.
     let rename = |gui: &mut egui_kittest::Harness<'static, Gui>, at: Pos2, entry: &str, name| {
         nmk_menu(gui, at, entry);

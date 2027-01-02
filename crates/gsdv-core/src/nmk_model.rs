@@ -394,8 +394,8 @@ pub struct NmkPlace {
     /// What the center shows.
     pub center: crate::nmk_view::Center,
     /// The agents the center showed last of each NS, the latest first, one of a role, e.g. {"main":
-    /// ["n5", "c-main", "m1"]}: switching to the NS shows the first again, coming back to its tab N
-    /// or M the one of that role. Written only by `nodes/center.rs`.
+    /// ["n5", "c-main", "m1"]}: switching to the NS shows the first again, coming back to its tab M
+    /// the M, to its tab N the later of the N and the main dialogue. Written only by `nodes/center.rs`.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub opened: std::collections::BTreeMap<String, Vec<String>>,
     /// Width of the left part in points once the user dragged its edge, e.g. 420 (a terminal

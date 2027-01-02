@@ -124,21 +124,28 @@ impl WorkspaceRuntime {
     }
 
     /// The user came back to `tab` of NS `ns`: the agent last opened of it, for the front end to
-    /// return to; None when nothing was, or it is gone, off the list or in the center already. An M
-    /// that does not run was stopped on purpose, so it stays so. Example: n5 opened, then m1 from tab
-    /// M, now (…, "main", N) -> Some("n5"); (…, Documents) -> None.
+    /// return to; None when nothing was, or it is gone, off the list or in the center already. Tab N has
+    /// the main dialogue too: whichever of it and the N showed last. An M that does not run was stopped
+    /// on purpose, so it stays so. Example: n5 opened, then m1 from tab M, now (…, "main", N) ->
+    /// Some("n5"); c-main opened after n5, then m1 -> Some("c-main"); (…, Documents) -> None.
     pub fn nmk_come_back(&mut self, path: &Path, ns: &str, tab: NsTab) -> Option<String> {
         let index = self.slot_index_by_path(path)?;
         let agents = &self.nmk_ledger(index).ok()?.agents;
         let opened = self.slots[index].data.nmk_settings.place.opened.get(ns)?;
-        let of_tab = |id: &&String| agents.get(*id).and_then(|one| tab_of(one.role)) == Some(tab);
+        let role = |id: &String| agents.get(id).map(|one| one.role);
+        let of_tab =
+            |id: &&String| role(id).is_some_and(|it| tab_of(it).unwrap_or(NsTab::N) == tab);
         let id = opened.iter().find(of_tab)?.clone();
+        let main = role(&id) == Some(AgentRole::Main);
         let view = self.slots[index].nmk.as_ref()?;
         if tab == NsTab::M && !view.running(&id) {
             return None;
         }
         let shown = view.center.agent() == Some(id.as_str());
-        let (id, _) = self.nmk_opened_tab(index, ns, id)?;
+        if !main {
+            // Gone or off the list: nothing to return to.
+            self.nmk_opened_tab(index, ns, id.clone())?;
+        }
         (!shown).then_some(id)
     }
 

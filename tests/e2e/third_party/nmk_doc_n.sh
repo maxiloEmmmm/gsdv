@@ -325,6 +325,11 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   row_of.('增量更新')
   t.click_ns('search')
   t.find_text('(c-search)')
+  # The main dialogue was opened after that N: it is what tab N comes back to.
+  t.tab('search', 'M')
+  t.find_text(/│ ?M · indexer \(m2\)/)
+  t.tab('search', 'N')
+  t.find_text('(c-search)')
   t.click_text('[×]', offset: 1)
   puts 'ok back to an NS: its N, tab and document again; a second click shows its main dialogue'
   t.open_doc_n('search', '增量更新')
