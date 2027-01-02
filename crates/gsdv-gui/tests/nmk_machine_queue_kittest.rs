@@ -57,11 +57,11 @@ fn the_queue_for_the_machines_shows() {
     });
     click(&mut gui, tab.center());
     wait_for(&mut gui, "who has lab1 and who waits", 20, |h| {
-        find(h, "gsdv / t1")?;
+        find_exact(h, "t1", 0.0..660.0)?;
         find(h, "c1 k1：logs · 借到 ")?;
         find(h, "Queue (2)")?;
         row_with(h, "t2", "c2 k2：upload、restart")?;
-        find(h, "等 lab1：labws/gsdv/t1 占着")?;
+        find(h, "等 lab1：t1 占着")?;
         row_with(h, "t3", "c1 k1：login")
     });
     shot(&mut gui, "nmk_machine_queue");

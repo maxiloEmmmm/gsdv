@@ -178,6 +178,17 @@ impl Job {
         self.tests()?.gate.as_ref()
     }
 
+    /// Every machine of its places, each once. Example: ["lab1+lab2", "lab1+lab3"] -> [lab1, lab2, lab3].
+    pub fn machines(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = Vec::new();
+        for name in self.places.iter().flat_map(|place| machines_of(place)) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
     /// For whom and what, as the holder of the machine tells it to others.
     /// Example: -> "c34 k13：tasks/重启后还在"; of a delivery -> "c34 交付：…".
     pub fn purpose(&self) -> String {
@@ -228,15 +239,18 @@ fn meet(a: &Claims, b: &Claims) -> bool {
 
 /// First come, first served: a job gets the first of its places where nothing it needs is held, and
 /// nothing an earlier waiting job needs there either. So a later job goes first only when it keeps
-/// no earlier one waiting. `waiting` are the waiting jobs in the order of the queue.
+/// no earlier one waiting. `waiting` are the waiting jobs in the order of the queue; holders that start
+/// with `own` are jobs of this queue and go by their ID.
 /// Example: t9 wants all of lab1, where k4 has svc-a; t12 wants svc-b of lab1 -> nobody, t12:
-/// "lab1：排在 t9 后面"; were t12 content with lab2 too, free -> t12 on lab2.
-pub fn next(waiting: &[&Job], machines: &BTreeMap<String, Occupied>) -> Turn {
+/// "lab1：排在 t9 后面"; were t12 content with lab2 too, free -> t12 on lab2. Any two of three machines
+/// will do, t7 has two and t8 the third -> "lab1、lab2：t7 占着；lab3：t8 占着".
+pub fn next(waiting: &[&Job], machines: &BTreeMap<String, Occupied>, own: &str) -> Turn {
     let mut turn = Turn::default();
     // What is spoken for on each machine by the jobs looked at so far.
     let mut spoken: BTreeMap<&str, Vec<(&str, &Claims)>> = BTreeMap::new();
     for job in waiting {
-        let mut whys: Vec<String> = Vec::new();
+        // Each reason once, with every machine it is about.
+        let mut whys: Vec<(String, Vec<&str>)> = Vec::new();
         let given = job.places.iter().find(|place| {
             let blocked = machines_of(place).find_map(|name| {
                 let why = match machines.get(name) {
@@ -245,7 +259,10 @@ pub fn next(waiting: &[&Job], machines: &BTreeMap<String, Occupied>) -> Turn {
                     Some(machine) => {
                         let holds = machine.held.iter();
                         let mut holds = holds.filter(|(_, held)| meet(held, &job.claims));
-                        holds.next().map(|(who, _)| format!("{who} 占着"))
+                        holds.next().map(|(who, _)| {
+                            let who = who.strip_prefix(own).unwrap_or(who);
+                            format!("{who} 占着")
+                        })
                     }
                 };
                 let why = why.or_else(|| {
@@ -254,11 +271,15 @@ pub fn next(waiting: &[&Job], machines: &BTreeMap<String, Occupied>) -> Turn {
                         .find(|(_, claims)| meet(claims, &job.claims))
                         .map(|(id, _)| format!("排在 {id} 后面"))
                 });
-                why.map(|why| format!("{name}：{why}"))
+                why.map(|why| (name, why))
             });
             match blocked {
-                Some(why) => {
-                    whys.push(why);
+                Some((name, why)) => {
+                    match whys.iter_mut().find(|(known, _)| *known == why) {
+                        Some((_, names)) if names.contains(&name) => {}
+                        Some((_, names)) => names.push(name),
+                        None => whys.push((why, vec![name])),
+                    }
                     false
                 }
                 None => true,
@@ -272,6 +293,9 @@ pub fn next(waiting: &[&Job], machines: &BTreeMap<String, Occupied>) -> Turn {
         match given {
             Some(place) => turn.given.push((job.id.clone(), place.clone())),
             None => {
+                let whys = whys.iter();
+                let whys = whys.map(|(why, names)| format!("{}：{why}", names.join("、")));
+                let whys: Vec<String> = whys.collect();
                 turn.why.insert(job.id.clone(), whys.join("；"));
             }
         }

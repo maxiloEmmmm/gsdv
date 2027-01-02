@@ -43,7 +43,7 @@ if E2eCases.run?('run')
     s.wait_for('both run') { s.uses('begin').size == 1 }
     s.check(s.held == {'lab1' => ["workspace/gsdv/#{t1}"]}, 'gsdv holds lab1 for it', s.held)
     row = s.verify('k2', 'run', 'alone', '--machine', 'lab1')
-    s.check(row['out'].match?(/^t2 排上了：等 lab1：workspace\/gsdv\/t1 占着/), 'the reply says who has it', row)
+    s.check(row['out'].match?(/^t2 排上了：等 lab1：t1 占着/), 'the reply says who has it', row)
     s.check(s.run('m1', ['queue'])['out'].match?(/在用机器 1：\n  t1 .*\n排队 1：\n  t2 /), 'gsdv nmk queue', s.run('m1', ['queue']))
     s.check(s.tests('k2', 'alone') == 't2', 'the same is not handed in twice')
     result = {argv: ['result', 'done', '--case', 'c001', '--run', 'small', '--machine', 'lab1'], as: 'k1'}
@@ -83,17 +83,18 @@ if E2eCases.run?('order')
     s.tests('k2', 'whole')
     s.tests('k3', 'small')
     s.check(s.state('t3') == 'waiting', 'a later small one does not overtake the whole machine', s.jobs['t3'])
-    s.check(s.tests('k4', 'small', on: 'lab1+lab2') == 't4' && s.held.keys == ['lab1'], 'two machines: none is held while one is missing', s.held)
+    s.check(s.tests('k4', 'small', on: 'lab1+lab2,lab1+lab4,lab2+lab1') == 't4' && s.held.keys == ['lab1'], 'two machines: none is held while one is missing', s.held)
     s.tests('k4', 'other', on: 'lab1,lab3')
     s.wait_for('lab3 is free and wanted by nobody before') { s.held['lab3'] == ['workspace/gsdv/t5'] }
     s.tests('k3', 'alone')
     # The same in the tab 机器.
     s.keys('F7')
     s.tab('main', 'Machines')
-    s.find_text(/gsdv \/ t1  c1 k1：small/)
+    s.find_text(/ t1  c1 k1：small/)
     s.find_text(/Queue \(4\)/)
     s.find_text(/ t2  c2 k2：whole/)
-    s.find_text('等 lab1：workspace/gsdv/t1 占着')
+    s.find_text('等 lab1：t1 占着')
+    s.find_text(/等 lab1：排在 t2 后面 *(│|$)/)
     s.check(s.run('c-main', ['queue', '--first', 't6'])['out'].match?(/排队 4：\n  t6 /), 'moved to the front')
     File.delete(s.flag('wait'))
     s.done(*(1..6).map { |at| "t#{at}" })
@@ -101,6 +102,12 @@ if E2eCases.run?('order')
     s.check(order == %w[t1 t6 t2 t3 t4] || order == %w[t1 t6 t2 t4 t3], 'in the order of the queue', order)
     pairs = s.uses('begin').select { |row| row[4] }.map { |row| row.values_at(0, 1, 4) }
     s.check(pairs == [['lab1', 'workspace/gsdv/t4', 'lab2']], 'the test is told which machine is which', pairs)
+    # Any of several pairs will do: each machine and who has it once.
+    s.verify('k1', 'borrow', 'lab2+lab3', '--minutes', '5', '看日志')
+    row = s.verify('k2', 'run', 'small', '--machine', 'lab2+lab1,lab1+lab2,lab3+lab1,lab1+lab3,lab2+lab3')
+    s.check(row['out'].start_with?('t8 排上了：等 lab2、lab3：t7 占着。'), 'why it waits, once', row)
+    s.check(s.verify('k1', 'return', 't7')['status'].zero?, 'given back')
+    s.done('t8')
     s.clean
   end
   puts 'ok order: the whole machine is not starved, two machines together or not at all, each by its name, --first'

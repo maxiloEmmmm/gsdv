@@ -196,7 +196,7 @@ async fn give(ask: &Ask, machines: &mut Machines, found: &mut Found) {
             waiting.push(job);
         }
     }
-    let turn = next(&waiting, &machines.now);
+    let turn = next(&waiting, &machines.now, &machines.own);
     found.why.extend(turn.why);
     for (id, place) in turn.given {
         let Some(job) = waiting.iter().find(|job| job.id == id) else {

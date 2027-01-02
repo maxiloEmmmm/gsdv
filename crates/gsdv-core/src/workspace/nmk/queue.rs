@@ -808,9 +808,9 @@ impl WorkspaceRuntime {
             JobState::Waiting => {
                 let stopped = self.nmk_ledger(index).is_ok_and(|one| one.queue_stopped);
                 let why = match why {
-                    _ if stopped => format!("{}（队列停着）", job.places.join("、")),
+                    _ if stopped => format!("{}（队列停着）", job.machines().join("、")),
                     Some(why) => why,
-                    None => job.places.join("、"),
+                    None => job.machines().join("、"),
                 };
                 (format!("等 {why}"), true)
             }
@@ -831,8 +831,9 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Add to the machines found who waits for one and until when those lent are. Example: k13 has lab1 until
-    /// 10:45 and it is 10:50 -> "… · 借到 10:45", late.
+    /// Add to the machines found who waits for one and until when those lent are; a job of the queue that
+    /// has one goes by its ID there too. Example: k13 has lab1 as t13 until 10:45 and it is 10:50 ->
+    /// "t13", "… · 借到 10:45", late.
     pub(super) fn nmk_queue_show(&self, path: &Path, found: &mut Machines) {
         let index = self.slots.iter().position(|slot| slot.data.path == path);
         let (
@@ -860,14 +861,17 @@ impl WorkspaceRuntime {
         *queue = ledger.queue.iter().filter(waiting).map(wait).collect();
         let now = crate::file_sink::now_ms();
         for holder in machines.iter_mut().flat_map(|machine| &mut machine.holders) {
-            let id = holder.who.strip_prefix("gsdv / ");
-            let job = id.and_then(|id| ledger.job(id));
+            let id = holder.who.strip_prefix("gsdv / ").map(str::to_owned);
+            let job = id.as_deref().and_then(|id| ledger.job(id));
             if let Some(JobState::Held {
                 until: Some(until), ..
             }) = job.map(|job| &job.state)
             {
                 holder.what.push_str(&format!(" · 借到 {}", clock(*until)));
                 holder.late = *until < now;
+            }
+            if let Some(id) = id {
+                holder.who = id;
             }
         }
     }
