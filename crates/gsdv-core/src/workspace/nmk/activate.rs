@@ -29,7 +29,8 @@ impl WorkspaceRuntime {
     /// said it to: it dispatches the work, its one M takes a step nobody owns, and it asks about the
     /// rest; without one gsdv asks in 待确认. What was begun already with an M is only dispatched by
     /// `editor` now: the M has the steps and gets no mail. Steps without an acceptance case stay
-    /// idle; when that is all there is to do, it is refused and nothing changes. Example:
+    /// idle; when that is all there is to do, or the repository has no branch yet, it is refused and nothing
+    /// changes. Example:
     /// ("shop#p1/t1", true, "n1") owned by m1 with two steps to do -> one mail to m1,
     /// {handed: [("m1", 2)]}; (…, false, …) with c1 open -> {halted: ["c1"]}.
     pub(super) fn nmk_set_active(
@@ -45,6 +46,10 @@ impl WorkspaceRuntime {
         if on {
             let (ledger, docs) = self.nmk_ledger_and_docs(index)?;
             done.no_case = ledger.without_case(node, docs)?;
+            let repo = self.nmk_spec_node(index, node).map(|one| one.repo.clone());
+            if let Some(repo) = repo {
+                self.nmk_spec_branch(index, &repo)?;
+            }
         }
         let ledger = self.nmk_ledger_mut(index)?;
         done.again = on && ledger.all_active(node) && ledger.owner_of(node).is_some();

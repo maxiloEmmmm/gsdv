@@ -233,15 +233,15 @@ pub fn load(root: &Path) -> Loaded {
     for repo in &repos.list {
         let setting = loaded.branches.repos.get(&repo.rel).cloned();
         let branch = match (&runtime, base.as_deref()) {
-            (Some(runtime), Some(base)) => runtime
-                .block_on(spec_branch(base, repo, setting.as_deref()))
-                .and_then(|branch| {
+            (Some(runtime), Some(base)) => {
+                spec_branch(base, repo, setting.as_deref()).and_then(|branch| {
                     if lock.is_none() {
                         lock = lock_cli_checkouts(base);
                     }
                     let follow = setting.is_none();
                     runtime.block_on(branch_read(base, repo, branch, follow))
-                }),
+                })
+            }
             _ => Err("没有 gsdv 存储目录".to_owned()),
         };
         let (read, source) = match branch {
@@ -265,20 +265,14 @@ pub fn load(root: &Path) -> Loaded {
 }
 
 /// 一个仓库的规格分支：gsdv 的设置 > gsdv 进程检出里 root.md 的 `目标分支：` 行 > 仓库目录里的
-/// 同一行 > `origin/HEAD`；都没有时 Err（退回读目录的原因）。
+/// 同一行；都没有时 Err（退回读目录的原因）。
 /// 例：gsdv 设了 `release/1.0` -> `Ok("release/1.0")`；没设、检出的 root.md 写 `目标分支：main` -> `Ok("main")`。
-async fn spec_branch(base: &Path, repo: &Repo, setting: Option<&str>) -> Result<String, String> {
-    if let Some(branch) = setting {
-        return Ok(branch.to_owned());
-    }
-    let declared = crate::workflow_load::root_decl(&Checkout::of(base, repo).root)
-        .or_else(|| crate::workflow_load::root_decl(&repo.path));
-    let origin = crate::nmk_target::origin_head(&repo.path)
-        .await
-        .ok()
-        .flatten();
-    crate::nmk_target::pick_default(declared.as_deref(), origin.as_deref())
-        .map_err(|error| error.to_string())
+fn spec_branch(base: &Path, repo: &Repo, setting: Option<&str>) -> Result<String, String> {
+    setting
+        .map(str::to_owned)
+        .or_else(|| crate::workflow_load::root_decl(&Checkout::of(base, repo).root))
+        .or_else(|| crate::workflow_load::root_decl(&repo.path))
+        .ok_or_else(|| crate::nmk_target::TargetError::Unset.to_string())
 }
 
 /// 把规格分支物化到 CLI 自己的检出并返回它的根；`follow` 时（gsdv 还没设置，分支来自 `目标分支：` 行）以分支自己

@@ -1,6 +1,6 @@
 //! 文档里的 `目标分支：` 声明行：目标分支归 gsdv 设置（台账 `NmkState::branches`，`gsdv nmk branch`）。
-//! 还没有设置时，仓库 root.md 里的这一行照常当声明读（[`crate::workflow_load::root_decl`]），不导入台账、
-//! 也不从文档删除；gsdv 的规格写入拒绝新加这一行。这里只认行，不决定分支。
+//! 还没有设置时，仓库 root.md 里的这一行照常当声明读（[`crate::workflow_load::root_decl`]），
+//! 不从文档删除；gsdv 的规格写入拒绝新加这一行。这里只认行，不决定分支。
 
 use crate::spec_refs::fence_mask;
 

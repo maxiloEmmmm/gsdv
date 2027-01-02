@@ -18,8 +18,9 @@
 
 ## 2. 规格分支与规格检出
 
-- 每个仓库的 `gsdv-spec` 以它的**默认分支**为准，这个分支就是它的规格分支。spec 命令、勾选和 case 读取都在规格分支上。
-- 默认分支依次取：gsdv 给这个仓库的设置（台账 `branches`，`gsdv nmk branch 仓库 分支`）→ 仓库 `root.md` 里旧的 `目标分支：` 行（gsdv 还没设置时当声明读，不导入台账，也不从文档删）→ `refs/remotes/origin/HEAD` → 报错（`nmk_target.rs`）。只读本地引用，不联网。
+- 每个仓库有一条**分支**，文档和代码都在它上面：`gsdv-spec` 以它为准（所以也叫规格分支），变更从它切出、合回它。spec 命令、勾选和 case 读取都在规格分支上。
+- 这条分支由人定：`gsdv nmk branch 仓库 分支`（台账 `branches`）；还没设时认仓库 `root.md` 里旧的 `目标分支：` 行。**都没有就是没定，gsdv 不猜**：不写文档、不激活、不切变更，回复里写明怎么定；已有的文档照仓库目录里的显示（`nmk_target.rs`）。远端的默认分支不算数：它常是旧版本，照它写，新版本的文档就进了旧分支。
+- 读旧台账时，已经读过文档的仓库，那条分支记成设置（`Ledger::keep_branches`）：以前 gsdv 自己取的，升级后接着用。`branch 仓库 --unset` 回到没定。
 - **规格检出**（`spec_source.rs`）：gsdv 为每个有规格的仓库维护一份只含 `gsdv-spec/` 的检出 `<nmk 目录>/spec/<repo-key>`，始终在规格分支头：
   - 用私有索引 `spec/<repo-key>.index` 和独立工作树（`GIT_INDEX_FILE` / `GIT_WORK_TREE`），当前提交记在 `spec/<repo-key>.head`；
   - 首次建时 `read-tree` + `checkout-index`，之后用两树 `read-tree -m -u` 只改变化的文件；检出里挡路的未提交改动原样保留并报出来；
@@ -66,7 +67,7 @@
 
 ## 4. 目标分支
 
-- 目标分支归 gsdv（台账 `branches`，`nmk_target.rs`），不写在文档里：step 自己的设置 → 仓库默认分支（见第 2 节）。不跟随仓库目录当前所在的分支。
+- 目标分支归 gsdv（台账 `branches`，`nmk_target.rs`），不写在文档里：step 自己的设置 → 仓库的分支（见第 2 节）。step 自己的只管代码，文档仍在仓库的分支上；仓库没定分支时 step 也设不了。不跟随仓库目录当前所在的分支。
 - `gsdv nmk branch [仓库|仓库#step [分支 [--from 基线] | --unset]]`（主对话或 N，用户要求时）：不带参数列出全部；设置前先查分支是否存在，本地没有而 `--from` 给了基线时，以 create-only 从基线建本地分支，不切换任何检出（`workspace/nmk/branch.rs`）。设置只影响之后切出的变更。
 - 目标分支本地没有、`origin/<分支>` 有时，切变更前从它建本地分支（不设上游，不改仓库配置）。两边都没有时，这个变更的 worktree 建不起来，变更被挡住并写明原因。
 - spec 写入不能新加 `目标分支：` 行（`nmk_spec.rs`）。

@@ -149,14 +149,15 @@ NmkV2Tui.run('multirepo', LEDGER) do |t|
     git.(dir, 'init', '-q', '-b', 'main')
     git.(dir, 'config', 'user.name', 'NMK Fixture')
     git.(dir, 'config', 'user.email', 'nmk@example.test')
-    # What a clone has: the spec branch is known (origin/HEAD).
+    # What a clone has: its remote's default branch, which decides nothing.
     git.(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
     git.(dir, 'add', '-A')
     git.(dir, 'commit', '-qm', 'trunk')
     LeaseGate.local(dir) if dir == gamma
   end
   t.restart
-  ledger = t.saved('gamma and delta recorded') { |l| l.dig('doc_repos', 'svc/gamma') && l.dig('doc_repos', 'svc/delta') }
+  ledger = t.saved('gamma recorded') { |l| l.dig('doc_repos', 'svc/gamma') }
+  t.check(!ledger['doc_repos'].key?('svc/delta'), 'no branch of delta is taken', ledger['doc_repos'])
   t.check(ledger['doc_seen'].keys.count { |id| id.start_with?('gamma#p001/t001/') } == 3, 'gamma steps in the baseline', ledger['doc_seen'].keys)
   about = ->(l, name) { l['mail'].to_a.count { |m| m['text'].include?(name) } + l['questions'].to_h.values.count { |q| q.dig('kind', 'node').to_s.include?(name) } }
   sleep 2
@@ -173,10 +174,33 @@ NmkV2Tui.run('multirepo', LEDGER) do |t|
   body = File.join(t.run_dir, 'root.md')
   File.write(body, "delta 的说明。\n")
   row = t.run('n1', ['spec', 'init', 'delta', '--file', body])
+  t.check(row['status'] != 0 && row['err'].include?('delta：还没定分支') && row['err'].include?('gsdv nmk branch'), 'no document without a branch', row)
+  t.check(git.(delta, 'rev-list', '--count', 'main') == '1', 'nothing was written on the default branch')
+  row = t.run('n1', ['branch', 'delta', 'release/2.0', '--from', 'main'])
+  t.check(row['status'].zero? && row['out'].include?('delta 的文档从现在起写在 release/2.0 上'), 'its branch', row)
+  row = t.run('n1', ['spec', 'init', 'delta', '--file', body])
   t.check(row['status'].zero? && row['out'].include?('→ m1'), 'spec init is routed to m1', row)
   row = t.run('n1', ['spec', 'add-project', 'delta', '--name', 'app', '--file', body])
   t.check(row['status'].zero? && row['out'].include?('→ m1'), 'the project after it too', row)
   puts 'ok spec init in a repository without a spec is routed'
+
+  # 6. The branch of a repository has its documents and its code; nobody takes the default one.
+  t.check(git.(delta, 'rev-list', '--count', 'main') == '1' && git.(delta, 'ls-tree', '-r', '--name-only', 'release/2.0').include?('gsdv-spec/'), 'the documents are on the branch that was set')
+  # A repository an older gsdv read by itself: no setting, no line, only the record of what it read.
+  root = File.join(gamma, 'gsdv-spec', 'r003.root.md')
+  File.write(root, File.read(root).sub("目标分支：main\n", "gamma 的说明。\n"))
+  git.(gamma, 'commit', '-qam', 'no line')
+  t.restart { |ledger| ledger['branches']&.fetch('repos', {})&.delete('svc/gamma') }
+  t.open('n1')
+  row = t.run('n1', ['branch', 'gamma'])
+  t.check(row['status'].zero? && row['out'].include?('gamma：main（gsdv 设置）'), 'its branch is kept', row)
+  step = t.run('n1', ['branch', 'gamma#ccccc1', 'hotfix', '--from', 'main'])
+  t.check(step['status'].zero? && step['out'].include?('它的文档仍写在 gamma 的分支 main 上'), 'a step of its own: told where its documents stay', step)
+  row = t.run('n1', ['branch', 'gamma', 'hotfix'])
+  t.check(row['status'].zero? && row['out'].include?('main 上的文档不会自己搬过来'), 'another branch: told that documents stay', row)
+  row = t.run('n1', ['branch', 'gamma', '--unset'])
+  t.check(row['status'].zero? && t.saved('gamma has none') { |l| !l.dig('branches', 'repos').to_h.key?('svc/gamma') && !l['doc_repos'].key?('svc/gamma') }, 'taken back', row)
+  puts 'ok no branch, no documents: the default branch of the remote is never taken'
   puts 'PASS nmk_multirepo'
 end
 RUBY

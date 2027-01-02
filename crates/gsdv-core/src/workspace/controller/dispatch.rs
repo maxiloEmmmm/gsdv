@@ -578,7 +578,6 @@ impl WorkspaceController {
                 requirements,
                 repos,
                 graph,
-                origin_heads,
                 spec_branches,
                 spec_heads,
                 unread,
@@ -600,7 +599,6 @@ impl WorkspaceController {
                         crate::workspace::nmk::SpecFacts {
                             repos: repos.clone(),
                             graph,
-                            origin_heads,
                             loaded: true,
                             spec_branches,
                             spec_heads,

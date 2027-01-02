@@ -7,7 +7,7 @@
 use super::Ledger;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// One node as last seen, keyed by its graph ID in [`Ledger::doc_seen`], e.g.
 /// "shop#p1/t1" -> {repo: "svc/shop", digest: 0x3f2a…}.
@@ -99,6 +99,28 @@ pub fn document_of(node: &str) -> &str {
 }
 
 impl Ledger {
+    /// The branch a repository's documents were read from so far is its branch: an older gsdv took it
+    /// by itself and did not say so. Example: documents of svc/a on "main", nothing set -> set to
+    /// "main"; svc/b without documents -> still not set.
+    pub(super) fn keep_branches(&mut self) {
+        for seen in self.doc_seen.values() {
+            if let Some(branch) = self.doc_repos.get(&seen.repo)
+                && !self.branches.repos.contains_key(&seen.repo)
+            {
+                let branch = branch.clone();
+                self.branches.repos.insert(seen.repo.clone(), branch);
+            }
+        }
+    }
+
+    /// Take the branch of a repository back, with what was seen there, and return it.
+    /// Example: svc/a on "main" -> Some("main"), then nothing is written there until it has one again.
+    pub fn unset_branch(&mut self, repo: &Path) -> Option<String> {
+        self.doc_repos.remove(repo);
+        self.doc_seen.retain(|_, seen| seen.repo != repo);
+        self.branches.repos.remove(repo)
+    }
+
     /// Whether a repository was never seen on this spec branch: what is there is a baseline.
     /// Example: "svc/new" unknown -> true; seen on "main", now read from "release/1.0" -> true;
     /// seen on "main" again -> false.

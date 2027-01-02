@@ -33,6 +33,7 @@ pub fn parse(text: &str) -> serde_json::Result<Ledger> {
     let mut ledger: Ledger = serde_json::from_value(json)?;
     ledger.ensure_ns();
     ledger.claim_for_ns();
+    ledger.keep_branches();
     Ok(ledger)
 }
 

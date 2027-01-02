@@ -58,53 +58,6 @@ fn cloned() -> (PathBuf, PathBuf) {
     (root.clone(), root.join("clone"))
 }
 
-/// 优先级：step 声明 > root.md 声明 > origin/HEAD。
-#[test]
-fn target_prefers_documents_then_origin_head() {
-    let (root, clone) = cloned();
-    run(async {
-        assert_eq!(default_branch(&clone, None).await.unwrap(), "main");
-        assert_eq!(
-            default_branch(&clone, Some("develop")).await.unwrap(),
-            "develop"
-        );
-        assert_eq!(
-            target(&clone, Some("release/3.2"), Some("develop"))
-                .await
-                .unwrap(),
-            "release/3.2"
-        );
-        assert_eq!(target(&clone, None, None).await.unwrap(), "main");
-    });
-    let _ = fs::remove_dir_all(root);
-}
-
-/// 没有 remote 时报 NoDefault；手动设置 origin/HEAD 符号引用后取它指向的分支。
-#[test]
-fn default_branch_reads_symbolic_origin_head_only() {
-    let root = temp("target-plain");
-    git(&root, &["init", "-q", "-b", "main"]);
-    git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
-    run(async {
-        assert_eq!(
-            default_branch(&root, None).await,
-            Err(TargetError::NoDefault)
-        );
-    });
-    git(
-        &root,
-        &[
-            "symbolic-ref",
-            "refs/remotes/origin/HEAD",
-            "refs/remotes/origin/trunk",
-        ],
-    );
-    run(async {
-        assert_eq!(default_branch(&root, None).await.unwrap(), "trunk");
-    });
-    let _ = fs::remove_dir_all(root);
-}
-
 /// ensure_local：本地已有 -> Existed；只有 origin/<b> -> 建本地分支；都没有 -> Missing。
 #[test]
 fn ensure_local_creates_from_origin_without_network() {

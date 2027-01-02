@@ -692,7 +692,6 @@ impl WorkspaceController {
                 requirements,
                 repos: loaded.repos,
                 graph: std::sync::Arc::new(graph),
-                origin_heads: std::sync::Arc::new(loaded.origin_heads),
                 spec_branches: std::sync::Arc::new(loaded.spec_branches),
                 spec_heads: std::sync::Arc::new(loaded.spec_heads),
                 unread: std::sync::Arc::new(loaded.unread),

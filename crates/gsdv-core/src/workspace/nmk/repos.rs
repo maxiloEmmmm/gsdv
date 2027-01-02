@@ -60,8 +60,9 @@ impl WorkspaceRuntime {
             .or_else(|| change.base.as_ref().map(|base| base.repo.clone()))
     }
 
-    /// Default branch of a repository, which is also its spec branch: gsdv's setting, else what
-    /// the latest workflow load resolved. Example: origin/HEAD -> origin/main -> Ok("main").
+    /// Branch of a repository, with its documents and its code: gsdv's setting, else the older line in
+    /// its root.md the latest workflow load found. Example: set to main -> Ok("main"); nothing set ->
+    /// Err("shop：还没定分支 …"), whatever its remote's default branch is.
     pub(super) fn nmk_spec_branch(&self, index: usize, repo: &Path) -> Result<String, String> {
         if let Some(branch) = self
             .nmk_ledger(index)
@@ -72,7 +73,7 @@ impl WorkspaceRuntime {
         }
         let facts = self.nmk_facts(index);
         facts.spec_branches.get(repo).cloned().ok_or_else(|| {
-            let error = crate::nmk_target::TargetError::NoDefault.to_string();
+            let error = crate::nmk_target::TargetError::Unset.to_string();
             match facts.repos.by_rel(repo) {
                 Some(found) => format!("{}：{error}", found.name),
                 None => error,
@@ -81,8 +82,8 @@ impl WorkspaceRuntime {
     }
 
     /// Lane a node's work lands in: its repository and target branch (the step's own setting
-    /// in gsdv > the repository default). Example: step set to release/3.2 -> (svc/a,
-    /// release/3.2).
+    /// in gsdv > the repository's). Example: step set to release/3.2 -> (svc/a, release/3.2); a
+    /// repository without a branch -> Err, also for such a step: its documents have no place.
     pub(super) fn nmk_node_lane(
         &self,
         index: usize,
@@ -92,11 +93,8 @@ impl WorkspaceRuntime {
             .nmk_ledger(index)
             .ok()
             .and_then(|ledger| ledger.branches.steps.get(&node.spec_id).cloned());
-        let branch = match own {
-            Some(branch) => branch,
-            None => self.nmk_spec_branch(index, &node.repo)?,
-        };
-        Ok(LaneKey::new(node.repo.clone(), branch))
+        let branch = self.nmk_spec_branch(index, &node.repo)?;
+        Ok(LaneKey::new(node.repo.clone(), own.unwrap_or(branch)))
     }
 
     /// The standing `## 测试环境` lines that hold for a node: its own, then its parents', a

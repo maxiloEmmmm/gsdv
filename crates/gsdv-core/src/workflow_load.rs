@@ -102,8 +102,6 @@ pub struct Loaded {
     pub repos: Arc<Repos>,
     /// 本次是否扫描了仓库。
     pub scanned: bool,
-    /// 各仓库 `origin/HEAD` 指向的分支（相对路径为键，没设的不放）。
-    pub origin_heads: BTreeMap<PathBuf, String>,
     /// 各仓库解析好的规格分支（只在 NMK 开启时计算；拿不到的不放）。
     pub spec_branches: BTreeMap<PathBuf, String>,
     /// 读自规格检出的仓库：检出这次加载时所在的提交（plan 的规格快照取它，O-54；读目录的不放）。
@@ -147,13 +145,13 @@ enum Read {
         /// 给人看的原因（挡住的路径）。
         reason: String,
     },
-    /// 这次没读到分支头的规格：没有默认分支、分支不存在、分支上没有规格，或 git 出错。
+    /// 这次没读到分支头的规格：还没定分支、分支不存在、分支上没有规格，或 git 出错。
     Unread {
         /// 规格分支；定不出时 None。
         branch: Option<String>,
         /// 给人看的原因。
         reason: String,
-        /// git 没能回答（同步出错、读不了 origin/HEAD），而不是确定的「没有」。
+        /// git 没能回答（同步出错），而不是确定的「没有」。
         failed: bool,
     },
 }
@@ -244,20 +242,6 @@ pub async fn load(request: LoadRequest) -> Loaded {
             (Arc::new(found), true)
         }
     };
-    // 各仓库 `origin/HEAD`（只读本地引用，G12）；git 读失败的原因留给「读不到规格分支」的提示。
-    let mut origin_heads = BTreeMap::new();
-    let mut origin_errors = BTreeMap::new();
-    for repo in &repos.list {
-        match crate::nmk_target::origin_head(&repo.path).await {
-            Ok(Some(branch)) => {
-                origin_heads.insert(repo.rel.clone(), branch);
-            }
-            Ok(None) => {}
-            Err(error) => {
-                origin_errors.insert(repo.rel.clone(), error.to_string());
-            }
-        }
-    }
     let dir = nmk.as_ref().and_then(|nmk| nmk.dir.clone());
     let (top_spec, disk) = {
         let workspace = workspace.clone();
@@ -294,11 +278,8 @@ pub async fn load(request: LoadRequest) -> Loaded {
         let setting = nmk.as_ref().and_then(|nmk| nmk.branches.get(&repo.rel));
         let (Some(nmk), Some(dir)) = (nmk.as_ref(), dir.as_deref()) else {
             // 规格分支与 NMK 开关无关（普通 agent 的 add-step 也写它）：只解析，不建检出。
-            if let Ok(branch) = crate::nmk_target::pick_default(
-                setting.or(facts.dir_decl.as_ref()).map(String::as_str),
-                origin_heads.get(&repo.rel).map(String::as_str),
-            ) {
-                spec_branches.insert(repo.rel.clone(), branch);
+            if let Some(branch) = setting.or(facts.dir_decl.as_ref()) {
+                spec_branches.insert(repo.rel.clone(), branch.clone());
             }
             if facts.dir_spec {
                 if nmk.is_some() {
@@ -327,26 +308,15 @@ pub async fn load(request: LoadRequest) -> Loaded {
             .cloned()
             .or(checkout_decl)
             .or(facts.dir_decl.clone());
-        let read = match crate::nmk_target::pick_default(
-            decl.as_deref(),
-            origin_heads.get(&repo.rel).map(String::as_str),
-        ) {
-            Ok(branch) => {
+        let read = match decl {
+            Some(branch) => {
                 spec_branches.insert(repo.rel.clone(), branch.clone());
                 sync_branch(repo, &checkout, branch, nmk, &mut rewrites).await
             }
-            // git could not read origin/HEAD: the branch is unknown this time, not absent.
-            Err(error) => match origin_errors.get(&repo.rel) {
-                Some(git) => Read::Unread {
-                    branch: None,
-                    reason: format!("{error}（读 origin/HEAD 失败：{git}）"),
-                    failed: true,
-                },
-                None => Read::Unread {
-                    branch: None,
-                    reason: error.to_string(),
-                    failed: false,
-                },
+            None => Read::Unread {
+                branch: None,
+                reason: crate::nmk_target::TargetError::Unset.to_string(),
+                failed: false,
             },
         };
         // (branch if known, reason, git failed rather than answered)
@@ -431,7 +401,6 @@ pub async fn load(request: LoadRequest) -> Loaded {
     Loaded {
         repos,
         scanned,
-        origin_heads,
         spec_branches,
         spec_heads,
         rewrites,

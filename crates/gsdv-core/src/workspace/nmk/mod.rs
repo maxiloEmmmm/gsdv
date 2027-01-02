@@ -86,11 +86,9 @@ pub struct SpecFacts {
     pub repos: Arc<crate::workspace_repos::Repos>,
     /// Reference graph over every repository's specs (2.3).
     pub graph: Arc<crate::spec_graph::Graph>,
-    /// Branch `origin/HEAD` names per repository (relative path), where it is set.
-    pub origin_heads: Arc<BTreeMap<PathBuf, String>>,
     /// A workflow load installed these facts (false before the first one).
     pub loaded: bool,
-    /// 各仓库解析好的规格分支（加载任务单一负责：root.md 声明 > legacy > origin/HEAD）。
+    /// 各仓库解析好的规格分支（加载任务单一负责：gsdv 的设置 > root.md 旧声明；没定的不放）。
     pub spec_branches: Arc<BTreeMap<PathBuf, String>>,
     /// 读自规格检出的仓库：检出这次加载时所在的提交（加载任务单一负责）。例：`{"svc/a": "3f2a…"}`。
     pub spec_heads: Arc<BTreeMap<PathBuf, String>>,

@@ -1,6 +1,6 @@
 //! `gsdv nmk branch [NODE [BRANCH [--from BASE] | --unset]]` (the main dialogue or an N, when
-//! the user asks): gsdv owns each repository's target branch (also its spec branch) and a
-//! step's own one ([`crate::nmk_target::TargetBranches`] in the ledger); documents do not hold
+//! the user asks): gsdv owns each repository's branch, which has its documents and its code, and a
+//! step's own one for its code ([`crate::nmk_target::TargetBranches`] in the ledger); documents do not hold
 //! them. Setting one looks the branch up in its repository first, off the drain.
 use super::cmd::{Caller, Later, Out, refuse};
 use super::*;
@@ -74,7 +74,7 @@ impl WorkspaceRuntime {
 
     /// The branch work on a repository (or a step of it) lands in now, and gsdv's own setting.
     /// Example: ("svc/a", None) set to release/1.0 -> {"branch": "release/1.0", "set":
-    /// "release/1.0"}; not set, origin/HEAD main -> {"branch": "main", "set": null}.
+    /// "release/1.0"}; not set -> {"branch": null, "set": null}.
     fn nmk_branch_json(&self, index: usize, rel: &Path, name: &str, step: Option<&str>) -> Value {
         let facts = self.nmk_facts(index);
         let repo_branch = facts.spec_branches.get(rel).cloned();
@@ -90,8 +90,7 @@ impl WorkspaceRuntime {
             }
             None => {
                 let set = branches.repos.get(rel);
-                json!({"repo": name, "rel": rel, "branch": set.cloned().or(repo_branch),
-                    "set": set, "origin_head": facts.origin_heads.get(rel)})
+                json!({"repo": name, "rel": rel, "branch": set.cloned().or(repo_branch), "set": set})
             }
         }
     }
@@ -131,13 +130,13 @@ impl WorkspaceRuntime {
             Err(error) => return self.nmk_finish(later, Err(refuse(error))),
         };
         if unset {
-            let handled = self.nmk_ledger_mut(index).map_err(refuse).map(|ledger| {
-                let branches = &mut ledger.branches;
-                match &step {
-                    Some(step) => branches.steps.remove(step),
-                    None => branches.repos.remove(&rel),
-                }
-            });
+            let handled = self
+                .nmk_ledger_mut(index)
+                .map_err(refuse)
+                .map(|ledger| match &step {
+                    Some(step) => ledger.branches.steps.remove(step),
+                    None => ledger.unset_branch(&rel),
+                });
             let handled = handled.map(|dropped| {
                 (self.present)(Presentation::Refresh(self.slots[index].data.path.clone()));
                 let mut value = self.nmk_branch_json(index, &rel, &name, step.as_deref());
@@ -152,6 +151,12 @@ impl WorkspaceRuntime {
         };
         if !crate::nmk_target::valid_name(branch) {
             return self.nmk_finish(later, Err(refuse(format!("{branch} 不是合法的分支名"))));
+        }
+        // A step's own branch says nothing about its documents: those need the repository's.
+        if step.is_some()
+            && let Err(error) = self.nmk_spec_branch(index, &rel)
+        {
+            return self.nmk_finish(later, Err(refuse(error)));
         }
         let job = BranchJob {
             by: caller.agent.clone(),
@@ -231,6 +236,7 @@ impl WorkspaceRuntime {
             .slot_index_by_path(workspace)
             .ok_or("the workspace is closed")?;
         let before = self.nmk_branch_json(index, &job.rel, &job.name, job.step.as_deref());
+        let home = self.nmk_spec_branch(index, &job.rel).unwrap_or_default();
         let branches = &mut self.nmk_ledger_mut(index)?.branches;
         match &job.step {
             Some(step) => branches.steps.insert(step.clone(), job.branch.clone()),
@@ -238,14 +244,27 @@ impl WorkspaceRuntime {
         };
         (self.present)(Presentation::Refresh(workspace.to_path_buf()));
         let next = match &job.step {
+            Some(_) if home != job.branch => format!(
+                "只有这个 step 的代码从 {0} 切出、合入 {0}；它的文档仍写在 {1} 的分支 {home} 上。文档也该在 {0} 上就改设仓库：`gsdv nmk branch {1} {0}`。已切出的变更不变",
+                job.branch, job.name
+            ),
             Some(_) => format!(
-                "这个 step 之后切出的变更从 {} 切出、合入 {}；已切出的变更不变",
-                job.branch, job.branch
+                "这个 step 之后切出的变更从 {0} 切出、合入 {0}；已切出的变更不变",
+                job.branch
             ),
-            None => format!(
-                "{} 之后切出的变更从 {} 切出、合入 {}（单独设过的 step 除外），它的规格分支也是 {}；已切出的变更不变",
-                job.name, job.branch, job.branch, job.branch
-            ),
+            None => {
+                let mut next = format!(
+                    "{} 的文档从现在起写在 {1} 上，之后切出的变更从 {1} 切出、合入 {1}（单独设过的 step 除外）；已切出的变更不变",
+                    job.name, job.branch
+                );
+                if !home.is_empty() && home != job.branch {
+                    next.push_str(&format!(
+                        "。{home} 上的文档不会自己搬过来：{} 上没有的，先搬过去",
+                        job.branch
+                    ));
+                }
+                next
+            }
         };
         Ok(
             json!({"repo": job.name, "step": job.step, "branch": job.branch,
@@ -264,7 +283,7 @@ fn branch_out(value: Value) -> Out {
         };
         let branch = value["branch"]
             .as_str()
-            .unwrap_or("（未定：无 origin/HEAD，也没设置）");
+            .unwrap_or("（还没定：不写文档，不开工）");
         let own = if value["set"].is_string() {
             "（gsdv 设置）"
         } else {

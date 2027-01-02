@@ -73,8 +73,6 @@ pub enum AppEvent {
         repos: std::sync::Arc<crate::workspace_repos::Repos>,
         /// Reference graph over every repository's specs (2.3).
         graph: std::sync::Arc<crate::spec_graph::Graph>,
-        /// Branch `origin/HEAD` names per repository (relative path), where it is set.
-        origin_heads: std::sync::Arc<std::collections::BTreeMap<PathBuf, String>>,
         /// 各仓库解析好的规格分支（加载任务单一负责；拿不到的不放）。
         spec_branches: std::sync::Arc<std::collections::BTreeMap<PathBuf, String>>,
         /// 读自规格检出的仓库：检出这次加载时所在的提交（plan 的规格快照，O-54）。

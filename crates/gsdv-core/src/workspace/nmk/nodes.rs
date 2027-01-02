@@ -36,7 +36,7 @@ pub struct WorkspaceNodes {
     entry: crate::workspace::nmk_entry::NmkEntry,
     /// Latest workflow projection prepared outside the render loop.
     pub requirements: Vec<NmkRequirement>,
-    /// Repositories, reference graph and `origin/HEAD`s of the latest workflow load,
+    /// Repositories, reference graph and branches of the latest workflow load,
     /// installed with `requirements`.
     pub facts: SpecFacts,
     /// What the center shows: an agent's terminal, a spec node's document or the revision of a
