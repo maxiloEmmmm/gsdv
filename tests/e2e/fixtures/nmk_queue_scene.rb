@@ -19,7 +19,7 @@ class QueueScene < NmkScene
       # minutes: 5
       base="$WORKSPACE/.."
       echo '{"test": "走一遍", "step": "开始"}'
-      for machine in $(echo "$MACHINE" | tr '+' ' '); do
+      for machine in $(echo "$MACHINE,$PEERS" | tr ',' ' '); do
         mkdir -p "$base/uses/$machine"
         echo "#{mode}" > "$base/uses/$machine/$$.#{name}"
         for other in "$base/uses/$machine"/*; do
@@ -34,7 +34,7 @@ class QueueScene < NmkScene
       done
       trap 'rm -f "$base"/uses/*/$$.#{name}' EXIT
       trap 'exit 1' TERM
-      echo "begin $MACHINE $HOLDER #{name} $$" >> "$base/uses.log"
+      echo "begin $MACHINE $HOLDER #{name} $$ $PEERS" >> "$base/uses.log"
       sleep "$(cat "$base/secs" 2>/dev/null || echo 0.2)"
       while [ -f "$base/wait" ]; do sleep 0.1; done
       echo "end $MACHINE $HOLDER #{name} $$" >> "$base/uses.log"
@@ -129,7 +129,8 @@ class QueueScene < NmkScene
     state.is_a?(Hash) ? state.keys.first : state
   end
 
-  # The lines the tests wrote. Example: uses('begin') -> [["lab1", "workspace/gsdv/t1", "small", "4711"]].
+  # The lines the tests wrote. Example: uses('begin') -> [["lab1", "workspace/gsdv/t1", "small", "4711"]];
+  # of a test on lab1+lab2 -> [["lab1", "workspace/gsdv/t4", "small", "4712", "lab2"]].
   def uses(what)
     File.file?(flag('uses.log')) ? File.readlines(flag('uses.log')).map(&:split).select { |row| row[0] == what }.map { |row| row.drop(1) } : []
   end

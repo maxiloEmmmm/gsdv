@@ -115,7 +115,8 @@ RunScene.run('landtests', steps: steps, cases: {'si0009' => %w[i002]}) do |s|
     s.check(text.include?('动了 src/delta.txt') && !text.include?('mate4'), 'what was tested with is settled, what landed meanwhile is not', text)
     s.json('m1', ['continue', c])
     done.(c, 'gamma')
-    s.check(purposes.(c) == %w[gate land] && s.lab1.empty?, 'run once before landing, lab1 free', s.runs(c))
+    s.wait_for('lab1 is free') { s.lab1.empty? }
+    s.check(purposes.(c) == %w[gate land], 'run once before landing', s.runs(c))
     puts 'ok run: waiting for lab1 it let another accepted change land, ran on the candidate, and landed'
   end
 

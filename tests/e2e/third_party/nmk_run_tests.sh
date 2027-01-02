@@ -63,7 +63,7 @@ if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
       out = s.outs(a)
       s.check(out.size == 1 && s.lines(out[0], 'deploys') == ['lab1 workspace/gsdv/t1'], 'one deployment', out.map { |one| s.lines(one, 'deploys') })
       s.check([s.lines(out[0], 'tasks-runs').size, s.lines(out[0], 'page-runs').size] == [1, 1], 'each script once')
-      s.check(s.lab1.empty?, 'lab1 is free', s.lab1)
+      s.wait_for('lab1 is free') { s.lab1.empty? }
       mail = s.json('m1', ['inbox'])['mail'].select { |one| one['kind'] == 'review' }
       s.check(mail.size == 1 && mail[0]['text'].start_with?("[看代码] #{a} 第 1 轮"), 'm1 is asked to read the code', mail)
       [/^- case a002 --run tasks\/重名被拒绝（lab1）：通过/, /^- case a003 --run page\/首屏（lab1）：通过/,
@@ -92,7 +92,8 @@ if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
       row = s.runs(b).last
       s.check(row['results'].transform_values { |one| one['verdict'] } == {'b002' => 'fail', 'b003' => 'pass', 'c002' => 'fail'} && row['case'] == 'b002',
               'the journal has every result and the first failed', row)
-      s.check(s.lab1.empty? && s.outs(b).size == 1, 'lab1 is free after a failure', s.lab1)
+      s.wait_for('lab1 is free') { s.lab1.empty? }
+      s.check(s.outs(b).size == 1, 'run once', s.outs(b))
       # The command of the mail, as the K runs it.
       show = mail['text'][/`gsdv (verify show \S+ 'tasks\/重启后还在')`/, 1]
       s.check(show, 'the mail says how to look', mail)
@@ -107,7 +108,7 @@ if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
       mail = s.failed('k2', b, proofs)
       s.check(%w[c002 b002 b003].all? { |id| mail['text'].match?(/case #{id} 没有测成：部署失败：[^`]*svc-a does not start/m) }, 'nothing was tested, and why', mail)
       s.check(s.outs(b).last.then { |out| s.lines(out, 'deploys').size == 1 && s.lines(out, 'tasks-runs').empty? }, 'no script ran on it')
-      s.check(s.lab1.empty?, 'lab1 is free after a failed deployment', s.lab1)
+      s.wait_for('lab1 is free') { s.lab1.empty? }
       s.drop(b, UNDEPLOYABLE)
       s.failed('k2', b, proofs)
       s.wait_for('two failures counted') { counted.() == 2 }
@@ -134,7 +135,8 @@ if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
       s.check(s.outs(c).all? { |out| s.lines(out, 'deploys').empty? } && s.lab1.keys == [holder], 'nothing is deployed meanwhile', s.lab1)
       s.lease('c-main', 'release', 'lab1')
       s.pending_round(c, seconds: 20)
-      s.check(s.lab1.empty? && s.outs(c).sum { |out| s.lines(out, 'deploys').size } == 1, 'it ran once lab1 was free', s.lab1)
+      s.wait_for('lab1 is free') { s.lab1.empty? }
+      s.check(s.outs(c).sum { |out| s.lines(out, 'deploys').size } == 1, 'it ran once')
       s.land(c)
       puts 'ok busy: change C says who has lab1; given back, the run went on and gave it back too'
     end
@@ -206,7 +208,8 @@ if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
       s.check(s.runs(i).last['results'].keys == ['i002'] && Dir.glob(File.join(s.nmk_dir, 'evidence', i, 'r*', 'lab2')).size == 1, 'another machine runs', s.runs(i))
       s.accept(i, round: 3)
       s.wait_for("#{i} landed") { s.ledger.dig('changes', i, 'landed_at') }
-      s.check(s.lab1.empty? && s.ticked?('si0009'), 'landed')
+      s.wait_for('lab1 is free') { s.lab1.empty? }
+      s.check(s.ticked?('si0009'), 'landed')
       puts 'ok ran: what the K ran on exactly the delivered code counts; uncommitted, failed before or another machine: gsdv runs it'
     end
 
@@ -240,7 +243,8 @@ if E2eCases.any?(*%w[accept fail busy cancel ran ui unknown])
       s.check(mail['text'].match?(/case c008 没有测成：没有给出结果.*脚本打出的测试：tasks\/重名被拒绝、tasks\/重启后还在/m), 'the tests the script prints', mail)
       mail = s.failed('k8', h, 'c008' => ['--run', 'todo-check'])
       s.check(mail['text'].include?('case c008 没有测成：没有叫 todo-check 的脚本，也没有这条命令；这份代码里的脚本：') && mail['text'].match?(/脚本：.*page.*tasks/), 'the scripts there are', mail)
-      s.check(s.ledger.dig('changes', h, 'verify_failures').to_a.empty? && s.lab1.empty?, 'nothing was tested, nothing counted', s.ledger.dig('changes', h))
+      s.wait_for('lab1 is free') { s.lab1.empty? }
+      s.check(s.ledger.dig('changes', h, 'verify_failures').to_a.empty?, 'nothing was tested, nothing counted', s.ledger.dig('changes', h))
       puts 'ok unknown: no such machine, test or command: not tested, the mail names those there are, none counted'
     end
   end
@@ -257,7 +261,7 @@ if E2eCases.run?('make')
     s.check(mail['text'].include?('case a002 没有通过：建了两个同名的（停在「检查」）') && !mail['text'].include?('case c001'), 'one failed, one not named', mail)
     asked = s.lines(s.outs(a).last, 'asked')
     s.check(asked.size == 1 && asked[0].match?(%r{\Alab1 workspace/gsdv/t\d+ }) && asked[0].split.last == '重名被拒绝', 'the one that passed on this code already is not run again', asked)
-    s.check(s.lab1.empty?, 'lab1 is free', s.lab1)
+    s.wait_for('lab1 is free') { s.lab1.empty? }
     s.drop(a, DOUBLED)
     s.commit(s.tree(a), 'src/alpha.txt', "alpha\n")
     s.deliver('k1', a, 'c001' => s.on_lab1('重启后还在'), 'a002' => s.on_lab1('重名被拒绝'))
@@ -265,7 +269,8 @@ if E2eCases.run?('make')
     mail = s.json('m1', ['inbox'])['mail'].find { |one| one['kind'] == 'review' }
     s.check(mail['text'].include?('- case a002 --run 重名被拒绝（lab1）：通过') && mail['text'].include?('- case c001 --run 重启后还在（lab1）：通过'), 'both results for m1', mail)
     s.land(a)
-    s.check(s.ticked?('sa0001') && s.lab1.empty?, 'landed and ticked')
+    s.wait_for('lab1 is free') { s.lab1.empty? }
+    s.check(s.ticked?('sa0001'), 'landed and ticked')
     puts 'ok make: the workspace\'s own targets: an unknown name told theirs, one pass and one fail, fixed it landed'
   end
 end

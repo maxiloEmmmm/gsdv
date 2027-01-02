@@ -225,8 +225,10 @@ impl<'a> Room<'a> {
                 command.env_remove(key);
             }
         }
+        let (machine, peers) = self.ask.machines();
         command
-            .env("MACHINE", self.ask.machine.as_deref().unwrap_or_default())
+            .env("MACHINE", machine)
+            .env("PEERS", peers)
             .env("HOLDER", &self.ask.holder)
             .env("WORKSPACE", &self.ask.workspace)
             .env("OUT", &self.ask.out)

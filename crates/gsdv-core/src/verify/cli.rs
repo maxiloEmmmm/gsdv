@@ -34,19 +34,21 @@ A script prints one JSON object per line, everything else is its log:
   {\"test\": \"重启后还在\", \"step\": \"重启\"}                       before each action and each wait
   {\"test\": \"重启后还在\", \"metric\": \"启动用时\", \"value\": 1.2, \"unit\": \"s\", \"better\": \"lower\"}
   {\"test\": \"重启后还在\", \"result\": \"fail\", \"reason\": \"任务少了 3 个\"}   or pass, suspect, broken
-It gets MACHINE (empty: this computer), HOLDER, WORKSPACE (its root), OUT (a directory for files) and a TMPDIR of its
-own, and starts in D. Its first 20 lines may say `# resources: svc-a:shared,svc-b` and
-`# minutes: 10` (default: the whole machine, 30 minutes). tests/e2e/deploy.* runs once before the
-scripts; its resources count for every script, so without that line they all need the whole
-machine.
+It gets MACHINE (empty: this computer), PEERS (the other machines of --machine M3+M4: MACHINE is M3,
+PEERS is M4, several with commas; else empty), HOLDER, WORKSPACE (its root), OUT (a directory for
+files) and a TMPDIR of its own, and starts in D. Its first 20 lines may say
+`# resources: svc-a:shared,svc-b` (taken on each machine) and `# minutes: 10` (default: the whole
+machine, 30 minutes). tests/e2e/deploy.* runs once before the scripts; its resources count for every
+script, so without that line they all need the whole machine.
 
 Inside an agent, run also keeps the results for the exact commit it ran on: a delivery of that code
 takes them and gsdv does not run the tests again. So commit first; uncommitted work does not count.
 Tests that passed on this code and machine before do not run again either, unless --again.
 
 A K's tests on a machine are handed in, not run here: gsdv queues them, takes the first free one of
-the machines named (M3+M4: both at once), runs the committed code there, gives the machine back and
-mails the K what came of it. --keep: when a test does not pass, the K has the machine for that long.
+the machines named (M3+M4: both at once, M3 is the one under test), runs the committed code there,
+gives the machine back and mails the K what came of it. --keep: when a test does not pass, the K has
+the machine for that long.
 borrow queues for a machine the K works on itself; run --machine M runs there at once then, also code
 that is not committed. extend makes that longer, once. return ends either kind.
 

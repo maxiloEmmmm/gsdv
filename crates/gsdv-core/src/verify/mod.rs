@@ -61,7 +61,8 @@ pub struct Ask {
     pub dir: PathBuf,
     /// What to run, each once, e.g. ["tasks/重启后还在", "make unit"].
     pub tests: Vec<String>,
-    /// The machine, e.g. Some("lab1"); None: on this computer.
+    /// The machine, e.g. Some("lab1"), or those of a test that needs several, the one under test first:
+    /// Some("lab1+lab2"); None: on this computer.
     pub machine: Option<String>,
     /// Who holds it, e.g. "ws/gsdv/c34".
     pub holder: String,
@@ -69,6 +70,18 @@ pub struct Ask {
     pub out: PathBuf,
     /// `GSDV_NMK_PROC` of everything started ([`crate::nmk_procs::MARKER_ENV`]).
     pub marker: String,
+}
+
+impl Ask {
+    /// The machine under test and the others the test uses with it, as it gets them in `MACHINE` and
+    /// `PEERS`. Example: "lab1+lab2+lab3" -> ("lab1", "lab2,lab3"); "lab1" -> ("lab1", "");
+    /// this computer -> ("", "").
+    fn machines(&self) -> (String, String) {
+        let place = self.machine.as_deref().unwrap_or_default();
+        let mut names = crate::nmk_ledger::machines_of(place);
+        let first = names.next().unwrap_or_default().to_owned();
+        (first, names.collect::<Vec<_>>().join(","))
+    }
 }
 
 /// The places `--machine` names, any of which will do. Example: "lab1,lab2+lab3" -> lab1, and lab2

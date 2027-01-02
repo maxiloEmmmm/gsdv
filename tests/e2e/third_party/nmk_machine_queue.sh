@@ -99,9 +99,11 @@ if E2eCases.run?('order')
     s.done(*(1..6).map { |at| "t#{at}" })
     order = s.uses('begin').select { |row| row[0].start_with?('lab1') }.map { |row| row[1][/t\d+/] }
     s.check(order == %w[t1 t6 t2 t3 t4] || order == %w[t1 t6 t2 t4 t3], 'in the order of the queue', order)
+    pairs = s.uses('begin').select { |row| row[4] }.map { |row| row.values_at(0, 1, 4) }
+    s.check(pairs == [['lab1', 'workspace/gsdv/t4', 'lab2']], 'the test is told which machine is which', pairs)
     s.clean
   end
-  puts 'ok order: the whole machine is not starved, two machines together or not at all, --first'
+  puts 'ok order: the whole machine is not starved, two machines together or not at all, each by its name, --first'
 end
 
 if E2eCases.run?('borrow')

@@ -90,13 +90,15 @@ pub(super) async fn run(
             entry.and_then(|entry| entry.minutes).unwrap_or(MINUTES)
         })
         .sum();
+    let (machine, peers) = ask.machines();
     let job = make(
         ask,
         "verify-run",
         vec![
             ("DIR", ask.dir.to_string_lossy().into_owned()),
             ("TESTS", ask.tests.join(",")),
-            ("MACHINE", ask.machine.clone().unwrap_or_default()),
+            ("MACHINE", machine),
+            ("PEERS", peers),
             ("HOLDER", ask.holder.clone()),
             ("OUT", ask.out.to_string_lossy().into_owned()),
         ],
