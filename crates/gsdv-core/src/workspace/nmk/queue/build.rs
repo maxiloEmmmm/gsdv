@@ -160,11 +160,14 @@ impl WorkspaceRuntime {
             return;
         };
         // A build may have ended since the look began.
-        let waits = |id: &String| {
+        let waits = |id: &String, key: &str| {
             let job = self.nmk_ledger(index).ok().and_then(|one| one.job(id));
-            job.is_some_and(|job| job.state == JobState::Waiting && job.prepared.is_none())
+            let job = job.filter(|job| job.state == JobState::Waiting);
+            job.and_then(Job::unbuilt)
+                .is_some_and(|(_, tree)| tree == key)
         };
-        let over: Vec<String> = unbuilt.keys().filter(|id| !waits(id)).cloned().collect();
+        let over = unbuilt.iter().filter(|(id, one)| !waits(id, &one.key));
+        let over: Vec<String> = over.map(|(id, _)| id.clone()).collect();
         unbuilt.retain(|id, _| !over.contains(id));
         let queue = self.nmk_queue(index);
         queue.why.retain(|id, _| !over.contains(id));
@@ -191,10 +194,11 @@ impl WorkspaceRuntime {
         }
         let mut runners = Vec::new();
         for (key, (machines, jobs)) in begin {
-            let Some(tests) = jobs.first().and_then(|job| job.code()) else {
+            let first = jobs.first().and_then(|job| job.code().zip(job.unbuilt()));
+            let Some((tests, (commit, tree))) = first else {
                 continue;
             };
-            let Some(out) = crate::nmk_verify::ran::place_of(&path, &tests.tree, "build") else {
+            let Some(out) = crate::nmk_verify::ran::place_of(&path, tree, "build") else {
                 continue;
             };
             let runner = RunnerJob {
@@ -202,8 +206,8 @@ impl WorkspaceRuntime {
                 workspace: path.clone(),
                 repo: self.nmk_repo_path(index, &tests.repo),
                 repo_key: self.nmk_repo_key(index, &tests.repo),
-                commit: tests.commit.clone(),
-                tree: tests.tree.clone(),
+                commit: commit.to_owned(),
+                tree: tree.to_owned(),
                 tests: codes_of(&jobs),
                 minutes: 0,
                 machine: String::new(),
@@ -257,6 +261,7 @@ impl WorkspaceRuntime {
             let waits = |job: &&Job| {
                 let tests = job.code().map(|tests| &tests.tests);
                 job.state == JobState::Waiting
+                    && job.unbuilt().is_some_and(|(_, tree)| tree == key)
                     && tests.is_some_and(|tests| tests.iter().all(|one| built.tests.contains(one)))
             };
             let Some(mut job) = job.filter(waits).cloned() else {
@@ -267,8 +272,7 @@ impl WorkspaceRuntime {
                 Ok(machines) => {
                     let note = json!({"ms": took, "for": machines});
                     self.nmk_queue_note(index, &job, "built", note);
-                    job.prepared = Some(key.to_owned());
-                    job.built_for.clone_from(machines);
+                    job.built(key, machines);
                     self.nmk_queue_put(index, job);
                     continue;
                 }

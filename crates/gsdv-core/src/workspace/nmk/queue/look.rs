@@ -217,9 +217,8 @@ async fn give(ask: &Ask, machines: &mut Machines, found: &mut Found) {
                     places,
                     ..job.clone()
                 };
-                let tests = job.code().filter(|_| prepares);
-                match tests.filter(|_| job.prepared.is_none()) {
-                    Some(tests) => {
+                match job.unbuilt().filter(|_| prepares) {
+                    Some((_, tree)) => {
                         // What is built runs on the one under test; which are its peers is known later.
                         let first = job
                             .places
@@ -227,7 +226,7 @@ async fn give(ask: &Ask, machines: &mut Machines, found: &mut Found) {
                             .filter_map(|place| machines_of(place).next());
                         let first: BTreeSet<&str> = first.collect();
                         let unbuilt = Unbuilt {
-                            key: tests.tree.clone(),
+                            key: tree.to_owned(),
                             machines: first.into_iter().map(str::to_owned).collect(),
                             not_now,
                         };
@@ -306,7 +305,11 @@ async fn clear_left(ask: &Ask, machines: &mut Machines) -> bool {
 /// none is left. Example: t12 was the last of its commit and is over -> builds/4be1… gone.
 async fn clear_builds(ask: &Ask) -> bool {
     let tests = ask.jobs.iter().filter_map(Job::code);
-    let needed: BTreeSet<String> = tests.map(|tests| tests.tree.clone()).collect();
+    let trees = tests.flat_map(|tests| {
+        let normal = tests.normal.as_ref().map(|normal| normal.tree.clone());
+        normal.into_iter().chain([tests.tree.clone()])
+    });
+    let needed: BTreeSet<String> = trees.collect();
     let (nmk, workspace) = (ask.nmk.clone(), ask.workspace.clone());
     // What does not end in time by itself.
     let cleared = crate::task::spawn_blocking(move || -> std::io::Result<(bool, Vec<String>)> {

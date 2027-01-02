@@ -5,7 +5,7 @@ use super::{By, leases, scene::Scene};
 use crate::lease::Claims;
 use crate::nmk_cli::{Command, TestCode};
 use crate::nmk_git;
-use crate::nmk_ledger::Written;
+use crate::nmk_ledger::{Normal, Written};
 use crate::nmk_socket::{CallFlags, call};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -71,6 +71,26 @@ pub(super) async fn code(dir: &Path, tree: String, tests: Vec<String>) -> Result
         tree,
         tests,
     })
+}
+
+/// The commit before the one in `dir`, which is broken on purpose; `tree` is the broken one's.
+/// Example: 3f2a9c1 on 9f1e2a -> 9f1e2a; the first commit, or one that changes nothing -> Err.
+pub(super) async fn normal(dir: &Path, tree: &str) -> Result<Normal, String> {
+    let of = |what: &'static str| async move {
+        let found = nmk_git::git(dir, &["rev-parse", "--verify", what], &[]).await;
+        found.map_err(|_| "前面没有提交，不知道正常的是哪份".to_owned())
+    };
+    let normal = Normal {
+        commit: of("HEAD^").await?,
+        tree: of("HEAD^^{tree}").await?,
+        prepared: None,
+    };
+    if normal.tree == tree {
+        return Err(
+            "这个提交和前一个的代码一样，没有改坏什么：把改坏的提交成一个提交，再交".into(),
+        );
+    }
+    Ok(normal)
 }
 
 /// What the scripts of `tests` say of them, where gsdv runs them its own way; of the workspace's own tests only the K

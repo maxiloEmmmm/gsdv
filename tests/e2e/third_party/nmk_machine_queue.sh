@@ -29,6 +29,8 @@
 #           one commit that wait, then for those handed in meanwhile; what does not build is mailed and takes no
 #           machine; gsdv, then the process that builds killed; a job returned meanwhile; deliveries; a build for
 #           some machines only; what a K borrows a machine for is built first too. What a test needs is said once.
+# broken    code broken on purpose is handed in once: its tests run on it, then on the normal code on the same machine, in
+#           one go, each mailed; gsdv killed in between; withdrawn, the normal code still goes onto the machine.
 # turns     two M's take turns at one machine, whoever handed in more; `queue --first` goes before.
 # chaos     jobs of four K's with gsdv killed at random and a lease service that fails one time in five.
 #           CHAOS_SEED and CHAOS_ROUNDS (6) say how.
@@ -50,6 +52,7 @@ E2eCases.declare({
   'restart' => 'gsdv killed while taking a machine, during a test, while it ends',
   'stop' => 'return, cancel, queue --stop and --go, an outsider',
   'build' => 'built before a machine is taken: together, failing, killed, returned, delivered',
+  'broken' => 'broken on purpose, then the normal code on the same machine',
   'turns' => 'two M take turns at a machine, --first goes before',
   'chaos' => 'random kills and a lease service that fails one time in five'
 })
@@ -68,17 +71,14 @@ if E2eCases.run?('run')
     refused = s.run('m1', result)
     s.check(refused['status'] == 1 && refused['err'].include?('t1（small、other）还没结束'), 'the delivery waits for its tests', refused)
     s.check(s.run('m1', {argv: ['inbox'], as: 'k1'})['out'].include?("测试机上的：\nt1 "), 'its inbox has the job')
-    # Newer code, handed in again: nobody needs the older result any more, unless it is asked for.
-    s.work('k2')
-    row = s.verify('k2', 'run', 'alone', *s.on('lab1'), '--with-old')
-    s.check(row['out'].start_with?('t3 ') && s.state('t2') == 'waiting', 'both are wanted', row)
+    # Newer code, handed in again: nobody needs the older result any more.
     s.work('k2')
     row = s.verify('k2', 'run', 'alone', 'small', *s.on('lab1'))
-    s.check(row['out'].include?('t2、t3 是旧代码的同样测试，还没轮到，不排了'), 'the older ones go', row)
-    s.wait_for('they are gone') { s.jobs.keys.sort == %w[t1 t4] }
+    s.check(row['out'].include?('t2 是旧代码的同样测试，还没轮到，不排了'), 'the older one goes', row)
+    s.wait_for('it is gone') { s.jobs.keys.sort == %w[t1 t3] }
     File.delete(s.flag('wait'))
-    s.done('t1', 't4')
-    s.check((s.mail('t2') + s.mail('t3')).empty?, 'nothing about those that went')
+    s.done('t1', 't3')
+    s.check(s.mail('t2').empty?, 'nothing about the one that went')
     text = s.mail('t1')[0]['text']
     s.check(text.include?('在 lab1 上跑完了') && text.scan('通过').size == 2, 'every result in the mail', text)
     again = s.verify('k1', 'run', 'small', *s.on('lab1'))
@@ -93,13 +93,6 @@ if E2eCases.run?('run')
     reply = s.run('m1', result)
     s.check(reply['status'].zero? && reply['out'].include?('gsdv 不再跑'), 'the delivery takes them', reply)
     s.land(s.changes['k1'])
-    # Product code broken on purpose: what was handed in is run, the branch has it no more.
-    good = s.git('rev-parse', 'HEAD', dir: s.tree('k2')).strip
-    s.commit(s.tree('k2'), 'tests/e2e/small.sh', %(echo '{"test": "走一遍", "result": "fail", "reason": "改坏了"}'\n))
-    broken = s.tests('k2', 'small', more: ['--with-old'])
-    s.git('reset', '-q', '--hard', good, dir: s.tree('k2'))
-    s.done(broken)
-    s.check(s.mail(broken)[0]['text'].include?('没有通过：small/走一遍：改坏了'), 'the test sees it', s.mail(broken))
     # A delivery that names a test nobody ran goes into the same queue.
     s.json('m1', ['result', 'done', '--case', 'c002', '--run', 'whole', '--machine', 'x86'], as: 'k2')
     s.land(s.changes['k2'])
@@ -583,6 +576,57 @@ if E2eCases.run?('build')
   puts 'ok build: built without a machine, together, on through kills, ended when returned; what does not build takes none'
 end
 
+if E2eCases.run?('broken')
+  QueueScene.run('qbroken', ks: 2, own: true) do |s|
+    say = %w[--takes svc-a --minutes 5]
+    good = s.git('rev-parse', 'HEAD', dir: s.tree('k1')).strip
+    row = s.verify('k1', 'run', 'a', '--machine', 'x86', *say, '--broken', '--keep', '5')
+    s.check(row['status'] == 2 && row['err'].include?('只写一个'), 'the machine is not kept with broken code', row)
+    s.git('commit', '-q', '--allow-empty', '-m', 'nothing', dir: s.tree('k1'))
+    row = s.verify('k1', 'run', 'a', '--machine', 'x86', *say, '--broken')
+    s.check(row['status'] == 1 && row['err'].include?('没有改坏什么'), 'a commit that breaks nothing', row)
+    s.git('reset', '-q', '--hard', good, dir: s.tree('k1'))
+    # Two machines do; k2 waits for the one it is on, and gets it after the normal code ran there.
+    File.write(s.flag('wait'), '')
+    first = s.broken('k1', 'a', 'b', path: 'src/broken.txt', on: 'lab1', more: say)
+    s.wait_for('the broken code runs') { s.uses('ran').size == 1 }
+    s.check(s.uses('build').size == 2, 'both were built before the machine was taken', s.uses('build'))
+    other = s.tests('k2', 'a', on: 'lab1', more: say)
+    s.work('k1')
+    normal = s.tests('k1', 'a', 'b', on: 'lab1')
+    s.check(s.state(first) == 'held' && s.state(other) == 'waiting', 'newer code drops neither', s.jobs)
+    # gsdv ends in between: nothing is told twice, the normal code follows.
+    s.kill
+    File.delete(s.flag('wait'))
+    s.start
+    s.back
+    s.done(first, mails: 2)
+    s.done(other, normal)
+    bad, fine = s.mail(first).map { |one| one['text'] }
+    s.check(bad.include?('改坏的提交') && bad.scan('没有通过').size == 2 && bad.scan('（看出来了）').size == 2, 'the tests noticed', bad)
+    s.check(fine.include?("提交 #{good[0, 7]}") && fine.scan('：通过').size == 2, 'the normal code after it', fine)
+    ran = s.uses('ran')
+    s.check(ran[0][0] != good && ran[2..3].map(&:first) == [good, good] && s.uses('begin')[0..3].all? { |one| one[1].end_with?("/#{first}") }, 'nobody in between', [ran, s.uses('begin')])
+    s.check(s.uses('unbuilt').empty?, 'each ran what was built of it')
+    again = s.git('rev-parse', 'HEAD', dir: s.tree('k1')).strip
+    s.git('reset', '-q', '--hard', good, dir: s.tree('k1'))
+    row = s.verify('k1', 'run', 'a', 'b', *s.on('lab1'))
+    s.check(row['out'].include?('没有再跑'), 'the result of the normal code counts for it', row)
+    s.git('reset', '-q', '--hard', again, dir: s.tree('k1'))
+    # Withdrawn while the broken code runs: the normal one goes onto the machine all the same, without a word.
+    File.write(s.flag('wait'), '')
+    gone = s.broken('k1', 'a', path: 'src/broken.txt', on: 'lab2')
+    s.wait_for('it runs') { s.uses('ran').last[1] == 'lab2' }
+    s.check(s.verify('k1', 'return', gone)['status'].zero?, 'returned')
+    s.wait_for('the normal code is on it') { s.uses('ran').last == [again, 'lab2'] }
+    s.check(s.held.keys == ['lab2'], 'the machine is still taken', s.held)
+    File.delete(s.flag('wait'))
+    s.clean
+    s.check(s.mail(gone).empty?, 'nobody hears of it', s.mail(gone))
+  end
+  puts 'ok broken: both versions built, run on one machine in one go and told; the normal one is what stays there'
+end
+
 if E2eCases.run?('turns')
   QueueScene.run('qturns', ks: 4, ms: %w[m1 m2]) do |s|
     File.write(s.flag('wait'), '')
@@ -612,18 +656,20 @@ if E2eCases.run?('chaos')
     File.write(s.flag('secs'), '1')
     places = [%w[any], %w[any], %w[any any], %w[lab1], %w[x86], %w[lab2 lab3], %w[disk any], %w[x86 x86], %w[lab4]]
     handed = []
+    broken = []
     rounds.times do |round|
       4.times do |at|
         k = "k#{at + 1}"
         s.work(k)
         QueueScene::TESTS.keys.sample(random.rand(1..3), random: random).each do |test|
-          handed << s.tests(k, test, on: places.sample(random: random), more: ['--with-old'])
+          handed << s.tests(k, test, on: places.sample(random: random))
         end
+        broken << s.broken(k, 'small', path: 'src/broken.txt', text: "#{round}\n", on: 'any') if random.rand < 0.3
       end
       sleep random.rand(0.0..3.0)
       # One is being handed in as gsdv goes: it is in the queue or it is not, its K sees which.
       s.work('k1')
-      late = Thread.new { s.tests('k1', 'small', on: 'any', more: ['--with-old']) rescue nil }
+      late = Thread.new { s.tests('k1', 'small', on: 'any') rescue nil }
       sleep random.rand(0.0..1.2)
       s.kill
       late.kill
@@ -637,17 +683,20 @@ if E2eCases.run?('chaos')
       end
       s.back
     end
-    s.done(*handed, seconds: 180)
-    s.wait_for('the queue is empty', 60) { s.jobs.empty? }
+    s.wait_for('the queue is empty', 240) { s.jobs.empty? }
     s.fault
     s.clean
     ids = s.ledger['mail'].to_a.select { |one| one['kind'] == 'tests_done' }.map { |one| one['text'][/t\d+/] }
-    queued = s.journal.select { |row| row['ev'] == 'queue' && row['state'] == 'queued' }.map { |row| row['job'] }.uniq
+    of = ->(state) { s.journal.select { |row| row['ev'] == 'queue' && row['state'] == state }.map { |row| row['job'] }.uniq }
+    queued = of.('queued')
+    twice = ids.select { |id| broken.include?(id) }
+    s.check(twice.tally == broken.to_h { |id| [id, 2] }, 'two for each that is broken on purpose', [broken, twice])
+    ids -= broken
     # (One that was not on disk yet when gsdv was killed is gone; its K had no reply.)
-    s.check(ids == ids.uniq && (handed - ids).empty? && (ids - queued).empty?, 'a mail for each job handed in, one', [ids, queued, handed])
+    s.check(ids == ids.uniq && (handed - ids - of.('withdrawn')).empty? && (ids - queued).empty?, 'a mail for each job handed in, one, but for those newer code replaced', [ids, queued, handed])
     bad = s.ledger['mail'].to_a.select { |one| one['kind'] == 'tests_done' && !one['text'].include?('：通过') }
     s.check(bad.empty?, 'all passed', bad)
-    puts "chaos: #{ids.size} jobs, #{s.uses('begin').size} runs, #{File.readlines(File.join(s.leases, 'log.jsonl')).count { |row| row.include?('"ok":false') }} failed lease requests"
+    puts "chaos: #{ids.size} jobs, #{broken.size} broken, #{s.uses('begin').size} runs, #{File.readlines(File.join(s.leases, 'log.jsonl')).count { |row| row.include?('"ok":false') }} failed lease requests"
   end
   puts 'ok chaos: every job has exactly one result, no machine was shared by mistake or left held'
 end

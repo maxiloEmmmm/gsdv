@@ -53,7 +53,7 @@ class QueueScene < NmkScene
   # The workspace's own targets. `verify-prepare` builds what the tests `a`, `b` and `c` need: a file for each that holds
   # the commit. It waits while `<run_dir>/wait.build` is there and fails while `<run_dir>/fail.build` is there; what
   # `<run_dir>/for.build` names, e.g. ["lab2"], is what it is built for, else each machine. A run that does not find
-  # what it needs says so in `uses('unbuilt')`.
+  # what it needs says so in `uses('unbuilt')`. The tests fail on code that has `src/broken.txt`; `uses('ran')` has the commits.
   OWN = <<~'MAKE'
     LOG := $(CURDIR)/..
     HEAD = $$(git -C "$(DIR)" rev-parse HEAD)
@@ -71,8 +71,10 @@ class QueueScene < NmkScene
     	@$(EACH) \
     	  if [ "$$(cat "$(PREPARED)/$$t")" != "$(HEAD)" ]; then echo "unbuilt $$t" >> "$(LOG)/uses.log"; fi; \
     	  echo "begin $(MACHINE) $(HOLDER) $$t $(TAKES)" >> "$(LOG)/uses.log"; \
+    	  echo "ran $(HEAD) $(MACHINE)" >> "$(LOG)/uses.log"; \
     	  while [ -f "$(LOG)/wait" ]; do sleep 0.1; done; \
-    	  echo "{\"test\": \"$$t\", \"result\": \"pass\"}"; done
+    	  if [ -f "$(DIR)/src/broken.txt" ]; then r=fail; else r=pass; fi; \
+    	  echo "{\"test\": \"$$t\", \"result\": \"$$r\"}"; done
     	@echo '{"end": true, "run": "r1"}'
     verify-show:
     	@echo "$(RUN)"
@@ -155,6 +157,15 @@ class QueueScene < NmkScene
     row['out'][/^(t\d+) /, 1] || check(false, 'the reply names the job', row)
   end
 
+  # Commit `text` as `path`, hand tests in as broken on purpose and take the commit back at once; the job's ID.
+  # Example: broken('k1', 'small', path: 'src/broken.txt') -> "t1".
+  def broken(k, *names, path:, text: "broken\n", on: 'lab1', more: [])
+    commit(tree(k), path, text)
+    id = tests(k, *names, on: on, more: ['--broken', *more])
+    git('reset', '-q', '--hard', 'HEAD~1', dir: tree(k))
+    id
+  end
+
   # The file at `<run_dir>/NAME`. Example: flag('wait').
   def flag(name)
     File.join(@run_dir, name)
@@ -200,10 +211,10 @@ class QueueScene < NmkScene
     ledger['mail'].to_a.select { |one| %w[tests_done machine].include?(one['kind']) && one['text'][/\bt\d+\b/] == id }
   end
 
-  # Wait for the one result of each job. Example: done('t1', 't2').
-  def done(*ids, seconds: 30)
+  # Wait for the one result of each job, or the two of broken code. Example: done('t1', 't2'); done('t3', mails: 2).
+  def done(*ids, seconds: 30, mails: 1)
     wait_for("the results of #{ids.join(' ')}", seconds) { ids.all? { |id| mail(id).any? } && ids.none? { |id| jobs.key?(id) } }
-    ids.each { |id| check(mail(id).size == 1, "one mail for #{id}", mail(id)) }
+    ids.each { |id| check(mail(id).size == mails, "#{mails} mail for #{id}", mail(id)) }
   end
 
   # Have m1 run again after a restart: opened, unless gsdv woke it for its mail before.

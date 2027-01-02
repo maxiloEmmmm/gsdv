@@ -429,6 +429,7 @@ impl Group<'_> {
                     purpose: self.job.purpose,
                     head: self.job.head.clone(),
                 }),
+                normal: None,
             })),
             state: JobState::Waiting,
             stop: None,

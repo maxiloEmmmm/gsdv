@@ -12,7 +12,7 @@ mod plain;
 mod skills_test;
 
 use crate::agent::AgentKind;
-use crate::nmk_ledger::{Asked, Written};
+use crate::nmk_ledger::{Asked, Normal, Written};
 use crate::nmk_socket::CallFlags;
 use crate::nmk_verify::{NmkCaseClaim, Ran};
 use anyhow::{Context, Result, bail};
@@ -436,8 +436,8 @@ pub enum Command {
         only: Option<String>,
         /// `--keep`: minutes the K keeps the machine when one did not pass; 0: none.
         keep: u64,
-        /// `--with-old`: the same tests of older code that still wait run too.
-        with_old: bool,
+        /// `--broken`: the code is broken on purpose, this is what it was before; they run there after it.
+        normal: Option<Normal>,
         /// The change in whose worktree the code is, e.g. "c34".
         change: String,
     },

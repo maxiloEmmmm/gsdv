@@ -111,6 +111,22 @@ pub struct JobTests {
     /// The run of the change it belongs to; None: a K's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<Gate>,
+    /// The commit is broken on purpose, to see that the tests notice: they run on this normal code after it, on the same
+    /// machine, so that no broken one stays there. None: nothing is broken, or the normal code runs already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal: Option<Normal>,
+}
+
+/// The code a commit that is broken on purpose was made from, e.g. 9f1e2a before 3f2a9c1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Normal {
+    /// The commit before the broken one.
+    pub commit: String,
+    /// Its tree.
+    pub tree: String,
+    /// Where what its tests need is built, as [`Job::prepared`]; None: it is not built yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared: Option<String>,
 }
 
 /// The run of a change ([`crate::nmk_verify::NmkVerifyRun`]) a job belongs to.
@@ -212,6 +228,45 @@ impl Job {
         }
     }
 
+    /// What still has to be built before it gets a machine: (commit, tree); None: nothing.
+    /// Example: 3f2a9c1, broken on purpose -> that, then the normal 9f1e2a, then None.
+    pub fn unbuilt(&self) -> Option<(&str, &str)> {
+        let tests = self.code()?;
+        if self.prepared.is_none() {
+            return Some((&tests.commit, &tests.tree));
+        }
+        let normal = tests.normal.as_ref();
+        let normal = normal.filter(|normal| normal.prepared.is_none())?;
+        Some((&normal.commit, &normal.tree))
+    }
+
+    /// What [`Self::unbuilt`] names is built as `key` and runs on `machines`.
+    pub fn built(&mut self, key: &str, machines: &[String]) {
+        let normal = match &mut self.work {
+            Work::Tests(tests) if self.prepared.is_some() => tests.normal.as_mut(),
+            _ => None,
+        };
+        let prepared = normal.map_or(&mut self.prepared, |normal| &mut normal.prepared);
+        *prepared = Some(key.to_owned());
+        self.built_for = machines.to_vec();
+    }
+
+    /// Its broken code is done with: what it runs from now on is the normal one.
+    /// Example: t12 of the broken 3f2a9c1 -> of 9f1e2a, to be run as its next run.
+    pub fn back_to_normal(&mut self) {
+        let Work::Tests(tests) = &mut self.work else {
+            return;
+        };
+        let Some(normal) = tests.normal.take() else {
+            return;
+        };
+        tests.commit = normal.commit;
+        tests.tree = normal.tree;
+        self.prepared = normal.prepared;
+        self.run += 1;
+        self.died = 0;
+    }
+
     /// The tests gsdv runs; None: a borrowed machine.
     pub fn tests(&self) -> Option<&JobTests> {
         match &self.work {
@@ -226,13 +281,14 @@ impl Job {
     }
 
     /// Whether the two may run together, deployed once: tests of K's of the same code of a change. Not
-    /// those that keep the machine when they do not pass, which is theirs alone then.
+    /// those that keep the machine when they do not pass, which is theirs alone then, nor broken code.
     /// Example: t12 and t14, both of 3f2a9c1 of c34 -> true; t14 of a later commit -> false.
     pub fn goes_with(&self, other: &Self) -> bool {
         let (Some(a), Some(b)) = (self.tests(), other.tests()) else {
             return false;
         };
-        let alone = |tests: &JobTests| tests.gate.is_some() || tests.keep > 0;
+        let alone =
+            |tests: &JobTests| tests.gate.is_some() || tests.keep > 0 || tests.normal.is_some();
         (&self.change, &self.k, &a.repo, &a.tree) == (&other.change, &other.k, &b.repo, &b.tree)
             && !alone(a)
             && !alone(b)

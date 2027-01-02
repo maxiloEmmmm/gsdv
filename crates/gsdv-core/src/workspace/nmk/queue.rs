@@ -14,6 +14,7 @@
 //!
 //! So a gsdv that ends at any moment finds at its next start, in the ledger, in the jobs' folders and in
 //! the leases, what is left to do. [`hand`] is how jobs come in and what is answered.
+mod broken;
 mod build;
 mod hand;
 mod look;
@@ -325,24 +326,29 @@ impl WorkspaceRuntime {
         let Ok(ledger) = self.nmk_ledger(index) else {
             return;
         };
-        let parts = ledger.open_parts(&job.id).map(|job| Part {
+        let mut open: Vec<&Job> = ledger.open_parts(&job.id).collect();
+        if open.is_empty() {
+            // Nobody waits for it: the normal code goes back onto the machine after a broken one.
+            open.push(job);
+        }
+        let parts = open.iter().map(|job| Part {
             job: job.id.clone(),
             tests: job.tests().map_or(Vec::new(), |tests| tests.tests.clone()),
         });
         let parts: Vec<Part> = parts.collect();
-        let parts_of = ledger.open_parts(&job.id).filter_map(Job::tests);
-        let tests_minutes = parts_of.map(|tests| tests.minutes).sum();
+        let minutes = open.iter().filter_map(|job| job.tests());
+        let minutes = minutes.map(|tests| tests.minutes).sum();
         let runner = RunnerJob {
             run: job.run,
             repo: self.nmk_repo_path(index, &tests.repo),
             repo_key: self.nmk_repo_key(index, &tests.repo),
             commit: tests.commit.clone(),
             tree: tests.tree.clone(),
-            tests: tests_of(ledger.open_parts(&job.id)),
-            minutes: tests_minutes,
+            tests: tests_of(open.iter().copied()),
+            minutes,
             machine: place.to_owned(),
             wanted: job.conditions(),
-            takes: claims_of(ledger.open_parts(&job.id))
+            takes: claims_of(open.iter().copied())
                 .into_iter()
                 .next()
                 .unwrap_or_default(),
@@ -844,6 +850,10 @@ impl WorkspaceRuntime {
         let riders: Vec<Job> = riders.unwrap_or_default();
         // What was over before it could be stopped counts.
         let again = job.stop == Some(Stop::Again) && ended.stopped;
+        if !again && job.tests().is_some_and(|tests| tests.normal.is_some()) {
+            self.nmk_queue_broken_ended(index, job, &place, &ended.report);
+            return;
+        }
         let back = |again| JobState::Returning {
             place: place.clone(),
             again,

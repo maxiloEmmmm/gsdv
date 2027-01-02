@@ -102,6 +102,7 @@ fn same(a: &Job, b: &Job) -> bool {
     };
     (&a.change, &a.machines, &a.k) == (&b.change, &b.machines, &b.k)
         && (&one.gate, &one.tree, &one.tests) == (&other.gate, &other.tree, &other.tests)
+        && one.normal.is_some() == other.normal.is_some()
 }
 
 impl WorkspaceRuntime {
@@ -221,9 +222,8 @@ impl WorkspaceRuntime {
             let old: Vec<String> = old.cloned().collect();
             if !old.is_empty() {
                 let ids = old.join("、");
-                out.text.push_str(&format!(
-                    "\n{ids} 是旧代码的同样测试，还没轮到，不排了（要它也跑：交的时候加 `--with-old`）。"
-                ));
+                out.text
+                    .push_str(&format!("\n{ids} 是旧代码的同样测试，还没轮到，不排了。"));
             }
             for id in &old {
                 self.nmk_queue_withdraw(index, id);
@@ -275,9 +275,9 @@ impl WorkspaceRuntime {
                     JobState::Waiting => waits(),
                     _ => format!("已经有机器了：{at}"),
                 };
-                let commit = tests.commit.get(..7).unwrap_or(&tests.commit);
+                let code = broken::handed_in(tests);
                 format!(
-                    "{id} {now}。跑的是提交 {commit}，你可以继续改代码。跑完 [测试结束] 来信，写明每个测试的结果。不要等、不要反复看：没有别的可做就结束本轮。"
+                    "{id} {now}。{code}跑完 [测试结束] 来信，写明每个测试的结果。不要等、不要反复看：没有别的可做就结束本轮。"
                 )
             }
         };

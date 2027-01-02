@@ -5,7 +5,7 @@
 use super::{Caller, Handled, Later, Out, refuse};
 use crate::nmk_cli::{Command, TestCode};
 use crate::nmk_ledger::{
-    Asked, Borrow, Job, JobState, JobTests, Ledger, Said, Told, Want, Work, ids_of, shown,
+    Asked, Borrow, Job, JobState, JobTests, Ledger, Normal, Said, Told, Want, Work, ids_of, shown,
 };
 use crate::workspace::nmk::WorkspaceRuntime;
 use serde_json::json;
@@ -35,8 +35,14 @@ fn job(k: &str, change: &str, machines: Vec<Want>, only: Option<String>, work: W
     }
 }
 
-/// The tests of `code`, which together may take `minutes`.
-fn tests_of(code: TestCode, repo: PathBuf, minutes: u64, keep: u64) -> Box<JobTests> {
+/// The tests of `code`, which together may take `minutes`; `normal`: what it was before it was broken on purpose.
+fn tests_of(
+    code: TestCode,
+    repo: PathBuf,
+    minutes: u64,
+    keep: u64,
+    normal: Option<Normal>,
+) -> Box<JobTests> {
     Box::new(JobTests {
         repo,
         commit: code.commit,
@@ -46,6 +52,7 @@ fn tests_of(code: TestCode, repo: PathBuf, minutes: u64, keep: u64) -> Box<JobTe
         out: PathBuf::new(),
         keep,
         gate: None,
+        normal,
     })
 }
 
@@ -83,7 +90,10 @@ pub(super) fn borrow(
     let said = needs(&machines, Some(minutes), None, None)?;
     let tests = match code {
         None => None,
-        Some(code) => Some(tests_of(code, repo_of(rt, caller, &change)?, minutes, 0)),
+        Some(code) => {
+            let repo = repo_of(rt, caller, &change)?;
+            Some(tests_of(code, repo, minutes, 0, None))
+        }
     };
     let borrow = Borrow {
         minutes,
@@ -148,7 +158,7 @@ pub(super) fn hand_in(
         written,
         only,
         keep,
-        with_old,
+        normal,
         change,
     } = command
     else {
@@ -171,12 +181,13 @@ pub(super) fn hand_in(
     let each: Vec<(String, Said)> = each.collect::<Result<_, Out>>()?;
     // (Each has as many machines as the command says.)
     let all = Said::together(each.iter().map(|(_, said)| said)).unwrap_or_default();
-    // What they do on code that is no longer theirs says nothing any more.
+    // What they do on code that is no longer theirs says nothing any more; broken code is never theirs.
     let older = ledger.jobs_of(&change).filter(|job| {
         job.k.as_deref() == Some(k)
-            && !with_old
+            && normal.is_none()
             && job.tests().is_some_and(|tests| {
                 tests.repo == repo
+                    && tests.normal.is_none()
                     && tests.tree != code.tree
                     && tests.tests.iter().all(|test| code.tests.contains(test))
             })
@@ -186,7 +197,7 @@ pub(super) fn hand_in(
     for (test, said) in each {
         ledger.say(&repo, &test, said);
     }
-    let tests = tests_of(code, repo, all.minutes, keep);
+    let tests = tests_of(code, repo, all.minutes, keep, normal);
     let job = job(k, &change, all.machines, only, Work::Tests(tests));
     wait(rt, caller, job, older, later)
 }

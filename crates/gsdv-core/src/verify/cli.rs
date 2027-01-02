@@ -22,7 +22,7 @@ usage:
   gsdv verify setup gsdv
 A K inside its M, for tests on test machines:
   gsdv verify --as kNN run TEST… (--machine WHAT [--takes R])… [--minutes N]
-                           [--keep MINUTES] [--again] [--with-old] [--why REASON] [--dir D]
+                           [--keep MINUTES | --broken] [--again] [--why REASON] [--dir D]
   gsdv verify --as kNN borrow (--machine WHAT --takes R)… --minutes N [--test T]… [--change C] WHAT FOR
   gsdv verify --as kNN run TEST… --on T [--again] [--dir D] [--out O]
   gsdv verify --as kNN extend T --minutes N
@@ -55,8 +55,10 @@ gsdv keeps --takes and --minutes of each test: the next time, and at the deliver
 again. A script that says it in its first lines need not be told either.
 What the tests need is built first, without a machine; what cannot be built gets none. Then they wait
 for a machine, run on the commit that was handed in, the machine goes back, and the K gets mail with what came
-of it. So commit first. Handed in again on newer code, the older ones that still wait are dropped, unless
---with-old. --keep: when a test does not pass, the K has the machine for that long.
+of it. So commit first. Handed in again on newer code, the older ones that still wait are dropped.
+--keep: when a test does not pass, the K has the machine for that long. --broken: the last commit breaks the product on
+purpose, to see that the tests notice. They run on it, then on the commit before it on the same machine, where
+that one stays; each time the K gets mail. The commit can be taken back as soon as this command returned.
 Tests that passed on this code and such a machine before do not run again, unless --again; a delivery takes
 those results too.
 
@@ -156,7 +158,7 @@ struct Words<'a> {
 }
 
 /// The flags without a value.
-const SWITCHES: [&str; 2] = ["--again", "--with-old"];
+const SWITCHES: [&str; 2] = ["--again", "--broken"];
 
 impl<'a> Words<'a> {
     /// Sort `words`, of which only the flags in `allowed` may be there.
@@ -412,6 +414,12 @@ fn hand_in(k: &str, given: Given, words: Words<'_>) -> Result<bool, Wrong> {
         .flags
         .get("--keep")
         .map_or(Ok(0), |keep| minutes_of(keep))?;
+    let broken = words.flags.contains_key("--broken");
+    if broken && keep > 0 {
+        return Err(Wrong::Usage(
+            "--broken 和 --keep 只写一个：改坏的那份没过是对的，不留机器".into(),
+        ));
+    }
     let runtime = runtime()?;
     let tree = runtime.block_on(committed(&ask.dir))?;
     let wanted: Vec<String> = words.machines.iter().map(|one| one.is.clone()).collect();
@@ -421,13 +429,17 @@ fn hand_in(k: &str, given: Given, words: Words<'_>) -> Result<bool, Wrong> {
         return Ok(passed);
     }
     client::has_machines(&ask.workspace)?;
+    let normal = match broken {
+        true => Some(runtime.block_on(client::normal(&ask.dir, &tree))?),
+        false => None,
+    };
     let command = Command::HandIn {
         written: runtime.block_on(client::written(by, &ask.dir, &ask.tests))?,
         code: runtime.block_on(client::code(&ask.dir, tree, ask.tests))?,
         minutes: words.minutes()?,
         only: words.flags.get("--why").map(|why| (*why).to_owned()),
         keep,
-        with_old: words.flags.contains_key("--with-old"),
+        normal,
         change: client::change(&ask.workspace, &ask.dir)?,
         machines: words.machines,
     };
@@ -483,7 +495,7 @@ async fn before(ask: &Ask, tree: &str, wanted: &[String]) -> Option<bool> {
 /// `gsdv verify run`: Ok(true) when every test passed.
 fn run_tests(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
     let on_machines: &[&str] = match k {
-        Some(_) => &["--on", "--takes", "--keep", "--with-old", "--why"],
+        Some(_) => &["--on", "--takes", "--keep", "--broken", "--why"],
         None => &["--takes"],
     };
     let mut allowed = vec!["--machine", "--minutes", "--dir", "--out", "--again"];
@@ -494,6 +506,11 @@ fn run_tests(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
         return Err(Wrong::Usage("run needs a TEST".into()));
     }
     let again = words.flags.contains_key("--again");
+    if words.flags.contains_key("--broken") && words.machines.is_empty() {
+        return Err(Wrong::Usage(
+            "--broken 只用于交给 gsdv 跑的（--machine）：它接着在同一台上跑正常的那份".into(),
+        ));
+    }
     let runtime = runtime()?;
     let mut lent = None;
     match (k, words.flags.get("--on")) {
