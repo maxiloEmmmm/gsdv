@@ -65,20 +65,7 @@ impl WorkspaceRuntime {
             .unwrap_or_default();
         let section = crate::nmk_fact::section(line);
         let wanted = crate::nmk_fact::key(line).map(str::to_owned);
-        let Ok(ledger) = self.nmk_ledger(index) else {
-            return (Vec::new(), Vec::new());
-        };
-        let targets: Vec<(String, String, String, u64)> = ledger
-            .changes
-            .iter()
-            .filter(|(_, change)| change.is_open() && change.paused_at.is_none())
-            .filter(|(_, change)| crate::nmk_ledger::at_or_below(&change.node, node))
-            .filter(|(_, change)| change.node != node)
-            .map(|(id, change)| {
-                let plan = change.plan_round();
-                (id.clone(), change.m.clone(), change.node.clone(), plan)
-            })
-            .collect();
+        let targets = self.nmk_fact_changes(index, node);
         let mut told = Vec::new();
         let mut overridden = Vec::new();
         for (change, m, target, plan) in targets {
@@ -109,17 +96,70 @@ impl WorkspaceRuntime {
             let text = format!(
                 "{label} · {line}{instead}\n用户定的常设事实，{by} 已写进「{label}」的 `## {section}`。照此继续 {change}（plan {plan} 不变），不用回复。"
             );
-            let at = crate::file_sink::now_ms();
-            let sent = self.nmk_ledger_mut(index).and_then(|ledger| {
-                ledger
-                    .append_mail(&m, Some(&change), MailKind::Fact, &text, at)
-                    .map_err(|error| error.to_string())
-            });
-            match sent {
-                Ok(_) => told.push(change),
-                Err(error) => log::warn!("NMK could not mail the fact to {change}: {error}"),
+            if self.nmk_mail_fact(index, &m, &change, &text) {
+                told.push(change);
             }
         }
         (told, overridden)
+    }
+
+    /// Mail on every open change below `node` that its lines with `keys` are gone, and why; returns
+    /// the changes. Example: (t1, ["测试机"], "改由 gsdv 排"), c3 on a step of it -> ["c3"].
+    pub(super) fn nmk_deliver_dropped(
+        &mut self,
+        index: usize,
+        node: &str,
+        keys: &[String],
+        why: &str,
+    ) -> Vec<String> {
+        let label = self
+            .nmk_spec_node(index, node)
+            .map_or_else(|| node.to_owned(), |found| found.label.clone());
+        let keys = keys.join("」「");
+        let mut told = Vec::new();
+        for (change, m, _, plan) in self.nmk_fact_changes(index, node) {
+            let text = format!(
+                "{label} · 这几条不再算数，已经删掉：「{keys}」。{why}\n照现在的文档和 `gsdv nmk rules` 继续 {change}（plan {plan} 不变），不用回复。"
+            );
+            if self.nmk_mail_fact(index, &m, &change, &text) {
+                told.push(change);
+            }
+        }
+        told
+    }
+
+    /// The open changes a fact on `node` holds for: (change, its M, its node, its plan). Those on
+    /// `node` itself are left out: the mail of the document change reaches them.
+    /// Example: c3 on shop#p1/t1/s1, node shop#p1/t1 -> [("c3", "m1", "shop#p1/t1/s1", 0)].
+    fn nmk_fact_changes(&self, index: usize, node: &str) -> Vec<(String, String, String, u64)> {
+        let Ok(ledger) = self.nmk_ledger(index) else {
+            return Vec::new();
+        };
+        ledger
+            .changes
+            .iter()
+            .filter(|(_, change)| change.is_open() && change.paused_at.is_none())
+            .filter(|(_, change)| crate::nmk_ledger::at_or_below(&change.node, node))
+            .filter(|(_, change)| change.node != node)
+            .map(|(id, change)| {
+                let plan = change.plan_round();
+                (id.clone(), change.m.clone(), change.node.clone(), plan)
+            })
+            .collect()
+    }
+
+    /// Mail `text` about a fact to `m` on `change`; false (logged): the ledger took none.
+    /// Example: (m1, c3, "订单导出 · 测试机：lab-b…") -> true.
+    fn nmk_mail_fact(&mut self, index: usize, m: &str, change: &str, text: &str) -> bool {
+        let at = crate::file_sink::now_ms();
+        let sent = self.nmk_ledger_mut(index).and_then(|ledger| {
+            ledger
+                .append_mail(m, Some(change), MailKind::Fact, text, at)
+                .map_err(|error| error.to_string())
+        });
+        if let Err(error) = &sent {
+            log::warn!("NMK could not mail the fact to {change}: {error}");
+        }
+        sent.is_ok()
     }
 }

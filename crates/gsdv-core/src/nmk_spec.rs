@@ -399,6 +399,11 @@ pub enum Edit {
         /// The fact in the user's words, e.g. "测试机：lab-b".
         line: String,
     },
+    /// gsdv takes the standing facts with these keys out of the node's own text.
+    DropFacts {
+        /// Their text before the first colon, e.g. ["测试机"].
+        keys: Vec<String>,
+    },
     /// Delete the node: a step from its task, a task file, a project directory.
     Drop,
     /// Commit the uncommitted files of the node's `docs/` folder in the user's checkout (N or a main
@@ -434,6 +439,7 @@ impl Edit {
             Self::Init { .. } => "init spec",
             Self::AddProject { name, .. } | Self::AddTask { name, .. } => name,
             Self::Fact { line } => line,
+            Self::DropFacts { .. } => "drop facts",
             Self::Drop => "drop",
             Self::Docs => "docs",
         };
@@ -789,6 +795,7 @@ pub fn create(
         Edit::Replace { .. }
         | Edit::AddStep { .. }
         | Edit::Fact { .. }
+        | Edit::DropFacts { .. }
         | Edit::Drop
         | Edit::Docs
         | Edit::Scaffold { .. } => bail!("not a create edit"),
@@ -823,6 +830,11 @@ pub fn edit(
             id.to_owned(),
             false,
         )),
+        Edit::DropFacts { keys } => {
+            let own = own_range(doc, node).context("the step is not in its document")?;
+            let next = super::nmk_fact::without(doc, own, keys).map_err(anyhow::Error::msg)?;
+            Ok((next, id.to_owned(), false))
+        }
         Edit::Init { .. }
         | Edit::AddProject { .. }
         | Edit::AddTask { .. }

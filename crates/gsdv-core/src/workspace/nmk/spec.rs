@@ -30,6 +30,8 @@ pub(super) struct SpecMeta {
     pub drops: Vec<String>,
     /// A fact's line, mailed to the open changes below its node once committed.
     pub fact: Option<String>,
+    /// The keys of facts that no longer hold, told to the same changes, e.g. ["测试机"].
+    pub dropped: Vec<String>,
 }
 
 /// A spec write that finished off the drain, with what the drain needs to follow it up.
@@ -143,7 +145,7 @@ impl WorkspaceRuntime {
         let mut edit = edit;
         let mut drops = Vec::new();
         let (node, rel): (Option<NmkRequirement>, PathBuf) = match &edit {
-            Edit::Fact { .. } => {
+            Edit::Fact { .. } | Edit::DropFacts { .. } => {
                 let node = self.nmk_fact_target(index, target)?;
                 let rel = node.repo.clone();
                 (Some(node), rel)
@@ -229,6 +231,10 @@ impl WorkspaceRuntime {
             Edit::Fact { line } => Some(line.clone()),
             _ => None,
         };
+        let dropped = match &edit {
+            Edit::DropFacts { keys } => keys.clone(),
+            _ => Vec::new(),
+        };
         let workspace = &self.slots[index].data.path;
         let meta = SpecMeta {
             editor: editor.to_owned(),
@@ -240,6 +246,7 @@ impl WorkspaceRuntime {
                 .map(|node| node.spec_id.clone()),
             drops,
             fact,
+            dropped,
         };
         let job = Job {
             repo: self.nmk_repo_path(index, &rel),
@@ -332,6 +339,10 @@ impl WorkspaceRuntime {
             if !overridden.is_empty() {
                 value["overridden"] = json!(overridden);
             }
+        }
+        if let (false, Some(node)) = (meta.dropped.is_empty(), &meta.node) {
+            let why = meta.why.as_deref().unwrap_or_default();
+            value["told"] = json!(self.nmk_deliver_dropped(index, node, &meta.dropped, why));
         }
         if !meta.drops.is_empty() {
             let why = meta.why.clone().unwrap_or_default();

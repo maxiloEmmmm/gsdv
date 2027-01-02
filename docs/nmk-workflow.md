@@ -157,6 +157,7 @@
 **其他文档命令**（主对话和 N 都能用，`workspace/nmk/cmd/doc.rs`）
 
 - `fact "键：原话" --scope NODE`：写进那一级的 `## 测试环境` / `## 约定`，同键替换。下面每个在途变更收到一封 [约定更新]（快照和 plan 不变，不用再 `declare`）；更窄一级已经写了同一个键的变更除外。
+- `fact --drop 键 [--drop 键]… --scope NODE --why T`：不再算数的从那一级删掉（同一个键的几行都删，段空了连标题一起删），下面每个在途变更收到一封 [约定更新]。没有这个键时被拒，回复列出写着的键。
 - `amend C --invalidates CASE… TEXT`：用户的话让这些 case 的预期变了。变更进入新 plan（已派给 K 的随即记下新 plan 的文档快照），之前交付的作废（等 M 裁决的一轮、在跑的测试都停掉），变更上发一封 [改了 case]。没有 `--invalidates` 被拒；已验收、正在合入的变更被拒，改文档后由 M 开新变更。
 - `branch`：查看或设置仓库、step 的目标分支（见多仓库文档）。
 - 没勾选的 step 都要做，变更取消了也一样：`todo`（`nmk_read/todo.rs`）对着已加载的文档和台账现算，列出没开工、等前置（和合入用同一套判断）、没有 K 的变更、在做的变更、没有 M 的 step。落地后只欠勾选的不算。没有 M 的 step 列在它的文档所属的 NS。不做的 step 要 `spec drop` 或改写，`cancel` 的回复也这样提示。
@@ -433,7 +434,7 @@ gsdv 分不出一条 case 是不是 UI：不是 UI 的用了 `--ui`，由 M 读�
 |---|---|
 | 所有角色（只读；K 带 `--as`） | `rules`、`whoami`、`status [--ns NS \| --all]`、`todo [--ns NS \| --all]`、`changes [--ns NS] [--m M] [--n N] [--state open\|landed\|all]`、`change C`、`docs [NODE] [--ns NS] [--all]`、`queue`、`questions [--ns NS] [--mine] [--all]`、`question D`、`log [C \| --agent ID] [-n N]`、`overview`、`history [--before N]` |
 | 主对话 | 用户同意后：`assign NODE M \| --new 名字`、`m new 名字`、`n new 名字`、`ns new 名字`、`ns rename 本NS 名字`、`m rename M 名字`、`n rename N 名字`、`ns remove NS`（别的 NS）、`bind N M`、`unbind N M`、`m stop M [--force]`、`m start M`；`queue --first T \| --stop \| --go`；`withdraw D 原因`；以及下面 N 的命令 |
-| N（主对话同样能用） | `spec edit NODE --old-file F --new-file F --why T`、`spec add-step 仓库#pppp/tttt --title T --file F --why T`、`spec add-step 仓库 --coord NODE --title T --file F --why T`、`spec add-task 仓库#pppp --name N --file F --why T`、`spec add-project 仓库 --name N --file F --why T`、`spec init 仓库 --file F --why T`、`spec drop NODE --why T`、`spec docs NODE --why T`、`fact TEXT --scope NODE`、`branch [仓库\|仓库#step [分支 [--from 基线] \| --unset]]`、`amend C --invalidates CASE… TEXT`、`cancel C 原因`；用户同意后 `assign NODE M \| --new 名字`（只给本 NS 里还没有 M 的节点）、`bind` / `unbind`（只绑自己）、`joint STEP --wait STEP… \| --off`（不分 NS） |
+| N（主对话同样能用） | `spec edit NODE --old-file F --new-file F --why T`、`spec add-step 仓库#pppp/tttt --title T --file F --why T`、`spec add-step 仓库 --coord NODE --title T --file F --why T`、`spec add-task 仓库#pppp --name N --file F --why T`、`spec add-project 仓库 --name N --file F --why T`、`spec init 仓库 --file F --why T`、`spec drop NODE --why T`、`spec docs NODE --why T`、`fact --drop KEY… --scope NODE --why T`、`fact TEXT --scope NODE`、`branch [仓库\|仓库#step [分支 [--from 基线] \| --unset]]`、`amend C --invalidates CASE… TEXT`、`cancel C 原因`；用户同意后 `assign NODE M \| --new 名字`（只给本 NS 里还没有 M 的节点）、`bind` / `unbind`（只绑自己）、`joint STEP --wait STEP… \| --off`（不分 NS） |
 | M | `inbox`、`start STEP`、`declare kNN C… \| declare kNN --none`、`declarations`、`ask …`、`withdraw D 原因`、`accept C ROUND [--run 测试 [--machine 条件]…]…` / `return C ROUND 原因`、`block C 原因 --wait ID…`、`block C --hold land --wait ID…`、`continue C [--run 测试 [--machine 条件]…]…`、`halt 原因` |
 | K（都带 `--as kNN`） | `inbox`、`worktree [C \| --change C]`、`result TEXT (--case ID (--run TEST [--machine M]… \| --ui TEXT [--evidence FILE]… \| --note TEXT))… [--change C]`、`depend [ID…] [--change C]`、`ask …`、`withdraw D 原因`、`halt 原因` |
 

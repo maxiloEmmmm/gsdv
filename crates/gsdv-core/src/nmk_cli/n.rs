@@ -1,6 +1,6 @@
 //! Parsing of the document commands N and the main dialogue share: `spec …`, cancel, fact,
 //! branch, amend.
-use super::{Command, flags, spec_fragment, text_of};
+use super::{Command, flags, repeated, spec_fragment, text_of};
 use anyhow::{Context, Result, anyhow, bail};
 
 /// Parse a document command; None when the verb is not one. Example: ["spec", "drop",
@@ -18,6 +18,7 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
             reason: text(reason),
         }),
         ("cancel", _) => Err(anyhow!("expected `cancel C REASON`")),
+        ("fact", ["--drop", ..]) => drop_facts(rest),
         ("fact", [body, rest @ ..]) => flags(rest, &["--scope"]).and_then(|options| {
             Ok(Command::Fact {
                 text: text(body),
@@ -25,11 +26,26 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
                     .context("--scope NODE is required (the step, task or project it holds for)")?,
             })
         }),
-        ("fact", []) => Err(anyhow!("expected `fact TEXT --scope NODE`")),
+        ("fact", []) => Err(anyhow!(
+            "expected `fact TEXT --scope NODE` or `fact --drop KEY… --scope NODE --why T`"
+        )),
         ("branch", rest) => branch(rest),
         ("amend", [change, rest @ ..]) => amend(change, rest),
         ("amend", []) => Err(anyhow!("expected `amend C --invalidates CASE TEXT`")),
         _ => return None,
+    })
+}
+
+/// `fact --drop KEY [--drop KEY]… --scope NODE --why T`. Example: ["--drop", "测试机", "--scope",
+/// "shop#p1", "--why", "改由 gsdv 排"] -> DropFacts of [测试机].
+fn drop_facts(rest: &[&str]) -> Result<Command> {
+    let (keys, rest) = repeated(rest, "--drop");
+    let options = flags(&rest, &["--scope", "--why"])?;
+    Ok(Command::DropFacts {
+        keys: keys.into_iter().map(str::to_owned).collect(),
+        scope: text_of(&options, "--scope")
+            .context("--scope NODE is required (the step, task or project that states them)")?,
+        why: text_of(&options, "--why"),
     })
 }
 

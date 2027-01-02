@@ -234,6 +234,53 @@ pub fn place(doc: &str, own: std::ops::Range<usize>, fact: &str, level: &str) ->
     }
 }
 
+/// The document without the standing lines of the node text `doc[own]` that state one of `keys`; a
+/// section left empty goes with its heading. Err: a key no line states, with those there are.
+/// Example: ("## 测试环境\n- 测试机：lab-a\n- 账号：a\n", ["测试机"]) -> "## 测试环境\n- 账号：a\n".
+pub fn without(doc: &str, own: std::ops::Range<usize>, keys: &[String]) -> Result<String, String> {
+    let (head, tail) = (&doc[..own.start], &doc[own.end..]);
+    let mut stated: Vec<&str> = Vec::new();
+    let mut text = head.to_owned();
+    // Where the heading of the standing section being read starts in `text`, and whether a line
+    // went out of it and one stayed in it.
+    let mut open: Option<(usize, bool, bool)> = None;
+    let close = |open: &mut Option<(usize, bool, bool)>, text: &mut String| {
+        if let Some((start, true, false)) = open.take() {
+            text.truncate(start);
+        }
+    };
+    for line in doc[own].split_inclusive('\n') {
+        if let Some(title) = heading(line.trim_end()) {
+            close(&mut open, &mut text);
+            open = standing(title).then_some((text.len(), false, false));
+        } else if let (Some((_, gone, stays)), false) = (&mut open, line.trim().is_empty()) {
+            let found = key(line);
+            stated.extend(found);
+            if found.is_some_and(|found| keys.iter().any(|key| key.trim() == found)) {
+                *gone = true;
+                continue;
+            }
+            *stays = true;
+        }
+        text.push_str(line);
+    }
+    close(&mut open, &mut text);
+    let unknown: Vec<&str> = keys
+        .iter()
+        .map(|key| key.trim())
+        .filter(|key| !stated.contains(key))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(format!(
+            "这一级没有写着「{}」。写着的是：{}",
+            unknown.join("」「"),
+            stated.join("、")
+        ));
+    }
+    text.push_str(tail);
+    Ok(text)
+}
+
 /// The lines already in `fact`'s section of the node text `doc[own]` that it does not
 /// replace, list marker dropped: shown to the N when its fact kept them all, so a line meant to
 /// supersede one names its key. Example: ("…## 测试环境\n测试机：lab-a\n", own, "测试机改为

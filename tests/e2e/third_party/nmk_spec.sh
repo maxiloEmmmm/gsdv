@@ -7,7 +7,8 @@
 #      `spec docs` commits the new, changed and deleted files of the project's `docs/` folder and
 #      nothing else; on another branch it merges them onto the spec branch, or refuses a line both
 #      changed; a second run has nothing to commit;
-#   2. `fact` writes the line and mails it on the open change below its node; `amend` needs
+#   2. `fact` writes the line and mails it on the open change below its node; `fact --drop` takes lines out
+#      and says so there; `amend` needs
 #      --invalidates, names unknown cases, and starts a new plan whose snapshot has an ID on
 #      every case, one written by hand meanwhile included (mail on the change);
 #   3. `spec drop` of a step cancels its open change and withdraws the change's question;
@@ -218,6 +219,16 @@ NmkV2Tui.run('spec', LEDGER) do |t|
   t.saved('the fact mailed on c1') { |l| mail.call(l).any? { |m| m['change'] == 'c1' && m['kind'] == 'fact' } }
   row = t.run('m1', ['inbox'])
   t.check(row['out'].include?('叫醒 k1：c1') && row['out'].include?('[约定更新]') && !row['out'].include?('declare'), 'a fact wakes the K and asks for no declare', row)
+  # Facts that no longer hold go, the others stay.
+  t.check(t.run('n1', ['fact', '账号：qa', '--scope', 'workspace#p001/t001'])['status'].zero?, 'a second fact')
+  row = t.run('n1', ['fact', '--drop', '测试机', '--drop', '网关', '--scope', 'workspace#p001/t001', '--why', '改由 gsdv 排'])
+  t.check(row['status'] == 1 && row['err'].include?('没有写着「网关」') && row['err'].include?('测试机、账号'), 'an unknown key refused with those there are', row)
+  row = t.run('n1', ['fact', '--drop', '测试机', '--scope', 'workspace#p001/t001', '--why', '改由 gsdv 排'])
+  t.check(row['status'].zero? && row['out'].include?('已发给在做的变更：c1'), 'drop reply', row)
+  t.check(!t.on_main(TASK).include?('lab-b') && t.on_main(TASK).include?('- 账号：qa'), 'only that line is gone', t.on_main(TASK))
+  t.saved('mailed on c1') { |l| mail.call(l).any? { |m| m['change'] == 'c1' && m['text'].include?('不再算数，已经删掉：「测试机」。改由 gsdv 排') } }
+  t.check(t.run('n1', ['fact', '--drop', '账号', '--scope', 'workspace#p001/t001', '--why', '不用了'])['status'].zero? && !t.on_main(TASK).include?('测试环境'), 'the empty section goes too', t.on_main(TASK))
+  t.run('m1', ['inbox'])
   row = t.run('n1', ['amend', 'c1', '关闭改成最小化'])
   t.check(row['status'] == 1 && row['err'].include?('--invalidates'), 'amend without --invalidates refused', row)
   row = t.run('n1', ['amend', 'c1', '--invalidates', '不存在', '关闭改成最小化'])

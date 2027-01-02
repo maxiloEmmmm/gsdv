@@ -290,6 +290,15 @@ pub enum Command {
         /// `--scope NODE`.
         scope: String,
     },
+    /// N: standing facts that no longer hold go out of NODE's `## 测试环境` / `## 约定`.
+    DropFacts {
+        /// Their text before the first colon, e.g. ["测试机"].
+        keys: Vec<String>,
+        /// `--scope NODE`.
+        scope: String,
+        /// `--why`, for the feed and the mail.
+        why: Option<String>,
+    },
     /// N: list, set or unset the target branch of a repository or a step.
     Branch {
         /// A repository or a step; None lists them.
@@ -576,7 +585,7 @@ impl Command {
             Self::SpecDrop { .. } => "spec drop",
             Self::SpecDocs { .. } => "spec docs",
             Self::Cancel { .. } => "cancel",
-            Self::Fact { .. } => "fact",
+            Self::Fact { .. } | Self::DropFacts { .. } => "fact",
             Self::Branch { .. } => "branch",
             Self::Amend { .. } => "amend",
             Self::Accept { .. } => "accept",
@@ -690,7 +699,9 @@ N:
   spec init REPO --file F --why T
   spec drop NODE --why T
   spec docs NODE --why T                   commit the uncommitted docs/ files of a repository or project to its spec branch
-  fact TEXT --scope NODE
+  fact TEXT --scope NODE                   a line of the same key (the text before its colon) is replaced
+  fact --drop KEY [--drop KEY]… --scope NODE --why T
+                                           those lines no longer hold: they go, the open changes below hear of it
   branch [REPO|REPO#STEP [BRANCH [--from BASE] | --unset]]
   amend C --invalidates CASE [--invalidates CASE]… TEXT
   cancel C REASON

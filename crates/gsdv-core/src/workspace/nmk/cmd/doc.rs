@@ -19,6 +19,7 @@ pub(super) fn owns(command: &Command) -> bool {
             | Command::SpecDrop { .. }
             | Command::SpecDocs { .. }
             | Command::Fact { .. }
+            | Command::DropFacts { .. }
             | Command::Branch { .. }
             | Command::Amend { .. }
             | Command::Cancel { .. }
@@ -83,6 +84,7 @@ pub(super) fn handle(rt: &mut WorkspaceRuntime, caller: &Caller, command: Comman
                 .collect();
             spec(scope, Edit::Fact { line: text }, Some(why))
         }
+        Command::DropFacts { keys, scope, why } => spec(scope, Edit::DropFacts { keys }, why),
         Command::Branch {
             node,
             branch,

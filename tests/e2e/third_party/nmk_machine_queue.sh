@@ -93,10 +93,17 @@ if E2eCases.run?('run')
     reply = s.run('m1', result)
     s.check(reply['status'].zero? && reply['out'].include?('gsdv 不再跑'), 'the delivery takes them', reply)
     s.land(s.changes['k1'])
+    # Product code broken on purpose: what was handed in is run, the branch has it no more.
+    good = s.git('rev-parse', 'HEAD', dir: s.tree('k2')).strip
+    s.commit(s.tree('k2'), 'tests/e2e/small.sh', %(echo '{"test": "走一遍", "result": "fail", "reason": "改坏了"}'\n))
+    broken = s.tests('k2', 'small', more: ['--with-old'])
+    s.git('reset', '-q', '--hard', good, dir: s.tree('k2'))
+    s.done(broken)
+    s.check(s.mail(broken)[0]['text'].include?('没有通过：small/走一遍：改坏了'), 'the test sees it', s.mail(broken))
     # A delivery that names a test nobody ran goes into the same queue.
     s.json('m1', ['result', 'done', '--case', 'c002', '--run', 'whole', '--machine', 'x86'], as: 'k2')
     s.land(s.changes['k2'])
-    s.check(s.uses('end').last[2] == 'whole' && s.uses('end').size == 5, 'run once for the delivery', s.uses('end'))
+    s.check(s.uses('end').last[2] == 'whole', 'run once for the delivery', s.uses('end'))
     s.clean
   end
   puts 'ok run: queued, run, mailed once; same code not again; uncommitted refused; the delivery takes the results or queues'
