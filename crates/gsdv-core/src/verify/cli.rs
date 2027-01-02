@@ -53,8 +53,9 @@ whose tags (see `lease-list`) have all that the tests need, runs the committed c
 machine back and mails the K what came of it. A test that can run on a few machines only says so in
 its needs; naming machines instead takes --why and waits for these alone. --keep: when a test does not pass, the K has
 the machine for that long.
-borrow queues for a machine the K works on itself; run --machine M runs there at once then, also code
-that is not committed. extend makes that longer, once. return ends either kind.
+borrow queues for a machine the K changes itself; run --machine M runs there at once then, also code
+that is not committed. To look at a machine, or to clean up what the K's own tests left, takes
+no borrow. extend makes a borrow longer, once. return ends either kind.
 
 list prints one JSON object per test. run prints the lines as they come, then a summary; it exits
 0 only when every TEST passed. Without --as, run takes NO machine lease: with --machine, acquire it
@@ -264,7 +265,7 @@ fn tell(k: Option<&str>, command: Command) -> Result<bool, Wrong> {
     Ok(true)
 }
 
-/// `gsdv verify --as kNN borrow any --needs x86 --minutes 30 查日志`.
+/// `gsdv verify --as kNN borrow any --needs x86 --minutes 30 试没提交的改动`.
 fn borrow(k: Option<&str>, words: &[&str]) -> Result<bool, Wrong> {
     let flags = ["--minutes", "--needs", "--resources", "--change"];
     let mut given: BTreeMap<&str, &str> = BTreeMap::new();
